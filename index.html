@@ -1,0 +1,1015 @@
+<!doctype html>
+<!-- Unsigned bootrom only (open IDB / derive identity). Mission: best cold preload under
+     file:// · CSP · domain policies → seed into hub/sys once. Every unlock runs signed-tree
+     consensus (not this page's files). reloadSystem() re-applies signed RUNTIME_MODULES. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>EUS</title>
+<style>
+  html,body{height:100%;margin:0;background:var(--lt-bg,#eef1f4);color:var(--lt-text,#1c1f24);font:15px -apple-system,"Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  /* Inputs at 16px+ never make mobile browsers zoom the page on focus. */
+  input,select,textarea{font-size:16px}
+  body:has(#gate:not([style*="none"])){background:radial-gradient(120% 80% at 50% 0%,#dfe9ff 0%,var(--lt-bg,#eef1f4) 60%)}
+  #gate{position:relative;box-sizing:border-box;width:min(420px,calc(100% - 24px));margin:max(40px,6vh) auto 24px;display:flex;flex-direction:column;gap:12px;padding:26px 22px 22px;background:var(--lt-surface,#fff);border-radius:20px;box-shadow:0 18px 50px -20px rgba(28,31,36,.35),0 0 0 1px rgba(28,31,36,.05)}
+  .g-build{position:fixed;z-index:1;left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));top:max(4px,env(safe-area-inset-top,0px));margin:0;text-align:right;color:#8b909a;font-size:10px;line-height:1.3;pointer-events:none;user-select:none}
+  .g-build[hidden]{display:none}
+  @media (max-height:640px){#gate{margin-top:44px}.g-build{font-size:9px}}
+  .g-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;margin-top:-4px}
+  .g-foot button{font-size:12px;padding:6px 2px;min-height:32px}
+  #import-id{margin-left:auto;font-weight:600}
+  .g-brand{display:flex;align-items:center;gap:12px;margin:0 0 6px;min-width:0}
+  .g-brand > div:last-child{min-width:0}
+  .g-logo{flex:none;width:46px;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,#1a73e8,#6c63ff);color:#fff;font-weight:800;font-size:15px;letter-spacing:.02em}
+  .g-brand b{display:block;font-size:18px;font-weight:700}
+  .g-brand small{display:block;color:var(--lt-muted,#5c6570);font-size:12.5px;margin-top:2px}
+  #gate-new{display:flex;flex-direction:column;gap:12px}
+  #gate-from{display:none;flex-direction:column;gap:8px}
+  .g-from-coord{font-size:13px;font-weight:600;color:var(--lt-text,#1c1f24);letter-spacing:.02em}
+  .g-from-row{display:flex;gap:8px}
+  .g-from-row button{flex:1;padding:14px 12px;font-size:15px}
+  #suzerain-panel{display:none;flex-direction:column;gap:8px;margin-top:2px}
+  .g-from-legal{display:flex;flex-direction:column;gap:4px}
+  .g-from-legal>span{font-size:11px;font-weight:600;color:var(--lt-muted,#5c6570);text-transform:uppercase;letter-spacing:.06em}
+  .g-from-legal select{font-size:14px;padding:8px 10px;background:var(--lt-surface-2,#f4f6f9);color:var(--lt-muted,#5c6570)}
+  #suzerain-map{height:200px;border-radius:12px;overflow:hidden}
+  .g-f{display:flex;flex-direction:column;gap:5px}
+  .g-f > span{font-size:13px;font-weight:650}
+  .g-f > span i{font-style:normal;font-weight:400;color:var(--lt-muted,#5c6570)}
+  .g-f small{color:var(--lt-muted,#5c6570);font-size:12px;line-height:1.4}
+  .g-hint{margin:-4px 0 0;color:var(--lt-muted,#5c6570);font-size:12px}
+  .g-pw{position:relative;display:flex}
+  .g-pw input{flex:1;padding-right:44px}
+  .g-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:36px;height:36px;padding:0;border-radius:8px;background:transparent!important;color:var(--lt-muted,#5c6570)!important;font-size:16px;font-weight:400}
+  select,input{box-sizing:border-box;width:100%;background:var(--lt-surface-2,#f4f6f9);color:inherit;border:1.5px solid transparent;border-radius:12px;padding:12px 14px;transition:border-color .15s,background .15s}
+  input:focus,select:focus{outline:none;border-color:var(--lt-accent,#1a73e8);background:var(--lt-surface,#fff)}
+  button{background:var(--lt-accent,#1a73e8);color:#fff;border:0;border-radius:12px;padding:13px 14px;cursor:pointer;font-weight:700;font-size:15px}
+  #go{display:flex;align-items:center;justify-content:center;gap:8px}
+  #go:disabled,#go:disabled:hover{opacity:.72;cursor:default;background:var(--lt-accent,#1a73e8)}
+  #go .g-spin{display:none;width:14px;height:14px;border-radius:50%;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;box-sizing:border-box;flex:none}
+  #go[aria-busy=true] .g-spin{display:block;animation:gspin .7s linear infinite}
+  @keyframes gspin{to{transform:rotate(360deg)}}
+  button:hover{background:var(--lt-accent-hover,#1557b0)}
+  button.secondary{background:transparent;color:var(--lt-muted,#5c6570);border:0;font-weight:500;font-size:13px;padding:6px}
+  button.secondary:hover{background:transparent;color:var(--lt-danger,#d93025)}
+  #gate label.chk{display:flex;gap:10px;align-items:center;color:var(--lt-text,#1c1f24);font-size:14px;cursor:pointer}
+  #gate label.chk input{width:18px;height:18px;margin:0;flex:none}
+  #err{color:var(--lt-danger,#d93025);font-size:13px;min-height:0}
+  #err:empty{display:none}
+  #import-clip-note{margin:-6px 0 0;color:var(--lt-muted,#5c6570);font-size:11px;line-height:1.35;min-height:0}
+  #import-clip-note:empty{display:none}
+  #warn{display:none;color:var(--lt-warn,#e37400);background:#fff8e5;border:1px solid #f9d38c;border-radius:10px;padding:10px;font-size:13px;line-height:1.45;outline:none}
+  @media (prefers-color-scheme: dark){body:has(#gate:not([style*="none"])){background:radial-gradient(120% 80% at 50% 0%,#1c2a44 0%,var(--lt-bg,#111) 60%)}.g-build{color:#9aa3af}}
+  #root{height:100%}
+</style>
+</head>
+<body>
+<div id="gate">
+  <div class="g-brand"><div class="g-logo">EUS</div><div><b>Electronic United System</b><small>Your identity is made from what you remember. It lives only on your devices.</small></div></div>
+  <label class="g-f"><span>Identity on this device</span><select id="slot"></select></label>
+  <div id="gate-from">
+    <div class="g-f"><span>From</span><span class="g-from-coord" id="from-coord">Map or Auto</span></div>
+    <div class="g-from-row">
+      <button id="suzerain-loc" type="button">Auto</button>
+      <button id="suzerain-zone" type="button">Map</button>
+    </div>
+    <div id="suzerain-panel">
+      <div id="suzerain-map"></div>
+      <label class="g-from-legal"><span>Legal foundation</span><select id="suzerain"></select></label>
+    </div>
+  </div>
+  <div id="gate-new">
+    <label class="g-f"><span>Father <i>— or a name of faith, a guardian, any name you hold</i></span><input id="q1" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label class="g-f"><span>Mother <i>— or a memory, a place, a first love</i></span><input id="q2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="g-hint">Spaces, symbols and capitals don't matter in these two.</div>
+    <label class="g-f"><span>Password <i>— exact: every character and capital counts</i></span>
+      <div class="g-pw"><input id="q3" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="g-eye" data-eye="q3" aria-label="Show">👁</button></div></label>
+    <label class="g-f" id="tid-wrap"><span>TraceID <i>— optional</i></span><input id="tid" placeholder="e.g. alex@home" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <small>Optional. Leave blank and EUS makes one, like guest-name@eus. Your address on EUS — friends find you by it. You can add more TraceIDs later.</small></label>
+  </div>
+  <label class="g-f" id="pin-wrap"><span>PIN</span><input id="pin" type="password" inputmode="numeric" autocomplete="off"></label>
+  <label id="gate-key-wrap" class="chk" style="display:none"><input type="checkbox" id="use-key"> Use my answers instead of the PIN</label>
+  <label id="auto-wrap" class="chk"><input type="checkbox" id="auto"> Open this identity automatically on this device</label>
+  <button id="go" type="button"><span class="g-spin" aria-hidden="true"></span><span id="go-lab">Create</span></button>
+  <div id="err"></div>
+  <div id="warn" tabindex="0"></div>
+  <div class="g-foot">
+    <button id="drop" class="secondary" type="button">Remove this identity from this device</button>
+    <button id="import-id" class="secondary" type="button">Import identity</button>
+  </div>
+  <p id="import-clip-note"></p>
+  <p id="g-build" class="g-build"></p>
+</div>
+<div id="root" style="display:none"></div>
+
+<!-- seed first: registerSource/registerApp (dynamic cold pack; no bootpack.js file) -->
+<script src="sys/seed.js"></script>
+<script src="linetree.js"></script>
+<script src="sys/paths.js"></script>
+<script src="sys/theme.js"></script>
+<script src="core/util.js"></script>
+<script src="core/ed25519.js"></script>
+<script src="core/identity.js"></script>
+<script src="core/store.js"></script>
+<script src="core/local.js"></script>
+<script src="core/ledger.js"></script>
+<script src="core/audit.js"></script>
+<script src="core/trust.js"></script>
+<script src="core/carry.js"></script>
+<script src="core/seal.js"></script>
+<script src="core/pathdb.js"></script>
+<script src="core/node.js"></script>
+<script src="core/boot.js"></script>
+<script src="core/vault.js"></script>
+<script src="core/restore.js"></script>
+<script src="core/wire.js"></script>
+<script src="core/ui.js"></script>
+<script src="core/camera.js"></script>
+<script src="core/sign.js"></script>
+<script src="vendor/qrcodegen.js"></script>
+<script src="core/qr.js"></script>
+<script src="core/gate.js"></script>
+<script src="core/sandbox.js"></script>
+<script src="core/mi.js"></script>
+<script src="core/topic.js"></script>
+<script src="core/media.js"></script>
+<script src="core/remote.js"></script>
+<script src="core/activity.js"></script>
+<script src="core/pkg.js"></script>
+<script src="core/trend.js"></script>
+<script src="core/market.js"></script>
+<script src="core/key.js"></script>
+<script src="core/devices.js"></script>
+<script src="core/mapkit.js"></script>
+<script src="core/place.js"></script>
+<script src="vendor/leaflet.js"></script>
+<script src="core/cli.js"></script>
+<!-- Cold preload stack (first seed only). Unlock evals signed hub/sys instead. -->
+<script src="net/native.js"></script>
+<script src="net/p2p.js"></script>
+<script src="net/greet.js"></script>
+<script src="net/live.js"></script>
+<script src="net/port.js"></script>
+<script src="kernel.js"></script>
+<script src="hub/engine/shell.js"></script>
+<script src="hub/engine/filer.js"></script>
+<script src="hub/engine/port.js"></script>
+<script src="hub/poc/contact.js"></script>
+<script src="hub/poc/worldtalk.js"></script>
+<script src="hub/poc/message.js"></script>
+<script src="hub/engine/ops.js"></script>
+<script src="hub/engine/editor.js"></script>
+<script src="hub/engine/viewer.js"></script>
+<script src="hub/engine/mi.js"></script>
+<script src="hub/engine/key.js"></script>
+<script src="hub/hub.js"></script>
+<script src="hub/poc/agents.js"></script>
+<script src="hub/poc/market.js"></script>
+<script src="hub/engine/knowledge.js"></script>
+<!-- ConSense: the reference modular app. Launcher + two child screen nodes (no extension). -->
+<script src="hub/poc/consense.js"></script>
+<script src="hub/poc/consense/home.js"></script>
+<script src="hub/poc/consense/setting.js"></script>
+<!-- OEM cold file: symlink to EUSGlass/eus/hub/glass.js (tools/eus-pack.sh). inject.js self-signs on unlock; not a second EUS tree. -->
+<script src="hub/glass.js"></script>
+<script src="inject.js"></script>
+<script>
+LT._coldRan = new Set(Object.keys(LT.SOURCES || {}));
+
+const slotEl = document.getElementById("slot");
+const pinEl = document.getElementById("pin");
+const newEl = document.getElementById("gate-new");
+const goEl = document.getElementById("go");
+const dropEl = document.getElementById("drop");
+const errEl = document.getElementById("err");
+const useKeyEl = document.getElementById("use-key");
+const useKeyWrap = document.getElementById("gate-key-wrap");
+let packages = [];
+
+// Suzerain draft: memory only until a NEW identity is created (signed social.json once). Never on unlock.
+// 2026-10-22: default foundation control on create (map zone + legal foundation / optional import).
+// Seeding uses LT.FOUNDATION at create only; unlocking resets to the built-in home. Switching the
+// legal select back to GB clears an imported pub so the contact seed is not stuck on the import.
+(function suzerainMount() {
+  const HOME = { tid: LT.FOUNDATION.tid, pub: LT.FOUNDATION.pub };
+  LT._foundationHome = HOME;
+  const UK_FOUNDATION = "IWF + GIFCT — United Kingdom";
+  const LIST = [["GB", UK_FOUNDATION], ["+", "More…"]];
+  const STEP = { lat: 180 / 800, lng: 360 / 1600 };
+  const sel = document.getElementById("suzerain");
+  const panelEl = document.getElementById("suzerain-panel");
+  const coordEl = document.getElementById("from-coord");
+  const mapEl = document.getElementById("suzerain-map");
+  let map, mesh, mark, hold = "";
+  const blank = () => ({ cc: "GB", name: "", zone: "", pub: "", tid: "" });
+  const draft = () => LT._fromDraft || blank();
+  const write = (row) => { LT._fromDraft = row; paintUi(row); };
+  function paintUi(row) {
+    const r = row || draft();
+    if (coordEl) coordEl.textContent = r.zone ? ("X" + r.zone.replace(".", " Y")) : "Map or Auto";
+    if (sel && document.activeElement !== sel) sel.value = r.cc === "imp" ? "imp" : "GB";
+  }
+  LT.applyFoundationFromDraft = () => {
+    const r = draft();
+    const key = r.pub ? { tid: r.tid, pub: r.pub } : HOME;
+    LT.FOUNDATION = { tid: key.tid, pub: key.pub };
+  };
+  LT.resetFoundationHome = () => { LT.FOUNDATION = { tid: HOME.tid, pub: HOME.pub }; };
+  function parts(x, iy) {
+    const s = -90 + iy * STEP.lat, n = s + STEP.lat, w = -180 + x * STEP.lng, e = w + STEP.lng;
+    const A = (x + iy) % 2 === 0;
+    return {
+      t1: A ? [[n, w], [s, w], [s, e]] : [[n, e], [s, w], [s, e]],
+      t2: A ? [[n, w], [s, e], [n, e]] : [[n, w], [n, e], [s, w]],
+    };
+  }
+  function tone(x, iy, t) {
+    const A = (x + iy) % 2 === 0;
+    return A ? (t === 1 ? "#e74c3c" : "#3498db") : (t === 1 ? "#27ae60" : "#f39c12");
+  }
+  function at(lat, lng) {
+    const x = Math.max(0, Math.min(1599, Math.floor((lng + 180) / STEP.lng)));
+    const iy = Math.max(0, Math.min(799, Math.floor((lat + 90) / STEP.lat)));
+    const rx = (lng + 180) / STEP.lng - x, ry = (lat + 90) / STEP.lat - iy;
+    const A = (x + iy) % 2 === 0;
+    const t = (A ? ry < 1 - rx : ry < rx) ? 1 : 2;
+    return { x, y: iy * 2 + (t - 1), iy, t };
+  }
+  function drawMesh() {
+    if (!map) return;
+    if (mesh) { map.removeLayer(mesh); mesh = null; }
+    if (map.getZoom() < 8) return;
+    const b = map.getBounds();
+    if (b.getWest() > b.getEast()) return;
+    const x0 = Math.max(0, Math.floor((b.getWest() + 180) / STEP.lng));
+    const x1 = Math.min(1599, Math.ceil((b.getEast() + 180) / STEP.lng));
+    const y0 = Math.max(0, Math.floor((b.getSouth() + 90) / STEP.lat));
+    const y1 = Math.min(799, Math.ceil((b.getNorth() + 90) / STEP.lat));
+    const g = L.layerGroup();
+    let n = 0;
+    for (let iy = y0; iy <= y1 && n < 700; iy++) {
+      for (let x = x0; x <= x1 && n < 700; x++) {
+        const p = parts(x, iy);
+        L.polygon(p.t1, { color: tone(x, iy, 1), weight: 1, opacity: 0.8, fill: false }).addTo(g);
+        L.polygon(p.t2, { color: tone(x, iy, 2), weight: 1, opacity: 0.8, fill: false, dashArray: "3 3" }).addTo(g);
+        n += 2;
+      }
+    }
+    mesh = g; g.addTo(map);
+    if (mark) mark.bringToFront();
+  }
+  function show(g, fit) {
+    if (!map) return;
+    if (mark) map.removeLayer(mark);
+    const both = parts(g.x, g.iy);
+    const tri = g.t === 1 ? both.t1 : both.t2;
+    const c = tone(g.x, g.iy, g.t);
+    mark = L.polygon(tri, { color: c, weight: 5, opacity: 1, fillColor: c, fillOpacity: 0.18 }).addTo(map);
+    if (fit) map.fitBounds(L.latLngBounds(both.t1.concat(both.t2)), { padding: [20, 20], maxZoom: 10 });
+    else drawMesh();
+  }
+  function choose(lat, lng) {
+    const g = at(lat, lng);
+    write(Object.assign({}, draft(), { zone: g.x + "." + g.y }));
+    show(g, true);
+  }
+  function openMap() {
+    if (!window.L || !L.map) return;
+    if (panelEl.style.display === "flex") { panelEl.style.display = "none"; return; }
+    panelEl.style.display = "flex";
+    if (!document.getElementById("lt-mapkit-style") && L.__ltCss) {
+      const s = document.createElement("style"); s.id = "lt-mapkit-style"; s.textContent = L.__ltCss; document.head.appendChild(s);
+    }
+    if (!map) {
+      const off = new Date().getTimezoneOffset() / -60;
+      map = L.map(mapEl, { minZoom: 2, maxZoom: 18 }).setView([38, Math.max(-180, Math.min(180, off * 15))], 3);
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { attribution: "Esri" }).addTo(map);
+      map.on("click", (e) => choose(e.latlng.lat, e.latlng.lng));
+      map.on("zoomend moveend", drawMesh);
+    }
+    setTimeout(() => {
+      map.invalidateSize();
+      const row = draft();
+      if (row.zone) {
+        const [x, y] = row.zone.split(".").map(Number);
+        show({ x, iy: Math.floor(y / 2), t: (y % 2) + 1 }, true);
+      } else drawMesh();
+    }, 0);
+  }
+  async function more() {
+    const via = await LT.ui.choice("Load a place from?", [{ id: "file", label: "File" }, { id: "clipboard", label: "Clipboard" }]);
+    if (via == null) return false;
+    let text = "";
+    try {
+      if (via === "clipboard") {
+        if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("clipboard not available");
+        text = await navigator.clipboard.readText();
+      } else text = await pickIdentityFile();
+    } catch (e) { await LT.ui.fail(e); return false; }
+    if (!text) return false;
+    let doc;
+    try { doc = JSON.parse(text); } catch { doc = { name: String(text).trim() }; }
+    const name = String((doc && (doc.name || doc.cc)) || "").trim().slice(0, 80);
+    if (!name) { await LT.ui.fail(new Error("need a name")); return false; }
+    const row = Object.assign(blank(), draft(), { cc: "imp", name, zone: draft().zone });
+    const pub = String((doc && doc.pub) || "").toLowerCase();
+    const tid = String((doc && doc.tid) || "").trim();
+    if (/^[0-9a-f]{64}$/.test(pub) && tid && tid.length <= 128) { row.pub = pub; row.tid = tid; }
+    let opt = sel.querySelector('option[value="imp"]');
+    if (!opt) { opt = document.createElement("option"); opt.value = "imp"; sel.insertBefore(opt, sel.querySelector('option[value="+"]')); }
+    opt.textContent = name;
+    write(row);
+    sel.value = "imp";
+    if (panelEl.style.display !== "flex") openMap();
+    return true;
+  }
+  for (const s of LIST) {
+    const o = document.createElement("option");
+    o.value = s[0]; o.textContent = s[1]; sel.appendChild(o);
+  }
+  try { localStorage.removeItem("eus-suzerain"); } catch {}
+  hold = "GB";
+  sel.onchange = async () => {
+    if (sel.value === "+") {
+      const ok = await more();
+      if (!ok) sel.value = hold;
+      else hold = "imp";
+      return;
+    }
+    hold = sel.value;
+    const row = draft();
+    if (sel.value === "imp") return;
+    // Home foundation only — drop a prior import's pub/tid so create seeds the built-in contact.
+    write(Object.assign(blank(), { zone: row.zone, cc: "GB" }));
+  };
+  document.getElementById("suzerain-zone").onclick = openMap;
+  document.getElementById("suzerain-loc").onclick = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition((pos) => {
+      if (panelEl.style.display !== "flex") openMap();
+      const run = () => { if (map) map.setView([pos.coords.latitude, pos.coords.longitude], 12); choose(pos.coords.latitude, pos.coords.longitude); };
+      setTimeout(run, map ? 0 : 40);
+    }, () => {}, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
+  };
+  LT._fromSave = async (kernel) => {
+    const row = draft();
+    if (!row.zone && !row.cc) return;
+    const path = [...(LT.PATHS.PROFILE || ["profile"]), kernel.id.traceid, kernel.id.pubHex, "social.json"];
+    const cur = (await kernel.db.resolveJSON(path).catch(() => null)) || {};
+    if (cur.from) return;
+    const from = {};
+    if (row.cc === "imp") { if (row.name) from.name = row.name; }
+    else from.foundation = UK_FOUNDATION;
+    if (row.zone) { const [x, y] = row.zone.split(".").map(Number); from.x = x; from.y = y; }
+    await kernel.db.writeJSON(path, Object.assign({}, cur, { from }));
+    LT._fromDraft = null;
+  };
+  paintUi();
+})();
+
+function selectedPkg() {
+  const v = slotEl.value;
+  if (!v) return null;
+  return packages.find((p) => p.suffix === v) || { suffix: v };
+}
+
+// Auto-open: this device remembers one key. With a PIN the gate opens straight on the PIN
+// (type, Enter). Without one, a random device secret wraps the key so it opens by itself —
+// the same trust as any "stay signed in", and only where the user asked for it.
+const AUTO_KEY = "eus-auto";
+const autoEl = document.getElementById("auto");
+const autoSecretKey = (sfx) => "eus-auto-k:" + sfx;
+function autoSuffix() { try { return localStorage.getItem(AUTO_KEY) || ""; } catch { return ""; } }
+function autoSecret(sfx) { try { return localStorage.getItem(autoSecretKey(sfx)) || ""; } catch { return ""; } }
+function setAuto(sfx, on, secret) {
+  try {
+    if (on) { localStorage.setItem(AUTO_KEY, sfx); if (secret) localStorage.setItem(autoSecretKey(sfx), secret); }
+    else if (autoSuffix() === sfx) { localStorage.removeItem(AUTO_KEY); localStorage.removeItem(autoSecretKey(sfx)); }
+  } catch {}
+}
+function randomSecret() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+/** After a key opens: keep or forget auto-open, and wrap a PIN-less key in a device secret. */
+async function applyAuto(identity) {
+  const sfx = LT.Vault.suffix(identity);
+  if (!autoEl.checked || identity._guest) { setAuto(sfx, false); return; }
+  if (await LT.Vault.has(sfx)) {
+    // Either the user's own PIN (gate opens on it) or our device secret from before.
+    setAuto(sfx, true);
+    return;
+  }
+  const secret = randomSecret();
+  await LT.Vault.lock(identity, secret);
+  setAuto(sfx, true, secret);
+}
+
+function setGoLabel(text) {
+  const lab = document.getElementById("go-lab");
+  if (lab) lab.textContent = text;
+  else goEl.textContent = text;
+}
+function freshTraceId() {
+  const b = new Uint8Array(4);
+  if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = (Math.random() * 256) | 0;
+  return "guest-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("") + "@eus";
+}
+let gateBusy = false;
+function beginCreate() {
+  gateBusy = true;
+  goEl.disabled = true;
+  goEl.setAttribute("aria-busy", "true");
+  setGoLabel("Creating your identity…");
+}
+function endCreate() {
+  gateBusy = false;
+  goEl.disabled = false;
+  goEl.removeAttribute("aria-busy");
+  syncSlot();
+}
+function gateBuild() { return document.getElementById("g-build"); }
+function showBuildLine() {
+  const el = gateBuild();
+  if (el) el.hidden = false;
+}
+function hideBuildLine() {
+  const el = gateBuild();
+  if (el) el.hidden = true;
+}
+function paintBuildLine() {
+  const el = gateBuild();
+  if (!el) return;
+  const abi = window.LT && LT.BOOT_ABI != null ? String(LT.BOOT_ABI) : "";
+  let build = "web";
+  const write = () => { el.textContent = "Electronic United System · PoC 2 · build " + build + " · ABI " + abi; };
+  write();
+  const n = window.EUSNative;
+  if (!n) return;
+  const p = typeof n.invoke === "function" ? n.invoke("info") : (typeof n.info === "function" ? n.info() : null);
+  if (!p || typeof p.then !== "function") return;
+  p.then((info) => {
+    const b = info && (info.build || info.hostBuild || info.version);
+    if (b) build = String(b);
+    write();
+  }).catch(() => {});
+}
+function syncSlot() {
+  const pkg = selectedPkg();
+  const vault = !!(pkg && pkg.vault);
+  const auto = !!(pkg && autoSuffix() === pkg.suffix);
+  const deviceSecret = auto && !!autoSecret(pkg.suffix);
+  const useKey = !!(useKeyEl && useKeyEl.checked);
+  const showAnswers = !pkg || !vault || useKey;
+  newEl.style.display = showAnswers ? "flex" : "none";
+  document.getElementById("pin-wrap").style.display = vault && !useKey && !deviceSecret ? "" : "none";
+  useKeyWrap.style.display = vault ? "" : "none";
+  setGoLabel(deviceSecret && !useKey ? "Open" : vault && !useKey ? "Unlock" : (pkg ? "Start" : "Create"));
+  dropEl.style.display = pkg ? "" : "none";
+  autoEl.checked = !pkg || auto;
+  document.getElementById("tid-wrap").style.display = (!pkg || !pkg.tid) && showAnswers ? "" : "none";
+  const fromEl = document.getElementById("gate-from");
+  if (fromEl) fromEl.style.display = !pkg ? "flex" : "none";
+  if (pkg && LT.resetFoundationHome) LT.resetFoundationHome();
+  if (vault && !useKey && !deviceSecret) setTimeout(() => pinEl.focus(), 0);
+}
+
+function clearGateSecrets() {
+  for (const id of ["q1", "q2", "q3", "pin"]) {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  }
+}
+
+async function showGate(opts) {
+  gateBusy = false;
+  goEl.disabled = false;
+  goEl.removeAttribute("aria-busy");
+  document.getElementById("gate").style.display = "flex";
+  showBuildLine();
+  errEl.textContent = "";
+  clearGateSecrets();
+  if (useKeyEl) useKeyEl.checked = false;
+  packages = await LT.Restore.paintSelect(slotEl, { newRow: true });
+  const auto = autoSuffix();
+  if (auto && packages.some((p) => p.suffix === auto)) slotEl.value = auto;
+  syncSlot();
+  paintBuildLine();
+  // Only a fresh page opens by itself; signing out lands on the gate and stays there.
+  if (opts && opts.boot && auto && slotEl.value === auto && autoSecret(auto)) {
+    try {
+      const id = await LT.Vault.unlock(autoSecret(auto), auto);
+      if (!(await startKernel(id, ""))) return;
+    } catch {
+      setAuto(auto, false);
+      syncSlot();
+    }
+  }
+}
+
+function leaveToGate() {
+  const root = document.getElementById("root");
+  root.innerHTML = "";
+  root.style.display = "none";
+  showGate();
+}
+LT.leaveToGate = leaveToGate;
+
+async function thawIfNeeded(identity) {
+  const prep = await LT.Restore.prepareForOpen(identity);
+  if (!prep.sealed) return true;
+  const est = await LT.Restore.estimate(identity);
+  return LT.Restore.play({
+    title: "Thaw",
+    estimate: est,
+    holdAbandon: true,
+    work: (onProgress, signal) => LT.Restore.thaw(identity, { onProgress, signal }),
+  });
+}
+
+async function startKernel(identity, pin, opts) {
+  const sfx = LT.Vault.suffix(identity);
+  if (!sfx) throw new Error("need identity");
+  try {
+    if (!(opts && opts.thawed)) {
+      if (!(await thawIfNeeded(identity))) {
+        LT.Identity.wipe(identity);
+        return false;
+      }
+    }
+    if (await LT.Restore.locked(sfx)) throw new Error("still sealed");
+    hostLog("openCore");
+    let core = await LT.openCore(identity);
+    hostLog("seed");
+    await LT.seedSysIfNeeded(core.db);
+    if (opts && opts.host) await hostPinSources(core.db);
+    hostLog("dynamic");
+    if (LT.Inject && LT.Inject.maybeApply) await LT.Inject.maybeApply(core.db, identity);
+    await LT.loadDynamic(core.db, LT.RUNTIME_MODULES);
+    core = LT.refreshCore(core, identity);
+    if (opts && opts.fromCreate && LT.applyFoundationFromDraft) LT.applyFoundationFromDraft();
+    hostLog("boot");
+    const kernel = await LT.Kernel.boot(identity, core);
+    hostLog("booted");
+    window.kernel = kernel;
+    LT.cli.attach(kernel);
+    document.getElementById("gate").style.display = "none";
+    hideBuildLine();
+    const root = document.getElementById("root");
+    root.style.display = "block";
+    root.innerHTML = "";
+    if (opts && opts.host) await startHostServices(kernel).catch((e) => { hostLog("services " + String((e && e.message) || e)); });
+    hostLog("session");
+    await kernel.startSession(root);
+    try { LT.Restore.touch(identity); } catch {}
+    try { await LT.Vault.markSeen(sfx); } catch {}
+    clearGateSecrets();
+    useKeyEl.checked = false;
+    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
+      try {
+        const p = await LT.Vault.askNewPin();
+        if (p) await LT.Vault.lock(identity, p);
+      } catch (e) {
+        await LT.ui.fail(e);
+      }
+    }
+    if (!(opts && opts.thawed)) await applyAuto(identity).catch((e) => console.warn("auto-open", e));
+    if (opts && opts.fromCreate && LT._fromSave) await LT._fromSave(kernel).catch(() => {});
+    return true;
+  } catch (e) {
+    try { LT.Identity.wipe(identity); } catch {}
+    try {
+      if (window.kernel && identity && window.kernel.id && window.kernel.id.pubHex === identity.pubHex)
+        await window.kernel.halt();
+    } catch {}
+    if (!window.kernel) leaveToGate();
+    throw e;
+  }
+}
+
+async function openKey(suffix, pinMsg) {
+  if (!suffix) throw new Error("need identity");
+  const row = (await LT.Restore.packages()).find((p) => p.suffix === suffix);
+  const answers = ["q1", "q2", "q3"].map((id) => document.getElementById(id).value);
+  const visible = newEl.style.display !== "none";
+  const id = await LT.Vault.openInteractive(suffix, {
+    pinMsg: pinMsg || (row && row.vault ? "PIN" : "Key"),
+    answers: visible && !blankTriple(answers) ? answers : null,
+    tid: row && row.tid,
+  });
+  if (!id) return null;
+  if (LT.Restore.suffix(id) !== suffix) {
+    LT.Identity.wipe(id);
+    throw new Error("PIN is for another identity");
+  }
+  return id;
+}
+
+async function authorizeDrop(sfx, kernel) {
+  if (!sfx) throw new Error("need identity");
+  const sealed = await LT.Restore.locked(sfx);
+  const live = kernel && LT.Restore.suffix(kernel.id) === sfx;
+  if (live) {
+    if (sealed) await LT.Restore.proveSeal(kernel.id);
+    return true;
+  }
+  if (!sealed && !(await LT.Vault.has(sfx))) return true;
+  const id = await openKey(sfx, "Drop");
+  if (!id) return false;
+  try {
+    if (sealed) await LT.Restore.proveSeal(id);
+  } finally { LT.Identity.wipe(id); }
+  return true;
+}
+
+LT.lockoutNow = async function (kernel) {
+  try {
+    const sfx = LT.Vault.suffix(kernel.id);
+    if (await LT.Restore.locked(sfx)) throw new Error("already sealed");
+    const est = await LT.Restore.estimate(kernel.id);
+    const ok = await LT.Restore.play({
+      title: "Lockout",
+      estimate: est,
+      work: async (onProgress, signal) => {
+        const id = kernel.id;
+        await LT.Restore.seal(id, { onProgress, signal });
+        await kernel.halt();
+      },
+    });
+    if (!window.kernel) leaveToGate();
+    return ok;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.quitNow = async function (kernel) {
+  if (kernel) await kernel.halt();
+  leaveToGate();
+};
+LT.dropNow = async function (kernel, suffix) {
+  try {
+    const sfx = suffix || (kernel && LT.Restore.suffix(kernel.id));
+    if (!sfx) throw new Error("need identity");
+    const row = (await LT.Restore.packages()).find((p) => p.suffix === sfx);
+    if (!(await LT.ui.confirm("Remove " + LT.Restore.caption(row || { suffix: sfx }) + " from this device?"))) return false;
+    if (!(await authorizeDrop(sfx, kernel))) return false;
+    const live = !!(kernel && LT.Restore.suffix(kernel.id) === sfx);
+    if (live) await kernel.halt();
+    await LT.Restore.drop(sfx);
+    setAuto(sfx, false);
+    if (live || !window.kernel) leaveToGate();
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.tidNow = async function (kernel, tid, mode) {
+  try {
+    const neu = String(tid || "").trim();
+    if (!neu) throw new Error("need traceid");
+    if (neu === kernel.id.traceid && mode === "switch") return false;
+    const v = await LT.Vault.proveInteractive(kernel.id);
+    if (!v) return false;
+    await kernel.setTraceid(neu, { mode: mode || "switch" });
+    if (v.pin) await LT.Vault.stamp(kernel.id, v.pin);
+    try { LT.Restore.touch(kernel.id); } catch {}
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.rekeyNow = async function (kernel) {
+  try {
+    return await LT.Vault.rekeyInteractive(kernel.id);
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+function pinReject(err) {
+  const m = String(err && err.message || err || "");
+  return m === "wrong PIN" || m === "PIN is for another identity" || m === "try later" || m.indexOf("PIN min") === 0;
+}
+
+LT.switchNow = async function (kernel, suffix) {
+  try {
+    if (!suffix || suffix === LT.Restore.suffix(kernel.id)) return false;
+    let id;
+    try {
+      id = await openKey(suffix);
+      if (!id) return false;
+      if (!(await thawIfNeeded(id))) {
+        LT.Identity.wipe(id);
+        return false;
+      }
+    } catch (e) {
+      LT.Identity.wipe(id);
+      if (pinReject(e)) {
+        LT.ui.alert("wrong PIN");
+        return false;
+      }
+      if (String(e.message || e) === "answers are a different identity") {
+        await LT.ui.fail(e);
+        return false;
+      }
+      throw e;
+    }
+    await kernel.halt();
+    if (!(await startKernel(id, "", { thawed: true }))) return false;
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+
+function blankTriple(a) {
+  return a.every((s) => !String(s || "").trim());
+}
+function randomGuestSeed() {
+  const b = new Uint8Array(24);
+  if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = (Math.random() * 256) | 0;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 16), hex.slice(16, 32), hex.slice(32, 48)];
+}
+
+let guestArmed = false;
+function disarmGuest() {
+  guestArmed = false;
+  const warn = document.getElementById("warn");
+  warn.style.display = "none";
+  warn.textContent = "";
+}
+
+async function identityFromAnswers(answers, tid, suffix) {
+  if (!tid) throw new Error("need traceid");
+  const id = await LT.deriveIdentity(answers, tid);
+  if (suffix && LT.Restore.suffix(id) !== suffix) {
+    LT.Identity.wipe(id);
+    throw new Error("answers are a different identity");
+  }
+  return id;
+}
+
+async function gateGo() {
+  if (gateBusy) return;
+  errEl.textContent = "";
+  const pkg = selectedPkg();
+  const v = (id) => document.getElementById(id).value;
+  let fromAnswers = null;
+  let fromPin = null;
+  try {
+    const pin = (useKeyEl && useKeyEl.checked) ? "" : ((pinEl.value || "").trim() ? pinEl.value : "");
+    let answers = [v("q1"), v("q2"), v("q3")];
+    const hasAnswers = !blankTriple(answers);
+
+    if (pkg && !(useKeyEl && useKeyEl.checked) && !pin && autoSecret(pkg.suffix) && autoSuffix() === pkg.suffix) {
+      fromPin = await LT.Vault.unlock(autoSecret(pkg.suffix), pkg.suffix);
+      if (!(await startKernel(fromPin, ""))) return;
+      fromPin = null;
+      return;
+    }
+    if (pkg) {
+      const tid = pkg.tid || (v("tid") || "").trim();
+      if (pin) {
+        if (!pkg.vault) throw new Error("this identity has no PIN — use answers");
+        fromPin = await LT.Vault.unlock(pin, pkg.suffix);
+        if (LT.Restore.suffix(fromPin) !== pkg.suffix) throw new Error("PIN is for another identity");
+        if (hasAnswers) {
+          if (!tid) throw new Error("need traceid");
+          fromAnswers = await identityFromAnswers(answers, tid, pkg.suffix);
+          if (fromPin.pubHex !== fromAnswers.pubHex) throw new Error("PIN and answers do not match");
+          LT.Identity.wipe(fromAnswers);
+          fromAnswers = null;
+        }
+        if (!(await startKernel(fromPin, pin))) return;
+        fromPin = null;
+        return;
+      }
+      if (hasAnswers) {
+        if (!tid) throw new Error("need traceid");
+        fromAnswers = await identityFromAnswers(answers, tid, pkg.suffix);
+        if (LT.Restore.suffix(fromAnswers) !== pkg.suffix) throw new Error("answers are a different identity");
+      }
+      if (fromAnswers) {
+        if (!(await startKernel(fromAnswers, ""))) return;
+        fromAnswers = null;
+        return;
+      }
+      throw new Error(pkg.vault ? "need PIN or answers" : "need answers for this identity");
+    }
+
+    let tid = (v("tid") || "").trim();
+    let guest = false;
+    if (!hasAnswers) {
+      if (!guestArmed) {
+        guestArmed = true;
+        const warn = document.getElementById("warn");
+        warn.style.display = "block";
+        warn.innerHTML = "Fill 3 answers, or click <b>Create</b> again for one-time guest.";
+        warn.focus?.();
+        return;
+      }
+      answers = randomGuestSeed();
+      guest = true;
+    }
+    if (!tid) tid = freshTraceId();
+    beginCreate();
+    disarmGuest();
+    const id = await identityFromAnswers(answers, tid);
+    const sfx = LT.Restore.suffix(id);
+    const hit = packages.find((p) => p.suffix === sfx);
+    if (hit) {
+      if (hasAnswers && hit.tid && tid && tid !== hit.tid) throw new Error("this identity exists as " + hit.tid);
+      id.setTraceid(hit.tid || tid);
+      if (guest) throw new Error("that identity already exists");
+    }
+    if (guest) id._guest = true;
+    if (!(await startKernel(id, "", { offerPin: !guest, fromCreate: true }))) return;
+  } catch (e) {
+    if (gateBusy) endCreate();
+    LT.Identity.wipe(fromAnswers);
+    LT.Identity.wipe(fromPin);
+    await LT.ui.fail(e);
+    console.error(e);
+  } finally {
+    if (gateBusy) endCreate();
+  }
+}
+
+function pickIdentityFile() {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".json,application/json,.eus-identity.json";
+    inp.style.display = "none";
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; inp.remove(); resolve(v); };
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return finish(null);
+      const r = new FileReader();
+      r.onload = () => finish(String(r.result || ""));
+      r.onerror = () => finish(null);
+      r.readAsText(f);
+    };
+    inp.addEventListener("cancel", () => finish(null));
+    document.body.appendChild(inp);
+    inp.click();
+  });
+}
+const importClipNoteEl = document.getElementById("import-clip-note");
+function showClipEmptied() {
+  if (!importClipNoteEl) return;
+  importClipNoteEl.textContent = "Clipboard emptied.";
+}
+function clearClipNote() {
+  if (importClipNoteEl) importClipNoteEl.textContent = "";
+}
+async function emptyClipboard() {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return false;
+  try {
+    await navigator.clipboard.writeText("");
+    return true;
+  } catch {
+    try { await navigator.clipboard.writeText(" "); return true; }
+    catch { return false; }
+  }
+}
+async function readClipboardIdentity() {
+  if (!navigator.clipboard || !navigator.clipboard.readText)
+    throw new Error("clipboard not available");
+  const text = await navigator.clipboard.readText();
+  showClipEmptied();
+  await emptyClipboard().catch(() => {});
+  return String(text || "");
+}
+async function importIdentity() {
+  errEl.textContent = "";
+  clearClipNote();
+  const via = await LT.ui.choice("Import identity from?", [
+    { id: "file", label: "File" },
+    { id: "clipboard", label: "Clipboard (emptied after read)" },
+  ]);
+  if (via == null) return;
+  let fromClip = via === "clipboard";
+  let text = null;
+  try {
+    if (fromClip) text = await readClipboardIdentity();
+    else text = await pickIdentityFile();
+    if (!text) return;
+    let doc;
+    try { doc = JSON.parse(text); }
+    catch { await LT.ui.fail(new Error("not an identity file")); return; }
+    text = "";
+    let password;
+    if (doc && doc.enc) {
+      password = await LT.ui.password("Password for this identity");
+      if (password == null) return;
+      if (!password) { await LT.ui.fail(new Error("need password")); return; }
+    }
+    let id = null;
+    try {
+      id = await LT.Identity.openPack(doc, password);
+      const packs = await LT.Restore.packages();
+      if (packs.length) {
+        const first = await LT.ui.confirm("This device already has an identity. Continuing uses the import as the identity you open. Your other files stay until you remove that identity.");
+        if (!first) { LT.Identity.wipe(id); id = null; return; }
+        const second = await LT.ui.confirm("Replace the identity you open with this import?");
+        if (!second) { LT.Identity.wipe(id); id = null; return; }
+      }
+      if (!(await startKernel(id, "", { offerPin: true, fromCreate: true }))) return;
+      id = null;
+    } catch (e) {
+      LT.Identity.wipe(id);
+      await LT.ui.fail(e);
+    }
+  } catch (e) {
+    await LT.ui.fail(e);
+  } finally {
+    if (fromClip) clearClipNote();
+  }
+}
+document.getElementById("import-id").onclick = () => importIdentity();
+
+slotEl.onchange = () => {
+  if (useKeyEl) useKeyEl.checked = false;
+  clearGateSecrets();
+  disarmGuest();
+  syncSlot();
+};
+goEl.onclick = () => gateGo();
+if (useKeyEl) useKeyEl.onchange = () => syncSlot();
+dropEl.onclick = async () => {
+  const pkg = selectedPkg();
+  if (!pkg) return;
+  await LT.dropNow(window.kernel, pkg.suffix);
+};
+document.getElementById("warn").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); gateGo(); }
+});
+for (const id of ["q1", "q2", "q3", "tid", "pin"]) {
+  document.getElementById(id).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); gateGo(); }
+  });
+  document.getElementById(id).addEventListener("input", disarmGuest);
+}
+for (const b of document.querySelectorAll("[data-eye]")) b.onclick = () => {
+  const el = document.getElementById(b.dataset.eye);
+  el.type = el.type === "password" ? "text" : "password";
+  b.style.opacity = el.type === "text" ? "1" : ".6";
+};
+autoEl.onchange = () => { const pkg = selectedPkg(); if (pkg && !autoEl.checked) { setAuto(pkg.suffix, false); syncSlot(); } };
+
+function hostLog(line) {
+  window.hostLog = hostLog;
+  try {
+    if (typeof process === "undefined" || !process.env || !process.env.EUS_DATA) return;
+    require("node:fs").appendFileSync(require("node:path").join(process.env.EUS_DATA, "host.log"), new Date().toISOString() + " " + line + "\n");
+  } catch {}
+}
+async function hostPinSources(db) {
+  const boot = window.LT && LT.hostBoot;
+  if (boot && boot.pin) await boot.pin(db);
+}
+async function startHostServices(kernel) {
+  const boot = window.LT && LT.hostBoot;
+  if (boot && boot.start) {
+    try { await boot.start(kernel); }
+    catch (e) { hostLog("services " + String((e && e.message) || e)); }
+  }
+}
+async function bootFromHost() {
+  let env = null;
+  try {
+    if (typeof process !== "undefined" && process.env && process.env.EUS_IDENTITY) env = process.env;
+  } catch {}
+  if (!env) return false;
+  hostLog("identity");
+  const fs = require("node:fs");
+  const text = fs.readFileSync(env.EUS_IDENTITY, "utf8");
+  const id = await LT.Identity.openPack(text, env.EUS_IDENTITY_PASS ? env.EUS_IDENTITY_PASS : undefined);
+  document.getElementById("gate").style.display = "none";
+  hideBuildLine();
+  hostLog("kernel");
+  await startKernel(id, "", { thawed: true, host: true });
+  hostLog("ready");
+  return true;
+}
+paintBuildLine();
+bootFromHost().then((ok) => { if (!ok) showGate({ boot: true }); }).catch((e) => {
+  hostLog("boot " + String((e && e.message) || e));
+  const err = document.getElementById("err");
+  if (err) err.textContent = String((e && e.message) || e);
+  showGate({ boot: true });
+});
+</script>
+</body>
+</html>

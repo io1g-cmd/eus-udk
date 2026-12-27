@@ -1,0 +1,20 @@
+# OS / editor
+.DS_Store
+*.tmp
+*.log
+
+# build output
+dist/
+
+# secrets & local identity
+private/
+
+# dependencies (reinstallable)
+node_modules/
+
+# runtime data (browser/host caches, regenerable)
+foundation/data/
+
+# large regenerable knowledge packs (keep lean seed packs/knowledge)
+packs/knowledge-full/
+packs/.cache/

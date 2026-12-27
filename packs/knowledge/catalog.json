@@ -1,0 +1,65 @@
+{
+ "format": "eus.library/3",
+ "made": "2026-10-09T22:24:15.057Z",
+ "set": "starter",
+ "shelves": [
+  {
+   "path": "religion",
+   "name": "Religion",
+   "order": 1
+  },
+  {
+   "path": "religion/christianity",
+   "name": "Christianity",
+   "order": 1
+  },
+  {
+   "path": "reference",
+   "name": "Reference",
+   "order": 2
+  },
+  {
+   "path": "reference/encyclopedias",
+   "name": "Encyclopedias",
+   "order": 1
+  }
+ ],
+ "editions": [
+  {
+   "path": "reference/encyclopedias/wiki/simple",
+   "name": "Simple",
+   "lang": "en",
+   "license": "CC-BY-SA-4.0",
+   "size": 13033852
+  },
+  {
+   "path": "religion/christianity/bible/en-kjv",
+   "name": "KJV",
+   "lang": "en",
+   "license": "public-domain",
+   "size": 4961187
+  },
+  {
+   "path": "religion/christianity/bible/en-web",
+   "name": "WEB",
+   "lang": "en",
+   "license": "public-domain",
+   "size": 4853732
+  },
+  {
+   "path": "religion/christianity/bible/zh-cuv",
+   "name": "和合本",
+   "lang": "zh-Hant",
+   "license": "public-domain",
+   "size": 4059627
+  },
+  {
+   "path": "religion/christianity/bible/zh-cuvs",
+   "name": "和合本简",
+   "lang": "zh-Hans",
+   "license": "public-domain",
+   "size": 4050086
+  }
+ ],
+ "bytes": 30958484
+}

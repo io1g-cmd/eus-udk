@@ -1,0 +1,1371 @@
+// hub/hub.js — Hub: programs as a store you can trust and a manager for what you keep.
+// Standing is never a company's ranking: each signature on a program is a vote, your circle
+// weighs the signers, and the version most of them back is the one that runs. Browse follows the
+// /hub path itself: every layer is a collection page (its runnable apps + deeper sets), listed one
+// layer at a time so a huge hub is never walked. A package's payload downloads with visible,
+// resumable progress (core/pkg.js).
+LT.registerApp("hub", function (kernel, container, LT) {
+  const Sign = LT.Sign;
+  const HUB = ((LT.PATHS && LT.PATHS.HUB) || ["hub"]).slice();
+  const SHELL_KEY = ((LT.DEFAULTS && LT.DEFAULTS.shellPath) || [...HUB, "engine", "shell"]).join("\n");
+  const PROFILE = (LT.PATHS && LT.PATHS.PROFILE) || ["profile"];
+  const PAGE = 48;
+  const me = kernel.id.pubHex;
+  const zh = (en, hant, hans) => {
+    const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
+    if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
+    return l.startsWith("zh") ? hans : en;
+  };
+  const MAIN = zh("Main", "主要", "主要");
+  const SCOPES = [["all", zh("All", "全部", "全部")], ["circle", zh("Circle", "圈子", "圈子")], ["world", zh("World", "世界", "世界")], ["mine", zh("Mine", "我的", "我的")]];
+  const SORTS = [["trust", zh("Trusted", "最可信", "最可信")], ["popular", zh("Most backed", "最多背書", "最多背书")], ["new", zh("Newest", "最新", "最新")], ["name", zh("Name", "名稱", "名称")]];
+  const LSORTS = [["recent", zh("Recent", "最近", "最近")], ["used", zh("Most used", "最常用", "最常用")], ["name", zh("Name", "名稱", "名称")]];
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const hue = (s) => { let h = 0; for (const c of String(s || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
+  const tint = (s) => `background:linear-gradient(145deg,hsl(${hue(s)},55%,52%),hsl(${(hue(s) + 40) % 360},50%,38%))`;
+  const key = (p) => p.join("\n");
+  const ago = (ts) => {
+    const s = Math.max(0, (Date.now() - (Number(ts) || 0)) / 1000);
+    if (!ts) return "";
+    if (s < 3600) return Math.max(1, Math.floor(s / 60)) + "m";
+    if (s < 86400) return Math.floor(s / 3600) + "h";
+    if (s < 86400 * 60) return Math.floor(s / 86400) + "d";
+    return new Date(ts).toLocaleDateString();
+  };
+  function i18nText(v) {
+    if (v == null) return "";
+    if (typeof v !== "object") return String(v);
+    const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
+    if (/^zh-(hant|hk|tw|mo)/.test(l) && v["zh-Hant"]) return String(v["zh-Hant"]);
+    if (l.startsWith("zh") && (v["zh-Hans"] || v["zh-Hant"])) return String(v["zh-Hans"] || v["zh-Hant"]);
+    return String(v.en || v["zh-Hant"] || v["zh-Hans"] || "");
+  }
+  const bytes = (n) => {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    const u = ["KB", "MB", "GB", "TB"];
+    let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+  };
+  const SEEN_KEY = "hub-seen:" + String(me).slice(0, 16);
+  const seen = () => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch { return {}; } };
+  const markSeen = (path, hash) => { const s = seen(); s[key(path)] = hash; try { localStorage.setItem(SEEN_KEY, JSON.stringify(s)); } catch {} };
+
+  const st = { tab: "browse", layer: HUB.slice(), shown: PAGE, top: false, scope: "all", sort: "trust", lsort: "recent", q: "", open: "",
+    ufilter: "all", upioneer: "", ushown: 40, ufresh: false, pub: null };
+  const RISE_DAYS = 40;
+  const UFILTERS = [["all", zh("All", "全部", "全部")], ["installed", zh("Installed", "已安裝", "已安装")], ["trying", zh("Trying", "試用中", "试用中")]];
+  const people = new Map();
+  const pkgs = new Map(); // path key → pkg.info
+  const prog = new Map(); // path key → pkg.progress
+  const items = new Map(); // path key → readItem | null
+  const layers = new Map(); // layer key → { path, names, entries: Map(name → entry | null), self }
+  const titles = new Map(); // path key → display name (breadcrumbs)
+  const icons = new Map(); // path key → icon data URL | "" (set mosaics)
+
+  container.innerHTML = `<style>
+    .hb{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--lt-bg);color:var(--lt-text);font:14px var(--lt-font);position:relative}
+    .hb-hd{flex:none;display:flex;align-items:center;gap:10px;padding:12px 14px 4px;background:var(--lt-surface)}
+    .hb-hd b{font-size:24px;font-weight:800;letter-spacing:-.02em}
+    .hb-hd .sp{flex:1}
+    .hb-q{flex:0 1 320px;min-width:120px;border:0;border-radius:10px;padding:9px 12px;background:var(--lt-surface-2);color:inherit;font:inherit}
+    .hb-tabs{flex:none;display:flex;gap:4px;padding:4px 10px 0;background:var(--lt-surface);border-bottom:1px solid var(--lt-border);overflow-x:auto;scrollbar-width:none}
+    .hb-tabs::-webkit-scrollbar{display:none}
+    .hb-tabs button{flex:none;white-space:nowrap;border:0;background:transparent;color:var(--lt-muted);font:inherit;font-weight:700;padding:9px 14px;cursor:pointer;border-bottom:2px solid transparent}
+    .hb-tabs button.on{color:var(--lt-accent);border-bottom-color:var(--lt-accent)}
+    .hb-tabs .badge{display:inline-block;min-width:16px;padding:0 5px;margin-left:4px;border-radius:8px;background:var(--lt-accent);color:#fff;font-size:11px;line-height:16px}
+    .hb-bar{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 12px 8px;border-bottom:1px solid var(--lt-border);background:var(--lt-surface)}
+    .hb-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+    .hb-chips button{flex:none;border:1px solid var(--lt-border);border-radius:999px;padding:6px 14px;background:var(--lt-surface);color:var(--lt-text);font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+    .hb-chips button.on{background:var(--lt-text);border-color:var(--lt-text);color:var(--lt-bg)}
+    .hb-chips.small button{padding:4px 10px;font-size:12px;font-weight:600;color:var(--lt-muted)}
+    .hb-chips.small button.on{background:var(--lt-accent-soft,#e8f0fe);border-color:var(--lt-accent);color:var(--lt-accent)}
+    .hb-bd{flex:1;min-height:0;overflow:auto;padding:4px 0 24px}
+    .hb-sec{display:flex;align-items:baseline;gap:8px;margin:18px 16px 8px}
+    .hb-sec b{font-size:19px;font-weight:800}
+    .hb-sec span{color:var(--lt-muted);font-size:12px}
+    .hb-crumb{display:flex;align-items:center;gap:2px;margin:10px 12px 0;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+    .hb-crumb button{border:0;background:transparent;color:var(--lt-accent);font:inherit;font-weight:650;padding:4px 6px;border-radius:6px;cursor:pointer}
+    .hb-crumb button:last-child{color:var(--lt-text);cursor:default}
+    .hb-crumb i{color:var(--lt-muted);font-style:normal}
+    .hb-hero2{position:relative;display:flex;align-items:center;gap:16px;margin:8px 16px 4px;padding:18px;border-radius:18px;color:#fff;overflow:hidden;min-height:96px}
+    .hb-hero2 .t{flex:1;min-width:0}
+    .hb-hero2 .t > b{display:block;font-size:26px;font-weight:800;letter-spacing:-.02em;overflow:hidden;text-overflow:ellipsis}
+    .hb-hero2 p{margin:4px 0 0;font-size:13px;opacity:.92;line-height:1.45}
+    .hb-hero2 small{display:block;margin-top:8px;font-size:12px;opacity:.85}
+    .hb-hero2 .acts{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap}
+    .hb-hero2 .hb-get{background:#fff;color:#111}
+    .hb-hero2 .hb-btn{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4);color:#fff}
+    .hb-hero2 > .hb-ico{width:84px;height:84px;border-radius:20px;font-size:32px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+    .hb-art{flex:none;display:grid;grid-template-columns:repeat(2,42px);gap:6px}
+    .hb-art .hb-ico{width:42px;height:42px;border-radius:11px;font-size:16px;box-shadow:0 2px 8px rgba(0,0,0,.22)}
+    .hb-sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:0 16px}
+    .hb-set{display:flex;align-items:center;gap:12px;min-width:0;padding:12px;border-radius:14px;background:var(--lt-surface);border:1px solid var(--lt-border);cursor:pointer;color:inherit;font:inherit;text-align:left}
+    .hb-set:hover{border-color:var(--lt-accent)}
+    .hb-set .hb-nm b{font-size:14.5px}
+    .hb-mos{flex:none;width:52px;height:52px;border-radius:13px;display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:4px;box-sizing:border-box;background:var(--lt-surface-2)}
+    .hb-mos span{border-radius:5px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:800;overflow:hidden}
+    .hb-mos img{width:100%;height:100%;object-fit:cover}
+    .hb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;margin:0 16px}
+    .hb-tile{display:flex;flex-direction:column;gap:10px;min-width:0;padding:12px;border-radius:14px;background:var(--lt-surface);border:1px solid var(--lt-border);cursor:pointer;user-select:none}
+    .hb-tile:hover{border-color:color-mix(in srgb,var(--lt-accent) 50%,var(--lt-border))}
+    .hb-tile .top{display:flex;gap:12px;align-items:center;min-width:0}
+    .hb-tile .hb-nm span{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+    .hb-tile .bot{display:flex;align-items:center;gap:6px;min-width:0}
+    .hb-tile .bot .sp{flex:1}
+    .hb-in{flex:none;border:0;border-radius:999px;padding:5px 10px;background:var(--lt-surface-2);color:var(--lt-text);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+    .hb-more{display:block;margin:16px auto 0;border:1px solid var(--lt-border);border-radius:999px;padding:8px 18px;background:var(--lt-surface);color:inherit;font:inherit;font-weight:650;cursor:pointer}
+    .hb-list{margin:0 16px;border-radius:14px;background:var(--lt-surface);overflow:hidden}
+    .hb-item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--lt-border);cursor:pointer;user-select:none}
+    .hb-item:last-child{border-bottom:0}
+    .hb-item:hover{background:var(--lt-surface-2)}
+    .hb-ico{flex:none;width:52px;height:52px;border-radius:13px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:20px;overflow:hidden;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.1)}
+    .hb-ico img{width:100%;height:100%;object-fit:cover}
+    .hb-nm{flex:1;min-width:0}
+    .hb-nm b{display:block;font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .hb-nm span{display:block;margin-top:2px;font-size:12.5px;color:var(--lt-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .hb-nm .row2{display:flex;align-items:center;gap:6px;margin-top:4px}
+    .hb-faces{display:inline-flex}
+    .hb-faces .hb-av{margin-left:-5px;border:1.5px solid var(--lt-surface)}
+    .hb-faces .hb-av:first-child{margin-left:0}
+    .hb-av{flex:none;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:9px;overflow:hidden}
+    .hb-av img{width:100%;height:100%;object-fit:cover}
+    .hb-ring{font-size:11.5px;color:var(--lt-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .hb-ring b{color:var(--lt-text)}
+    .hb-get{flex:none;min-width:64px;border:0;border-radius:999px;padding:6px 14px;font:inherit;font-weight:800;font-size:13px;cursor:pointer;background:var(--lt-surface-2);color:var(--lt-accent);position:relative;overflow:hidden}
+    .hb-get.pri{background:var(--lt-accent);color:#fff}
+    .hb-get .fill{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--lt-accent) 25%,transparent);pointer-events:none}
+    .hb-get span{position:relative}
+    .hb-kind{flex:none;padding:1px 7px;border-radius:999px;background:var(--lt-surface-2);color:var(--lt-muted);font-size:10px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+    .hb-upd{flex:none;padding:1px 7px;border-radius:999px;background:#ff9500;color:#fff;font-size:10px;font-weight:800}
+    .hb-warn{flex:none;padding:1px 7px;border-radius:999px;border:1px solid #e6a23c;color:#e6a23c;font-size:10px;font-weight:700}
+    .hb-empty{padding:48px 16px;text-align:center;color:var(--lt-muted);line-height:1.6}
+    .hb-acts{display:none;gap:6px;flex-wrap:wrap;padding:0 12px 12px 76px;border-bottom:1px solid var(--lt-border)}
+    .hb-acts.on{display:flex}
+    .hb-btn{border:1px solid var(--lt-border);border-radius:9px;padding:7px 12px;background:var(--lt-surface);color:inherit;font:inherit;font-size:13px;font-weight:650;cursor:pointer}
+    .hb-btn.pri{background:var(--lt-accent);border-color:var(--lt-accent);color:#fff}
+    .hb-btn.danger{color:#d9363e}
+    .hb-bar2{height:4px;border-radius:2px;background:var(--lt-surface-2);overflow:hidden;margin-top:6px}
+    .hb-bar2 i{display:block;height:100%;background:var(--lt-accent);transition:width .4s}
+    .hb-sheet{position:absolute;inset:0;z-index:40;background:rgba(0,0,0,.35);display:flex;justify-content:flex-end}
+    .hb-sheet-in{width:min(560px,100%);height:100%;overflow:auto;background:var(--lt-bg);box-shadow:-10px 0 30px rgba(0,0,0,.2);padding:0 16px 28px;box-sizing:border-box}
+    .hb-sheet-hd{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--lt-bg)}
+    .hb-sheet-hd .sp{flex:1}
+    .hb-hero{display:flex;gap:16px;align-items:center;margin:4px 0 14px}
+    .hb-hero .hb-ico{width:96px;height:96px;border-radius:22px;font-size:36px}
+    .hb-hero b{display:block;font-size:22px;font-weight:800}
+    .hb-hero span{display:block;font-size:13px;color:var(--lt-muted);margin-top:2px}
+    .hb-hero .hb-get{margin-top:10px;padding:7px 22px;font-size:14px}
+    .hb-facts{display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin:0 0 16px;padding:10px 0;border-top:1px solid var(--lt-border);border-bottom:1px solid var(--lt-border);text-align:center}
+    .hb-facts div{padding:0 4px;border-left:1px solid var(--lt-border)}
+    .hb-facts div:first-child{border-left:0}
+    .hb-facts small{display:block;font-size:10.5px;color:var(--lt-muted);text-transform:uppercase;letter-spacing:.04em}
+    .hb-facts b{display:block;font-size:16px;margin-top:3px}
+    .hb-h{margin:18px 0 8px;font-size:17px;font-weight:800}
+    .hb-card{border:1px solid var(--lt-border);border-radius:12px;padding:12px;margin:0 0 8px;background:var(--lt-surface)}
+    .hb-ver{display:flex;align-items:center;gap:8px}
+    .hb-ver.win{color:var(--lt-accent)}
+    .hb-ver code{font:11px var(--lt-mono);color:var(--lt-muted)}
+    .hb-ver .sp{flex:1}
+    .hb-signer{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--lt-border)}
+    .hb-signer:first-child{border-top:0}
+    .hb-ctx{position:fixed;z-index:60;min-width:170px;padding:6px;border-radius:12px;background:var(--lt-surface);border:1px solid var(--lt-border);box-shadow:0 12px 30px rgba(0,0,0,.25)}
+    .hb-ctx button{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;font:inherit;padding:8px 10px;border-radius:8px;cursor:pointer}
+    .hb-ctx button:hover{background:var(--lt-surface-2)}
+    .hb-note{margin:12px 16px 0;color:var(--lt-muted);font-size:12.5px;line-height:1.5}
+    .hb-rise{margin:0 16px 10px;display:flex;flex-direction:column;gap:8px}
+    .hb-rise .top{display:flex;gap:12px;align-items:center;min-width:0}
+    .hb-rise .hb-ico{width:44px;height:44px;border-radius:11px;font-size:17px}
+    .hb-rise p{margin:0;font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+    .hb-rise .acts{display:flex;gap:6px;flex-wrap:wrap}
+    .hb-votes{flex:none;text-align:center;min-width:52px}
+    .hb-votes b{display:block;font-size:20px;font-weight:800;line-height:1}
+    .hb-votes small{font-size:10.5px;color:var(--lt-muted)}
+    .hb-tag{flex:none;padding:1px 7px;border-radius:999px;background:var(--lt-accent-soft,#e8f0fe);color:var(--lt-accent);font-size:10.5px;font-weight:800}
+    .hb-nm .hb-tag{display:inline-block;margin:0 0 0 4px;vertical-align:2px;white-space:nowrap;font-size:10.5px;color:var(--lt-accent)}
+    .hb-form{margin:0 16px;display:flex;flex-direction:column;gap:12px}
+    .hb-form label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:700;color:var(--lt-muted)}
+    .hb-form input,.hb-form textarea,.hb-form select{border:1px solid var(--lt-border);border-radius:10px;padding:9px 11px;background:var(--lt-surface);color:var(--lt-text);font:inherit;font-size:16px;font-weight:400;min-width:0}
+    .hb-form textarea{min-height:96px;resize:vertical;font-family:var(--lt-mono);font-size:13px}
+    .hb-form .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .hb-form .seg{display:flex;gap:6px;flex-wrap:wrap}
+    .hb-form .hint{font-size:12px;font-weight:400;color:var(--lt-muted)}
+    .hb-form .err{color:#d9363e;font-weight:600}
+    .hb-pick{max-height:220px;overflow:auto;border:1px solid var(--lt-border);border-radius:10px;background:var(--lt-surface)}
+    .hb-pick button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--lt-border);background:transparent;color:inherit;font:12.5px var(--lt-mono);padding:8px 10px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .hb-pick button:last-child{border-bottom:0}
+    .hb-pick button.on{background:var(--lt-accent-soft,#e8f0fe);color:var(--lt-accent)}
+    @media (max-width:520px){.hb-form .two{grid-template-columns:1fr}}
+  </style>
+  <div class="hb">
+    <div class="hb-hd"><b>Hub</b><span class="sp"></span><input class="hb-q" id="hb-q" placeholder="${esc(zh("Search this layer", "搜尋這一層", "搜索这一层"))}  /" spellcheck="false"></div>
+    <div class="hb-tabs" id="hb-tabs"><button type="button" data-tab="browse" class="on">${esc(zh("Browse", "瀏覽", "浏览"))}</button><button type="button" data-tab="updates">${esc(zh("Updates", "更新", "更新"))}</button><button type="button" data-tab="publish">${esc(zh("Publish", "發佈", "发布"))}</button><button type="button" data-tab="installed">${esc(zh("Installed", "已安裝", "已安装"))}</button><button type="button" data-tab="downloads">${esc(zh("Downloads", "下載", "下载"))}<span class="badge" id="hb-dl" style="display:none"></span></button><button type="button" data-tab="storage">${esc(zh("Storage", "儲存", "存储"))}</button></div>
+    <div class="hb-bar" id="hb-bar"></div>
+    <div class="hb-bd" id="hb-bd"><div class="hb-empty">…</div></div>
+  </div>`;
+  const $ = (s) => container.querySelector(s);
+  const root = $(".hb");
+
+  // ---- people & packages -------------------------------------------------------------------
+  async function person(pub) {
+    if (people.has(pub)) return people.get(pub);
+    const info = await kernel.trust.peerInfo(pub).catch(() => null);
+    const tid = (info && info.traceid) || (pub === me ? kernel.id.traceid : "");
+    const s = tid ? await kernel.db.resolveJSON([...PROFILE, tid, pub, "social.json"]).catch(() => null) : null;
+    const row = { pub, tid, name: (s && s.name) || "", avatar: s && typeof s.avatar === "string" && s.avatar.startsWith("data:") ? s.avatar : "", imp: null };
+    people.set(pub, row);
+    return row;
+  }
+  /** Load people we have not met yet, with how my circle sees them. */
+  async function meet(pubs) {
+    const fresh = [...new Set(pubs)].filter((p) => !people.has(p));
+    if (!fresh.length) return;
+    const imps = await kernel.trust.impressions(fresh).catch(() => ({}));
+    await Promise.all(fresh.map(async (pub) => { const p = await person(pub); p.imp = imps[pub] || null; }));
+  }
+  const face = (p, z) => `<span class="hb-av" title="${esc(p.name || p.tid || p.pub.slice(0, 10))}" style="width:${z || 18}px;height:${z || 18}px;background:hsl(${hue(p.tid || p.pub)},45%,42%)">${p.avatar ? `<img alt="" src="${esc(p.avatar)}">` : esc(String(p.name || p.tid || p.pub).slice(0, 2).toUpperCase())}</span>`;
+  const label = (p) => p.pub === me ? zh("You", "你", "你") : (p.name || p.tid || p.pub.slice(0, 10) + "…");
+  async function pkg(path) {
+    const k = key(path);
+    if (pkgs.has(k)) return pkgs.get(k);
+    const info = await kernel.call("pkg.info", { path }).catch(() => null);
+    pkgs.set(k, info);
+    return info;
+  }
+  async function progress(path, fresh) {
+    const k = key(path);
+    if (!fresh && prog.has(k)) return prog.get(k);
+    const p = await kernel.call("pkg.progress", { path }).catch(() => null);
+    prog.set(k, p);
+    return p;
+  }
+  function iconHtml(it, cls) {
+    const info = pkgs.get(key(it.path));
+    const img = info && info.icon;
+    return `<span class="hb-ico ${cls || ""}" style="${tint(it.name)}">${img ? `<img alt="" src="${esc(img)}">` : esc(String(it.name).slice(0, 1).toUpperCase())}</span>`;
+  }
+
+  // ---- catalog ------------------------------------------------------------------------------
+  async function readItem(path, parent) {
+    const meta = await kernel.db.meta(path).catch(() => null);
+    const ins = await kernel.db.inspect(path).catch(() => null);
+    const latest = new Map();
+    for (const c of (ins && ins.claims) || []) {
+      const cur = latest.get(c.pub);
+      if (!cur || c.ts > cur.ts) latest.set(c.pub, c);
+    }
+    const signers = [...latest.values()].filter((c) => c.hash);
+    if (!signers.length || (meta && meta.kind === "dir")) return null;
+    const best = await kernel.trust.best(path).catch(() => null);
+    const versions = [];
+    const seenH = new Map();
+    for (const c of signers) {
+      const v = seenH.get(c.hash) || { hash: c.hash, meta: c.meta, pubs: [], ts: 0 };
+      v.pubs.push(c.pub);
+      v.ts = Math.max(v.ts, c.ts || 0);
+      if (!seenH.has(c.hash)) { seenH.set(c.hash, v); versions.push(v); }
+    }
+    versions.sort((a, b) => b.pubs.length - a.pubs.length || b.ts - a.ts);
+    return {
+      path, parent: parent || null, meta: meta || {}, kids: [],
+      name: (meta && meta.name) || path[path.length - 1],
+      desc: String((meta && (meta.description || meta.desc)) || "").slice(0, 240),
+      shelf: Array.isArray(meta && meta.shelf) ? meta.shelf : [],
+      signers: signers.map((c) => c.pub), versions,
+      win: best && best.hash ? best.hash : (versions[0] && versions[0].hash),
+      ts: Math.max(0, ...signers.map((c) => c.ts || 0)),
+    };
+  }
+  async function item(path, parent) {
+    const k = key(path);
+    if (items.has(k)) return items.get(k);
+    const it = await readItem(path, parent);
+    items.set(k, it);
+    if (it) await Promise.all([meet(it.signers), pkg(path)]);
+    return it;
+  }
+  /** One /hub layer; children are classified only as they are shown (Sign.hubEntry). */
+  async function layer(path) {
+    const k = key(path);
+    if (layers.has(k)) return layers.get(k);
+    const [names, self] = await Promise.all([
+      Sign.hubNames(kernel, path),
+      path.length > HUB.length ? Sign.hubEntry(kernel, path) : null,
+    ]);
+    const L = { path: path.slice(), names, entries: new Map(), self };
+    if (self && self.content) {
+      const body = await kernel.db.resolveJSON(path).catch(() => null);
+      self.name = i18nText(body && (body.name || body.title)) || self.name;
+      self.desc = i18nText(body && (body.description || body.desc)) || self.desc;
+    }
+    if (self) titles.set(k, self.name);
+    if (self && self.app) self.it = await item(path);
+    layers.set(k, L);
+    return L;
+  }
+  async function classify(L, names) {
+    const parent = L.self && L.self.app && L.self.it ? L.self.it : null;
+    await Promise.all(names.filter((n) => !L.entries.has(n)).map(async (n) => {
+      const e = await Sign.hubEntry(kernel, [...L.path, n]);
+      if (e && e.app) {
+        e.it = await item(e.path, parent);
+        if (e.it) e.it.kids = e.kids;
+        else e.app = false;
+      }
+      if (e && e.content) {
+        const body = await kernel.db.resolveJSON(e.path).catch(() => null);
+        const name = i18nText(body && (body.name || body.title)) || e.name;
+        const desc = i18nText(body && (body.description || body.desc)) || e.desc;
+        e.name = name;
+        e.desc = desc;
+        e.it = {
+          path: e.path, parent, meta: e.meta || {}, kids: e.kids, name, desc,
+          shelf: [], signers: [], versions: [], win: e.hash || "", ts: 0,
+          content: true, kind: e.kind, opener: e.opener,
+        };
+      }
+      const keep = e && (e.app || e.content || e.kids.length) ? e : null;
+      if (keep) titles.set(key(e.path), e.name);
+      L.entries.set(n, keep);
+    }));
+  }
+  function invalidate() {
+    items.clear();
+    layers.clear();
+    pkgs.clear();
+  }
+  function standing(it) {
+    let level = 0, circle = 0, mine = false;
+    for (const pub of it.signers) {
+      const imp = (people.get(pub) || {}).imp;
+      if (pub === me) mine = true;
+      if (imp) { level += imp.level || 0; if (!imp.me && ((imp.mine && imp.mine.length) || imp.vouch)) circle++; }
+    }
+    return { level, circle, mine, n: it.signers.length };
+  }
+  async function installedMap() {
+    const list = await kernel.listMenu().catch(() => []);
+    return new Map(list.map((e) => [key(e.path), e]));
+  }
+  /** Where the program lives on Start: mine if I placed it, else its author's. */
+  function catOf(it, have) {
+    const row = have && have.get(key(it.path));
+    const shelf = row && Array.isArray(row.shelf) ? row.shelf : it.shelf;
+    return shelf && shelf.length ? shelf.join(" › ") : MAIN;
+  }
+  const isNew = (it) => { const s = seen()[key(it.path)]; return !!(s && it.win && s !== it.win); };
+  const signerText = (it) => it.signers.map((p) => { const x = people.get(p); return x ? x.name + " " + x.tid : ""; }).join(" ");
+
+  // ---- bar ----------------------------------------------------------------------------------
+  function paintBar() {
+    const bar = $("#hb-bar");
+    const chips = (name, list, on, cls) => `<div class="hb-chips ${cls || ""}">${list.map(([k, l]) => `<button type="button" data-${name}="${esc(k)}" class="${on === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+    if (st.tab === "browse") bar.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap">${chips("scope", SCOPES, st.scope, "small")}${chips("sort", SORTS, st.sort, "small")}</div>`;
+    else if (st.tab === "installed") bar.innerHTML = chips("lsort", LSORTS, st.lsort, "small");
+    else if (st.tab === "updates") bar.innerHTML = chips("ufilter", UFILTERS, st.ufilter, "small");
+    else bar.innerHTML = "";
+    bar.style.display = bar.innerHTML ? "" : "none";
+    for (const b of bar.querySelectorAll("[data-ufilter]")) b.onclick = () => { st.ufilter = b.dataset.ufilter; paint(); };
+    for (const b of bar.querySelectorAll("[data-scope]")) b.onclick = () => { st.scope = b.dataset.scope; paint(); };
+    for (const b of bar.querySelectorAll("[data-sort]")) b.onclick = () => { st.sort = b.dataset.sort; paint(); };
+    for (const b of bar.querySelectorAll("[data-lsort]")) b.onclick = () => { st.lsort = b.dataset.lsort; paint(); };
+  }
+
+  function getBtn(it, have) {
+    const got = have.has(key(it.path));
+    const p = prog.get(key(it.path));
+    if (p && p.active && !p.complete && p.total) {
+      const pct = Math.floor(100 * p.have / p.total);
+      return `<button type="button" class="hb-get" data-get><i class="fill" style="width:${pct}%"></i><span>${pct}%</span></button>`;
+    }
+    if (got && isNew(it)) return `<button type="button" class="hb-get pri" data-get><span>${esc(zh("Update", "更新", "更新"))}${p && p.total ? " · " + esc(bytes(p.total)) : ""}</span></button>`;
+    const label = got ? zh("Open", "開啟", "打开") : zh("Get", "取得", "获取");
+    const sz = !got && p && p.total ? " · " + bytes(p.total) : "";
+    return `<button type="button" class="hb-get${got ? "" : " pri"}" data-get><span>${esc(label + sz)}</span></button>`;
+  }
+  function ringHtml(it, have) {
+    const s = it.s || standing(it);
+    const faces = it.signers.slice(0, 3).map((p) => face(people.get(p) || { pub: p }, 16)).join("");
+    return `<span class="hb-faces">${faces}</span><span class="hb-ring">${s.circle ? `<b>${s.circle}</b> ${esc(zh("in your circle", "位在你圈子", "位在你圈子"))}` : s.n + " " + esc(zh("signed", "簽署", "签署"))}</span>
+      ${it.versions.length > 1 ? `<span class="hb-warn" title="${esc(zh("Signers disagree on the version", "簽署者對版本有分歧", "签署者对版本有分歧"))}">${it.versions.length}×</span>` : ""}${have.has(key(it.path)) && isNew(it) ? `<span class="hb-upd">NEW</span>` : ""}`;
+  }
+  function itemHtml(it, have) {
+    return `<div class="hb-item" tabindex="0" data-k="${esc(key(it.path))}">${iconHtml(it)}
+      <div class="hb-nm"><b>${esc(it.name)}</b><span>${esc(it.desc)}</span><div class="row2">${ringHtml(it, have)}</div></div>
+      ${getBtn(it, have)}</div>`;
+  }
+  function tileHtml(it, have) {
+    const inside = it.kids && it.kids.length
+      ? `<button type="button" class="hb-in" data-in="${esc(key(it.path))}" title="${esc(zh("Open this layer", "進入這一層", "进入这一层"))}">${it.kids.length} ${esc(zh("inside", "項內含", "项内含"))} ›</button>` : "";
+    return `<div class="hb-tile" tabindex="0" data-k="${esc(key(it.path))}">
+      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(it.name)}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
+      <div class="bot">${ringHtml(it, have)}<span class="sp"></span>${inside}${getBtn(it, have)}</div></div>`;
+  }
+  function keepBtn(path) {
+    const p = prog.get(key(path));
+    if (p && p.active && !p.complete && p.total) {
+      const pct = Math.min(100, Math.floor(100 * p.have / p.total));
+      return `<button type="button" class="hb-get" data-keep><i class="fill" style="width:${pct}%"></i><span>${pct}%</span></button>`;
+    }
+    if (p && p.blocked === "wifi") return `<button type="button" class="hb-get" data-keep><span>${esc(zh("Wi-Fi", "Wi-Fi", "Wi-Fi"))}</span></button>`;
+    if (p && p.complete && p.files) return `<button type="button" class="hb-get" data-keep><span>${esc(zh("On device", "在裝置上", "在设备上"))}</span></button>`;
+    const sz = p && p.total ? " · " + bytes(p.total) : "";
+    return `<button type="button" class="hb-get" data-keep><span>${esc(zh("Keep offline", "離線保存", "离线保存") + sz)}</span></button>`;
+  }
+  function contentHtml(e) {
+    const it = e.it || e;
+    const inside = e.kids && e.kids.length
+      ? `<button type="button" class="hb-in" data-in="${esc(key(e.path))}">${e.kids.length} ${esc(zh("inside", "項內含", "项内含"))} ›</button>` : "";
+    return `<div class="hb-tile" tabindex="0" data-k="${esc(key(e.path))}" data-content="1">
+      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(it.name)}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
+      <div class="bot"><span class="hb-kind">${esc(e.kind || "content")}</span><span class="sp"></span>${inside}
+        <button type="button" class="hb-get pri" data-open><span>${esc(zh("Open", "開啟", "打开"))}</span></button>${keepBtn(e.path)}</div></div>`;
+  }
+  function setHtml(e) {
+    const mos = e.kids.slice(0, 4).map((n) => {
+      const src = icons.get(key([...e.path, n]));
+      return `<span data-mos="${esc(key([...e.path, n]))}" style="${tint(n)}">${src ? `<img alt="" src="${esc(src)}">` : esc(n.slice(0, 1).toUpperCase())}</span>`;
+    }).join("");
+    const acts = e.content ? `<span class="hb-kind">${esc(e.kind || "shelf")}</span><button type="button" class="hb-get pri" data-open><span>${esc(zh("Open", "開啟", "打开"))}</span></button>${keepBtn(e.path)}` : `<span class="hb-ring">›</span>`;
+    return `<div class="hb-set" data-set="${esc(key(e.path))}"><span class="hb-mos">${mos}</span>
+      <span class="hb-nm"><b>${esc(e.name)}</b><span>${esc(e.desc || (e.kids.length + " " + zh("inside", "項內含", "项内含")))}</span></span>${acts}</div>`;
+  }
+  async function fillMosaics() {
+    for (const el of $("#hb-bd").querySelectorAll("[data-mos]")) {
+      const k = el.dataset.mos;
+      if (icons.has(k)) continue;
+      icons.set(k, "");
+      const src = await kernel.call("pkg.icon", { path: k.split("\n") }).catch(() => null);
+      if (!src) continue;
+      icons.set(k, src);
+      for (const x of $("#hb-bd").querySelectorAll(`[data-mos="${CSS.escape(k)}"]`)) x.innerHTML = `<img alt="" src="${esc(src)}">`;
+    }
+  }
+
+  // ---- browse: one /hub layer as a collection page ------------------------------------------
+  function go(path) {
+    st.layer = path.slice();
+    st.shown = PAGE;
+    st.q = "";
+    $("#hb-q").value = "";
+    st.top = true;
+    if (st.tab !== "browse") setTab("browse");
+    else paint();
+  }
+  function crumbHtml() {
+    const out = [];
+    for (let i = HUB.length; i <= st.layer.length; i++) {
+      const p = st.layer.slice(0, i);
+      out.push(`<button type="button" data-go="${i}">${esc(i === HUB.length ? "Hub" : (titles.get(key(p)) || p[p.length - 1]))}</button>`);
+    }
+    return `<nav class="hb-crumb">${out.join("<i>›</i>")}</nav>`;
+  }
+  function heroHtml(L, apps, sets, contents, more, have) {
+    const top = L.path.length === HUB.length;
+    const selfApp = L.self && L.self.app && L.self.it ? L.self.it : null;
+    const selfContent = L.self && L.self.content ? L.self : null;
+    const name = top ? "Hub" : (titles.get(key(L.path)) || L.path[L.path.length - 1]);
+    const desc = top ? zh("Programs your circle signed — get them, back a version, manage your Start.", "你的圈子簽署的程式 — 取得、背書版本、管理你的 Start。", "你的圈子签署的程序 — 获取、背书版本、管理你的 Start。")
+      : ((selfApp && selfApp.desc) || (selfContent && selfContent.desc) || "");
+    const missing = apps.filter((it) => !have.has(key(it.path)));
+    const n = (c, one, many, hant, hans) => `${c}${more ? "+" : ""} ${zh(c === 1 && !more ? one : many, hant, hans)}`;
+    const count = `${n(apps.length, "app", "apps", "個程式", "个程序")} · ${n(sets.length, "set", "sets", "個集合", "个集合")}${contents.length ? " · " + n(contents.length, "text", "texts", "項內容", "项内容") : ""}`;
+    const art = selfApp ? iconHtml(selfApp) : `<span class="hb-art">${apps.slice(0, 4).map((it) => iconHtml(it)).join("")}</span>`;
+    const acts = [
+      selfApp ? getBtn(selfApp, have).replace('class="hb-get', 'data-self class="hb-get') : "",
+      selfContent ? `<button type="button" class="hb-btn" data-self-open>${esc(zh("Open", "開啟", "打开"))}</button>` : "",
+      selfContent ? keepBtn(L.path).replace("data-keep", "data-self-keep") : "",
+      selfApp ? `<button type="button" class="hb-btn" data-self-info>${esc(zh("Details", "詳情", "详情"))}</button>` : "",
+      missing.length > 1 ? `<button type="button" class="hb-btn" data-getall>${esc(zh("Get all", "全部取得", "全部获取"))} (${missing.length})</button>` : "",
+    ].join("");
+    return `<div class="hb-hero2" style="${tint(top ? "hub" : key(L.path))}"><div class="t"><b>${esc(name)}</b>${desc ? `<p>${esc(desc)}</p>` : ""}<small>${esc(count)}</small>${acts ? `<div class="acts">${acts}</div>` : ""}</div>${art}</div>`;
+  }
+  let moreIO = null;
+  async function paintBrowse(bd) {
+    paintBar();
+    const L = await layer(st.layer);
+    const have = await installedMap();
+    const q = st.q.trim().toLowerCase();
+    const text = (n) => {
+      const e = L.entries.get(n);
+      return (n + " " + (e ? e.name + " " + e.desc + (e.it ? " " + signerText(e.it) : "") : "")).toLowerCase();
+    };
+    const want = q ? L.names.filter((n) => text(n).includes(q)) : L.names;
+    const page = want.slice(0, st.shown);
+    await classify(L, page);
+    const list = page.map((n) => L.entries.get(n)).filter(Boolean);
+    const shelfSet = (e) => !e.app && e.kids.length && (!e.content || e.kind === "shelf");
+    const sets = list.filter(shelfSet);
+    const contents = list.filter((e) => e.content && !shelfSet(e));
+    let apps = list.filter((e) => e.app).map((e) => Object.assign(e.it, { s: standing(e.it) }));
+    if (st.scope === "circle") apps = apps.filter((i) => i.s.circle || i.s.mine);
+    else if (st.scope === "world") apps = apps.filter((i) => !i.s.circle && !i.s.mine);
+    else if (st.scope === "mine") apps = apps.filter((i) => i.s.mine);
+    apps.sort({
+      trust: (a, b) => b.s.level - a.s.level || b.s.n - a.s.n || a.name.localeCompare(b.name),
+      popular: (a, b) => b.s.n - a.s.n || b.s.level - a.s.level,
+      new: (a, b) => b.ts - a.ts,
+      name: (a, b) => a.name.localeCompare(b.name),
+    }[st.sort]);
+    const more = want.length > st.shown;
+    await Promise.all([...contents, ...sets.filter((e) => e.content), ...apps].map((e) => progress(e.path || (e.it && e.it.path))));
+    const empty = !apps.length && !sets.length && !contents.length
+      ? `<div class="hb-empty">${esc(q ? zh("No match in this layer.", "這一層沒有符合的項目。", "这一层没有匹配的项目。")
+        : st.scope === "circle" ? zh("Nothing your circle signed here yet. Try World — or trust a friend as a Hub provider.", "你的圈子還沒簽署這裡的程式。試試「世界」，或把朋友設為 Hub 提供者。", "你的圈子还没签署这里的程序。试试「世界」，或把朋友设为 Hub 提供者。")
+        : zh("Nothing here.", "這裡沒有東西。", "这里没有东西。"))}</div>` : "";
+    bd.innerHTML = crumbHtml() + heroHtml(L, apps, sets, contents, more, have)
+      + (sets.length ? `<div class="hb-sec"><b>${esc(zh("Sets", "集合", "集合"))}</b><span>${sets.length}${more ? "+" : ""}</span></div><div class="hb-sets">${sets.map(setHtml).join("")}</div>` : "")
+      + (contents.length ? `<div class="hb-sec"><b>${esc(zh("Content", "內容", "内容"))}</b><span>${contents.length}${more ? "+" : ""}</span></div><div class="hb-grid">${contents.map(contentHtml).join("")}</div>` : "")
+      + (apps.length ? `<div class="hb-sec"><b>${esc(zh("Apps", "程式", "程序"))}</b><span>${apps.length}${more ? "+" : ""}</span></div><div class="hb-grid">${apps.map((it) => tileHtml(it, have)).join("")}</div>` : "")
+      + empty
+      + (more ? `<button type="button" class="hb-more" data-more>${esc(zh("More", "更多", "更多"))} (${want.length - st.shown})</button>` : "");
+    for (const b of bd.querySelectorAll("[data-go]")) b.onclick = () => { if (+b.dataset.go !== st.layer.length) go(st.layer.slice(0, +b.dataset.go)); };
+    for (const b of bd.querySelectorAll("[data-set]")) b.onclick = (ev) => {
+      if (ev.target.closest("[data-open],[data-keep]")) return;
+      go(b.dataset.set.split("\n"));
+    };
+    bindContent(bd, [...sets.filter((e) => e.content), ...contents]);
+    if (L.self && L.self.content) {
+      const open = bd.querySelector("[data-self-open]");
+      const keep = bd.querySelector("[data-self-keep]");
+      if (open) open.onclick = () => openContent(L.self);
+      if (keep) keep.onclick = () => keepOffline(L.self);
+    }
+    const self = L.self && L.self.app && L.self.it;
+    if (self) {
+      bd.querySelector("[data-self]").onclick = () => primary(self, have);
+      bd.querySelector("[data-self-info]").onclick = () => openDetail(self);
+    }
+    const ga = bd.querySelector("[data-getall]");
+    if (ga) ga.onclick = () => getAll(apps.filter((it) => !have.has(key(it.path))));
+    bindItems(bd, apps, have);
+    const mb = bd.querySelector("[data-more]");
+    if (mb) mb.onclick = () => { st.shown += PAGE; paint(); };
+  }
+  function openContent(e) {
+    const name = (e.it && e.it.name) || e.name;
+    kernel.openTab(e.path, { title: name }).catch((err) => LT.ui.alert(String(err.message || err)));
+  }
+  async function keepOffline(e) {
+    const p = prog.get(key(e.path));
+    try {
+      if (p && p.active && !p.complete) await kernel.call("pkg.pause", { path: e.path });
+      else {
+        const r = await kernel.call("pkg.keep", { path: e.path });
+        if (r && r.blocked === "wifi") await LT.ui.alert(zh("Waiting for Wi-Fi. This item is over the Wi-Fi-only size.", "等候 Wi-Fi。此項目超過僅限 Wi-Fi 的大小。", "等候 Wi-Fi。此项目超过仅限 Wi-Fi 的大小。"));
+      }
+    } catch (err) { LT.ui.alert(String(err.message || err)); }
+    await progress(e.path, true);
+    paint();
+  }
+  function bindContent(bd, list) {
+    const by = new Map(list.map((e) => [key(e.path), e]));
+    for (const el of bd.querySelectorAll("[data-content],[data-set]")) {
+      const id = el.dataset.k || el.dataset.set;
+      const e = by.get(id);
+      if (!e || !e.content) continue;
+      const open = el.querySelector("[data-open]");
+      const keep = el.querySelector("[data-keep]");
+      if (open) open.onclick = (ev) => { ev.stopPropagation(); openContent(e); };
+      if (keep) keep.onclick = (ev) => { ev.stopPropagation(); keepOffline(e); };
+      if (el.dataset.content) {
+        el.onclick = (ev) => { if (ev.target.closest("[data-open],[data-keep],[data-in]")) return; openContent(e); };
+        const inside = el.querySelector("[data-in]");
+        if (inside) inside.onclick = (ev) => { ev.stopPropagation(); go(e.path); };
+      }
+      el.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        contentMenu(e, ev.clientX, ev.clientY);
+      });
+    }
+  }
+  function bindItems(bd, list, have) {
+    for (const el of bd.querySelectorAll("[data-k]")) {
+      const it = list.find((x) => key(x.path) === el.dataset.k);
+      if (!it) continue;
+      el.onclick = (e) => { if (e.target.closest("[data-get],[data-in]")) return; openDetail(it); };
+      el.onkeydown = (e) => { if (e.key === "Enter" && e.target === el) openDetail(it); };
+      el.querySelector("[data-get]").onclick = (e) => { e.stopPropagation(); primary(it, have); };
+      const inside = el.querySelector("[data-in]");
+      if (inside) inside.onclick = (e) => { e.stopPropagation(); go(it.path); };
+      el.oncontextmenu = (e) => {
+        e.preventDefault();
+        const got = have.has(key(it.path));
+        placeCtx(programItems(it, got ? have.get(key(it.path)) : null, { got, after: () => paint() }), e.clientX, e.clientY);
+      };
+    }
+  }
+
+  // ---- actions -----------------------------------------------------------------------------
+  function openApp(it) {
+    markSeen(it.path, it.win);
+    kernel.call("shell.open", [it.path, { title: it.name }]).catch((e) => LT.ui.alert(String(e.message || e)));
+  }
+  async function primary(it, have) {
+    const got = have.has(key(it.path));
+    const p = prog.get(key(it.path));
+    if (p && p.active && !p.complete && p.total) { await kernel.call("pkg.pause", { path: it.path }).catch(() => {}); await progress(it.path, true); return paint(); }
+    if (got && isNew(it)) { await kernel.call("pkg.get", { path: it.path }).catch(() => {}); markSeen(it.path, it.win); return paint(); }
+    if (got) return openApp(it);
+    return getApp(it);
+  }
+  async function getAll(list) {
+    if (!list.length) return;
+    try {
+      const shelf = Sign && Sign.pickShelf ? await Sign.pickShelf(kernel, { start: list[0].shelf || [] }) : false;
+      if (shelf === null) return;
+      for (const it of list) {
+        const entry = { name: it.name, path: it.path.slice() };
+        if (Array.isArray(shelf)) entry.shelf = shelf;
+        await kernel.install(entry);
+        kernel.call("pkg.get", { path: it.path }).catch(() => {});
+        markSeen(it.path, it.win);
+      }
+      paint();
+    } catch (e) { LT.ui.alert(String(e.message || e)); }
+  }
+  async function getApp(it) {
+    try {
+      const start = it.shelf && it.shelf.length ? it.shelf : [];
+      const shelf = Sign && Sign.pickShelf ? await Sign.pickShelf(kernel, { start }) : false;
+      if (shelf === null) return;
+      const entry = { name: it.name, path: it.path.slice() };
+      if (Array.isArray(shelf)) entry.shelf = shelf;
+      await kernel.install(entry);
+      const got = await kernel.call("pkg.keep", { path: it.path }).catch(() => null);
+      if (got && got.blocked === "wifi") await LT.ui.alert(zh("Waiting for Wi-Fi. This item is over the Wi-Fi-only size.", "等候 Wi-Fi。此項目超過僅限 Wi-Fi 的大小。", "等候 Wi-Fi。此项目超过仅限 Wi-Fi 的大小。"));
+      markSeen(it.path, it.win);
+      await progress(it.path, true);
+      paint();
+    } catch (e) { LT.ui.alert(String(e.message || e)); }
+  }
+  async function removeApp(it) {
+    const pick = await LT.ui.choice(it.name, [
+      { id: "unpin", label: zh("Take it off Start — keep it in Hub", "從 Start 移除，保留在 Hub", "从 Start 移除，保留在 Hub") },
+      { id: "del", label: zh("Remove it and withdraw my signature", "移除並撤回我的簽署", "移除并撤回我的签署") },
+    ]);
+    if (pick == null) return false;
+    const del = pick === "del" || pick === 1;
+    await kernel.call("pkg.pause", { path: it.path }).catch(() => {});
+    await kernel.uninstall(it.path, del ? { del: true, tree: true } : {});
+    invalidate();
+    return true;
+  }
+  async function move(it, row) {
+    const shelf = await Sign.pickShelf(kernel, { start: (row && row.shelf) || it.shelf || [] });
+    if (shelf === null) return;
+    await kernel.install({ name: (row && row.name) || it.name, path: it.path, shelf: Array.isArray(shelf) ? shelf : null });
+  }
+  function placeCtx(rows, x, y) {
+    for (const m of container.querySelectorAll(".hb-ctx")) m.remove();
+    const m = document.createElement("div");
+    m.className = "hb-ctx";
+    m.innerHTML = rows.map(([l], i) => `<button type="button" data-i="${i}">${esc(l)}</button>`).join("");
+    root.appendChild(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x)) + "px";
+    m.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, y)) + "px";
+    const close = () => { m.remove(); document.removeEventListener("pointerdown", away, true); };
+    const away = (e) => { if (!m.contains(e.target)) close(); };
+    setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+    for (const b of m.querySelectorAll("[data-i]")) b.onclick = () => { close(); rows[+b.dataset.i][1](); };
+  }
+  /** One menu for an installed program: tile, detail ⋯, and Installed row. */
+  function programItems(it, row, opt) {
+    opt = opt || {};
+    const got = opt.got != null ? opt.got : true;
+    const p = prog.get(key(it.path)) || {};
+    const after = async () => { if (opt.after) await opt.after(); };
+    const items = [];
+    if (!got) {
+      items.push([zh("Get", "取得", "获取"), () => getApp(it)]);
+      items.push([zh("Details", "詳情", "详情"), () => openDetail(it)]);
+      if (it.kids && it.kids.length) items.push([zh("Open this layer", "進入這一層", "进入这一层"), () => go(it.path)]);
+      return items;
+    }
+    items.push([zh("Open", "開啟", "打开"), () => openApp(it)]);
+    items.push([zh("Details", "詳情", "详情"), () => { if (opt.skipDetails) return; openDetail(it); }]);
+    items.push([zh("Move on Start", "在 Start 上移動", "在 Start 上移动"), async () => { await move(it, row); await after(); }]);
+    items.push([zh("Access", "權限", "权限"), () => kernel.call("perm.panel", [it.path, { focus: "access" }]).catch(() => {})]);
+    items.push([zh("Records", "記錄", "记录"), () => kernel.call("perm.panel", [it.path, { focus: "records" }]).catch(() => {})]);
+    if (p.files && !p.complete) items.push([p.active ? zh("Pause", "暫停", "暂停") : zh("Resume", "續傳", "续传"), async () => {
+      await kernel.call(p.active ? "pkg.pause" : "pkg.get", { path: it.path }).catch((e) => LT.ui.alert(String(e.message || e)));
+      await progress(it.path, true);
+      await after();
+    }]);
+    if (isNew(it)) items.push([zh("Update", "更新", "更新"), async () => {
+      await kernel.call("pkg.get", { path: it.path }).catch(() => {});
+      markSeen(it.path, it.win);
+      await after();
+    }]);
+    items.push([zh("Remove", "移除", "移除"), async () => {
+      if (!(await removeApp(it))) return;
+      if (opt.onRemove) await opt.onRemove();
+      else await after();
+    }]);
+    return items;
+  }
+  function shareLink(path) {
+    const link = "eus:/" + (path || []).join("/");
+    const via = kernel.call("device.copy", link).catch(() => {});
+    const clip = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(link).catch(() => {}) : Promise.resolve();
+    return Promise.all([via, clip]);
+  }
+  function contentProps(e) {
+    for (const s of container.querySelectorAll(".hb-sheet")) s.remove();
+    const it = e.it || e;
+    const sheet = document.createElement("div");
+    sheet.className = "hb-sheet";
+    sheet.innerHTML = `<div class="hb-sheet-in"><div class="hb-sheet-hd"><button type="button" class="hb-btn" data-x>✕</button><span class="sp"></span></div>
+      <div class="hb-hero"><div style="min-width:0"><b>${esc(it.name || e.name || "")}</b><span>${esc(e.kind || "content")}</span></div></div>
+      <div class="hb-card"><p style="margin:0 0 8px"><b>${esc(zh("Path", "路徑", "路径"))}</b><br><code>/${esc((e.path || []).join("/"))}</code></p>
+        <p style="margin:0 0 8px"><b>${esc(zh("Kind", "類型", "类型"))}</b><br>${esc(e.kind || "content")}</p>
+        <p style="margin:0"><b>${esc(zh("Description", "說明", "说明"))}</b><br>${esc(it.desc || e.desc || zh("No description", "沒有說明", "没有说明"))}</p></div></div>`;
+    root.appendChild(sheet);
+    const close = () => sheet.remove();
+    sheet.querySelector("[data-x]").onclick = close;
+    sheet.onclick = (ev) => { if (ev.target === sheet) close(); };
+  }
+  async function backContent(e) {
+    const hash = e.hash || (e.it && e.it.win) || "";
+    if (!hash) return LT.ui.alert(zh("Nothing to back yet", "還沒有可背書的版本", "还没有可背书的版本"));
+    try {
+      await kernel.db.endorse(e.path, hash, "");
+      LT.ui.alert(zh("Backed", "已背書", "已背书"));
+    } catch (err) { LT.ui.alert(String(err.message || err)); }
+  }
+  function contentMenu(e, x, y, host) {
+    const p = prog.get(key(e.path));
+    const offline = p && (p.complete || p.have) ? zh("Keep offline", "離線保存", "离线保存") : zh("Get", "取得", "获取");
+    placeCtx([
+      [zh("Open", "開啟", "打开"), () => openContent(e)],
+      [offline, () => keepOffline(e)],
+      [zh("Back this", "背書此版", "背书此版"), () => backContent(e)],
+      [zh("Share link", "分享連結", "分享链接"), () => shareLink(e.path)],
+      [zh("Properties", "內容", "属性"), () => contentProps(e)],
+    ], x, y);
+  }
+
+  // ---- detail ------------------------------------------------------------------------------
+  async function openDetail(it) {
+    for (const s of container.querySelectorAll(".hb-sheet")) s.remove();
+    const sheet = document.createElement("div");
+    sheet.className = "hb-sheet";
+    root.appendChild(sheet);
+    let timer = 0;
+    const close = () => { clearInterval(timer); sheet.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    sheet.onclick = (e) => { if (e.target === sheet) close(); };
+    const draw = async () => {
+      const fresh = (await readItem(it.path, it.parent)) || it;
+      Object.assign(it, fresh, { kids: it.kids });
+      pkgs.delete(key(it.path));
+      const info = await pkg(it.path) || {};
+      const p = await progress(it.path, true) || {};
+      const imps = it.signers.length ? await kernel.trust.impressions(it.signers).catch(() => ({})) : {};
+      for (const pub of it.signers) { const x = await person(pub); x.imp = imps[pub] || null; }
+      const have = await installedMap();
+      const row = have.get(key(it.path));
+      const s = standing(it);
+      const tr = await kernel.call("pkg.track", { path: it.path }).catch(() => null);
+      const here = tr ? await kernel.db.verdict(it.path).catch(() => null) : null;
+      // Single source of truth for version popularity: pkg.versions() excludes ABI builtin copies
+      // from mainstream/rising and separates independent signatures of the exact same hash.
+      const vs = await kernel.call("pkg.versions", { path: it.path }).catch(() => null);
+      const runsHere = (vs && vs.runsHere) || (here && here.hash) || it.win;
+      const mainHash = (vs && vs.main && vs.main.hash) || "";
+      const vrows = (vs && Array.isArray(vs.versions) && vs.versions.length)
+        ? vs.versions
+        : it.versions.map((v) => ({
+            hash: v.hash, version: "", votes: v.pubs.length, recent: 0, ts: v.ts,
+            builtin: 0, builtinCount: 0, pubs: v.pubs, mine: v.pubs.includes(me),
+            main: v.hash === it.win, isRising: false, ran: null, runsHere: v.hash === runsHere, meta: v.meta || "",
+          }));
+      const localOnly = (vs && Array.isArray(vs.localOnly)) ? vs.localOnly : [];
+      const L = await layer(it.path);
+      const peek = L.names.slice(0, 12);
+      await classify(L, peek);
+      const kids = peek.map((n) => L.entries.get(n)).filter((e) => e && e.app).map((e) => e.it);
+      const deeper = L.names.length > kids.length;
+      const pct = p.total ? Math.floor(100 * p.have / p.total) : (p.complete ? 100 : 0);
+      const relOf = (segs) => {
+        const at = it.path.length;
+        const same = segs.slice(0, at).join("\n") === it.path.join("\n");
+        return same ? segs.slice(at).join("/") : "/" + segs.join("/");
+      };
+      const brings = (p.entries || []).map((e) => {
+        const r = relOf(e.path);
+        return `<span class="hb-tag">${esc(r ? r + (e.tree ? "/**" : "") : zh("this", "本體", "本体"))}</span>`;
+      }).join(" ");
+      const inClosure = (segs) => (p.entries || []).some((e) => key(e.path) === key(segs) || (e.tree && key(segs).startsWith(key(e.path) + "\n")));
+      const closureNote = `<div class="hb-note" style="margin:8px 0 0">${esc(p.tree ? zh("Keeping everything inside:", "保存其內全部：", "保存其内全部：") : zh("Getting this brings only:", "取得時只下載：", "获取时只下载："))} ${brings}</div>`;
+      const dl = p.files ? `<div class="hb-card"><div style="display:flex;align-items:center;gap:8px"><b style="flex:1">${p.complete ? esc(zh("Downloaded", "已下載", "已下载")) : p.active ? esc(zh("Downloading", "下載中", "下载中")) : esc(zh("Not downloaded", "尚未下載", "尚未下载"))}</b>
+          <span class="hb-ring">${bytes(p.have)} / ${bytes(p.total)} · ${p.done}/${p.files} ${esc(zh("files", "個檔案", "个文件"))}</span></div>
+          <div class="hb-bar2"><i style="width:${pct}%"></i></div>
+          <div style="margin-top:8px"><button type="button" class="hb-btn" data-dl>${p.blocked === "wifi" ? esc(zh("Waiting for Wi-Fi", "等候 Wi-Fi", "等候 Wi-Fi")) : p.active ? esc(zh("Pause", "暫停", "暂停")) : p.complete ? esc(zh("Downloaded", "已下載", "已下载")) : esc(zh("Download", "下載", "下载"))}</button>
+          ${p.complete ? "" : `<button type="button" class="hb-btn" data-cancel>${esc(zh("Cancel", "取消", "取消"))}</button>`}
+          <button type="button" class="hb-btn" data-rm>${esc(zh("Remove data", "移除資料", "移除数据"))}</button>
+          ${s.mine ? `<button type="button" class="hb-btn" data-dist>${esc(zh("Distribute via", "發佈途徑", "发布途径"))}</button>` : ""}
+          <span class="hb-ring" style="margin-left:8px">${esc((Array.isArray(p.from) ? p.from.join(", ") : (p.from || "")) || zh("Resumes on its own after a restart.", "重開後會自動續傳。", "重启后会自动续传。"))}</span></div>${closureNote}</div>` : "";
+      const signerRow = (pub) => {
+        const x = people.get(pub) || { pub };
+        const imp = x.imp || {};
+        const isProvider = (imp.mine || []).includes("hub");
+        return `<div class="hb-signer">${face(x, 34)}<div class="hb-nm"><b>${esc(label(x))}</b><span>${esc(x.tid ? "TraceID " + x.tid : x.pub.slice(0, 16) + "…")}${imp.vouch ? " · " + imp.vouch + " " + esc(zh("in your circle vouch", "位圈子背書", "位圈子背书")) : ""}</span></div>
+          ${pub !== me && x.tid && !isProvider ? `<button type="button" class="hb-btn" data-provider="${esc(pub)}">${esc(zh("Trust as provider", "設為提供者", "设为提供者"))}</button>` : ""}</div>`;
+      };
+      sheet.innerHTML = `<div class="hb-sheet-in">
+        <div class="hb-sheet-hd"><button type="button" class="hb-btn" data-x>✕</button><span class="sp"></span>${row ? `<button type="button" class="hb-btn" data-more>⋯</button>` : ""}</div>
+        <div class="hb-hero">${iconHtml(it)}<div style="min-width:0"><b>${esc(it.name)}</b><span>${esc(catOf(it, have))}${it.parent ? " · ↳ " + esc(it.parent.name) : ""}</span>
+          ${getBtn(it, have).replace('class="hb-get', 'data-main class="hb-get')}</div></div>
+        <div class="hb-facts">
+          <div><small>${esc(zh("Signed", "簽署", "签署"))}</small><b>${s.n}</b></div>
+          <div><small>${esc(zh("Circle", "圈子", "圈子"))}</small><b>${s.circle}</b></div>
+          <div><small>${esc(zh("Size", "大小", "大小"))}</small><b>${bytes(p.total || 0)}</b></div>
+          <div><small>${esc(zh("Opened", "開啟", "打开"))}</small><b>${(info.usage && info.usage.n) || 0}</b></div>
+        </div>
+        ${it.desc ? `<p style="margin:0 0 12px;line-height:1.55">${esc(it.desc)}</p>` : ""}
+        ${dl}
+        ${kids.length || deeper ? `<div class="hb-h">${esc(zh("Inside", "內含", "内含"))}</div>${kids.length ? `<div class="hb-list" style="margin:0">${kids.map((k) => {
+          const html = itemHtml(Object.assign(k, { s: standing(k) }), have);
+          return inClosure(k.path) && !have.has(key(k.path))
+            ? html.replace(/<button type="button" class="hb-get[^"]*" data-get>[\s\S]*?<\/button>/, `<span class="hb-tag">${esc(zh("Included", "已包含", "已包含"))}</span>`)
+            : html;
+        }).join("")}</div>` : ""}
+          <div class="hb-note" style="margin:8px 0 0">${esc(zh("Each item inside is its own unit: it installs on its own, and arrives when opened.", "內含的每一項都是獨立單位：可各自安裝，打開時才下載。", "内含的每一项都是独立单位：可各自安装，打开时才下载。"))}</div>
+          <div style="margin-top:8px">${deeper ? `<button type="button" class="hb-btn" data-layer>${esc(zh("Browse inside", "瀏覽內含", "浏览内含"))} ›</button>` : ""}
+          <button type="button" class="hb-btn" data-keeptree>${esc(p.tree ? zh("Keep only what it needs", "只保存所需", "只保存所需") : zh("Keep everything inside…", "保存其內全部…", "保存其内全部…"))}</button></div>` : ""}
+        <div class="hb-h">${esc(zh("Versions", "版本", "版本"))}</div>
+        ${!mainHash ? `<div class="hb-note" style="margin:0 0 8px">${esc(zh("No mainstream version yet — built-in copies are excluded from popularity.", "還沒有主流版本 — 內建版本不計入流行度。", "还没有主流版本 — 内建版本不计入流行度。"))}</div>` : ""}
+        ${vrows.map((v) => {
+          const faces = (v.pubs || []).slice(0, 6).map((x) => face(people.get(x) || { pub: x }, 20)).join("");
+          const isMain = !!(mainHash && v.hash === mainHash);
+          const tags = [
+            isMain ? `<span class="hb-ring"><b>${esc(zh("mainstream", "主流", "主流"))}</b></span>` : "",
+            v.isRising ? `<span class="hb-tag">${esc(zh("rising", "上升", "上升"))}${v.recent ? " +" + v.recent : ""}</span>` : "",
+            v.builtin ? `<span class="hb-tag">${esc(zh("built-in", "內建", "内建"))} ABI ${esc(String(v.builtin))}</span>` : "",
+            v.mine ? `<span class="hb-tag">${esc(zh("I back", "我支持", "我支持"))}</span>` : "",
+            v.hash === runsHere ? `<span class="hb-tag">${esc(zh("runs here", "本機使用", "本机使用"))}</span>` : "",
+            v.ran ? `<span class="hb-ring">${esc(zh("ran", "跑過", "跑过"))} ×${v.ran.n}</span>` : "",
+          ].join("");
+          const label = v.version ? "v" + v.version : v.hash.slice(0, 12);
+          return `<div class="hb-card"><div class="hb-ver${isMain ? " win" : ""}" style="flex-wrap:wrap"><span class="hb-faces">${faces}</span>
+            <b>${v.votes}</b>${tags}<span class="sp"></span>
+            ${tr && v.hash === runsHere ? `<button type="button" class="hb-btn" data-untrack>${esc(zh("Back to main", "回到主版本", "回到主版本"))}</button>` : v.hash !== runsHere ? `<button type="button" class="hb-btn" data-tryv="${esc(v.hash)}">${esc(zh("Try", "試用", "试用"))}</button>` : ""}
+            ${v.mine ? `<button type="button" class="hb-btn" data-withdraw>${esc(zh("Withdraw", "撤回", "撤回"))}</button>` : `<button type="button" class="hb-btn" data-back="${esc(v.hash)}">${esc(zh("Back this", "背書此版", "背书此版"))}</button>`}</div>
+          <code>${esc(label)} · ${esc(v.hash.slice(0, 16))}… · ${ago(v.ts)}</code></div>`;
+        }).join("")}
+        ${localOnly.length ? `<div class="hb-h">${esc(zh("Previously run here", "本機曾執行版本", "本机曾执行版本"))}</div>
+          <div class="hb-card">${localOnly.map((h) => `<div class="hb-ver"><code>${esc(h.version ? "v" + h.version : String(h.hash || "").slice(0, 12))} · ${esc(String(h.hash || "").slice(0, 16))}… · ×${Number(h.n) || 0} · ${ago(h.last)}</code>${h.builtin ? `<span class="hb-tag">${esc(zh("built-in", "內建", "内建"))}</span>` : ""}</div>`).join("")}</div>` : ""}
+        <div class="hb-h">${esc(zh("Signed by", "簽署者", "签署者"))}</div>
+        <div class="hb-card">${it.signers.map(signerRow).join("")}</div>
+      </div>`;
+      const q = (sel) => sheet.querySelector(sel);
+      q("[data-x]").onclick = close;
+      const mainBtn = q("[data-main]");
+      if (mainBtn) mainBtn.onclick = async () => { await primary(it, have); draw(); };
+      const dlb = q("[data-dl]");
+      if (dlb) dlb.onclick = async () => {
+        const r = await kernel.call(p.active ? "pkg.pause" : "pkg.keep", { path: it.path }).catch((e) => { LT.ui.alert(String(e.message || e)); return null; });
+        if (r && r.blocked === "wifi") await LT.ui.alert(zh("Waiting for Wi-Fi. This item is over the Wi-Fi-only size.", "等候 Wi-Fi。此項目超過僅限 Wi-Fi 的大小。", "等候 Wi-Fi。此项目超过仅限 Wi-Fi 的大小。"));
+        draw();
+      };
+      const cancelb = q("[data-cancel]");
+      if (cancelb) cancelb.onclick = async () => { await kernel.call("pkg.cancel", { path: it.path }).catch((e) => LT.ui.alert(String(e.message || e))); draw(); };
+      const rmb = q("[data-rm]");
+      if (rmb) rmb.onclick = async () => { await kernel.call("pkg.remove", { path: it.path }).catch((e) => LT.ui.alert(String(e.message || e))); draw(); };
+      const dist = q("[data-dist]");
+      if (dist) dist.onclick = async () => {
+        const pub = !!(it.path && (it.path[0] === "hub" || it.path[0] === "topic"));
+        const suggest = LT.Carry.suggestVia({
+          size: p.total || 0, public: pub,
+          route: kernel.config.carry && kernel.config.carry.route,
+          cellular: !!(navigator.connection && /cellular|none/i.test(String(navigator.connection.type || ""))) || !!(navigator.connection && navigator.connection.saveData),
+          lowBattery: !!LT._lowBattery,
+        });
+        const opts = [
+          { id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") },
+          { id: "ipfs", label: zh("IPFS", "IPFS", "IPFS") },
+          { id: "both", label: zh("Both", "兩者", "两者") },
+        ];
+        if (suggest === "ipfs") opts.unshift(opts.splice(1, 1)[0]);
+        const pick = await LT.ui.choice(zh("Distribute via", "發佈途徑", "发布途径"), opts);
+        const via = typeof pick === "number" ? (opts[pick] && opts[pick].id) : (pick === "peers" || pick === "ipfs" || pick === "both" ? pick : "");
+        if (!via) return;
+        const chosen = via;
+        try {
+          const out = await kernel.call("carry.publish", { path: it.path, via: chosen });
+          const links = (out && out.links) || [];
+          await LT.ui.alert(links.length ? links.join("\n") : zh("Shared with peers.", "已與同伴分享。", "已与同伴分享。"));
+        } catch (e) { LT.ui.alert(String(e.message || e)); }
+      };
+      const lb = q("[data-layer]");
+      if (lb) lb.onclick = () => { close(); go(it.path); };
+      const kt = q("[data-keeptree]");
+      if (kt) kt.onclick = async () => {
+        try {
+          if (p.tree) await kernel.call("pkg.keep", { path: it.path, tree: false });
+          else {
+            const all = await kernel.call("pkg.progress", { path: it.path, tree: true });
+            const ok = await LT.ui.confirm(zh("Keep everything inside", "保存其內全部", "保存其内全部") + " /" + it.path.join("/") + "\n"
+              + all.files + " " + zh("files", "個檔案", "个文件") + " · " + bytes(all.total));
+            if (!ok) return;
+            const r = await kernel.call("pkg.keep", { path: it.path, tree: true });
+            if (r && r.blocked === "wifi") await LT.ui.alert(zh("Waiting for Wi-Fi. This item is over the Wi-Fi-only size.", "等候 Wi-Fi。此項目超過僅限 Wi-Fi 的大小。", "等候 Wi-Fi。此项目超过仅限 Wi-Fi 的大小。"));
+          }
+        } catch (e) { LT.ui.alert(String(e.message || e)); }
+        draw();
+      };
+      if (q("[data-more]")) q("[data-more]").onclick = (ev) => {
+        ev.stopPropagation();
+        const b = ev.currentTarget.getBoundingClientRect();
+        placeCtx(programItems(it, row, {
+          got: true, skipDetails: true, after: () => draw(),
+          onRemove: async () => { close(); paint(); },
+        }), b.left, b.bottom);
+      };
+      for (const b of sheet.querySelectorAll("[data-back]")) b.onclick = async () => {
+        const v = vrows.find((x) => x.hash === b.dataset.back);
+        if (!v) return;
+        try { await kernel.db.endorse(it.path, v.hash, v.meta || ""); invalidate(); draw(); } catch (e) { LT.ui.alert(String(e.message || e)); }
+      };
+      for (const b of sheet.querySelectorAll("[data-tryv]")) b.onclick = async () => {
+        const v = vrows.find((x) => x.hash === b.dataset.tryv);
+        if (!v) return;
+        const spec = { path: it.path, hash: v.hash };
+        if (v.pubs && v.pubs[0]) spec.pub = v.pubs[0];
+        try { await kernel.call("pkg.track", spec); invalidate(); draw(); } catch (e) { LT.ui.alert(String(e.message || e)); }
+      };
+      const ut = q("[data-untrack]");
+      if (ut) ut.onclick = async () => { try { await kernel.call("pkg.track", { path: it.path, off: true }); invalidate(); draw(); } catch (e) { LT.ui.alert(String(e.message || e)); } };
+      const w = q("[data-withdraw]");
+      if (w) w.onclick = async () => { try { await kernel.db.remove(it.path); invalidate(); draw(); } catch (e) { LT.ui.alert(String(e.message || e)); } };
+      for (const b of sheet.querySelectorAll("[data-provider]")) b.onclick = async () => {
+        const x = people.get(b.dataset.provider);
+        try { await kernel.call("people.link", [x.tid, x.pub, "hub"]); people.delete(x.pub); invalidate(); draw(); }
+        catch (e) { LT.ui.alert(String(e.message || e)); }
+      };
+      for (const el of sheet.querySelectorAll(".hb-item[data-k]")) {
+        const k = kids.find((x) => key(x.path) === el.dataset.k);
+        if (!k) continue;
+        el.onclick = (e) => { if (!e.target.closest("[data-get]")) openDetail(k); };
+        const gb = el.querySelector("[data-get]");
+        if (gb) gb.onclick = async (e) => { e.stopPropagation(); await primary(k, have); draw(); };
+      }
+    };
+    sheet.innerHTML = `<div class="hb-sheet-in"><div class="hb-empty">…</div></div>`;
+    await draw();
+    timer = setInterval(() => { const p = prog.get(key(it.path)); if (p && p.active && !p.complete && sheet.isConnected) draw(); }, 2500);
+  }
+
+  // ---- installed ---------------------------------------------------------------------------
+  async function paintLibrary(bd) {
+    paintBar();
+    const have = await installedMap();
+    const usage = await kernel.call("pkg.usage").catch(() => ({}));
+    const q = st.q.trim().toLowerCase();
+    let rows = await Promise.all([...have.values()].map(async (r) => {
+      const it = (await item(r.path)) || { path: r.path, name: r.name, desc: "", signers: [], versions: [], shelf: [] };
+      const u = usage[r.path.join("/")] || {};
+      return { r, it, n: u.n || 0, last: u.last || 0 };
+    }));
+    if (q) rows = rows.filter((x) => (x.r.name + " " + catOf(x.it, have)).toLowerCase().includes(q));
+    const cmp = { recent: (a, b) => b.last - a.last || a.r.name.localeCompare(b.r.name), used: (a, b) => b.n - a.n || b.last - a.last, name: (a, b) => a.r.name.localeCompare(b.r.name) }[st.lsort];
+    rows.sort(cmp);
+    for (const x of rows) await progress(x.it.path);
+    const downloading = rows.filter((x) => { const p = prog.get(key(x.it.path)); return p && p.files && !p.complete; });
+    const badge = $("#hb-dl");
+    badge.style.display = downloading.length ? "" : "none";
+    badge.textContent = String(downloading.length);
+    if (!rows.length) { bd.innerHTML = `<div class="hb-empty">${esc(zh("Nothing on Start yet.", "Start 上還沒有程式。", "Start 上还没有程序。"))}</div>`; return; }
+    const line = (x) => {
+      const p = prog.get(key(x.it.path)) || {};
+      const sub = [catOf(x.it, have), x.n ? zh("opened ", "開啟 ", "打开 ") + x.n + "×" : "", x.last ? ago(x.last) : ""].filter(Boolean).join(" · ");
+      const bar = p.files && !p.complete ? `<div class="hb-bar2"><i style="width:${p.total ? Math.floor(100 * p.have / p.total) : 0}%"></i></div><span>${bytes(p.have)} / ${bytes(p.total)}${p.active ? "" : " · " + esc(zh("paused", "已暫停", "已暂停"))}</span>` : "";
+      const k = key(x.it.path);
+      return `<div class="hb-item" data-row="${esc(k)}">${iconHtml(x.it)}<div class="hb-nm"><b>${esc(x.r.name)}</b><span>${esc(sub)}</span>${bar}</div>
+          ${isNew(x.it) ? `<span class="hb-upd">NEW</span>` : ""}<button type="button" class="hb-btn" data-more="${esc(k)}" aria-label="more">⋯</button></div>`;
+    };
+    bd.innerHTML = (downloading.length ? `<div class="hb-sec"><b>${esc(zh("Downloads", "下載", "下载"))}</b><span>${downloading.length}</span></div><div class="hb-list">${downloading.map(line).join("")}</div>` : "")
+      + `<div class="hb-sec"><b>${esc(zh("On this identity", "此身份上", "此身份上"))}</b><span>${rows.length}</span></div><div class="hb-list">${rows.filter((x) => !downloading.includes(x)).map(line).join("")}</div>`;
+    for (const el of bd.querySelectorAll("[data-row]")) {
+      const x = rows.find((y) => key(y.it.path) === el.dataset.row);
+      if (!x) continue;
+      const open = (ev) => {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        const b = el.querySelector("[data-more]");
+        const r = b ? b.getBoundingClientRect() : { left: ev ? ev.clientX : 8, bottom: ev ? ev.clientY : 8 };
+        const x0 = ev && ev.type === "contextmenu" ? ev.clientX : r.left;
+        const y0 = ev && ev.type === "contextmenu" ? ev.clientY : r.bottom;
+        placeCtx(programItems(x.it, x.r, { got: true, after: () => paint(), onRemove: () => paint() }), x0, y0);
+      };
+      el.querySelector("[data-more]").onclick = open;
+      el.addEventListener("contextmenu", open);
+      el.onclick = (ev) => { if (ev.target.closest("[data-more]")) return; openApp(x.it); };
+    }
+  }
+
+  async function paintHeld(bd) {
+    paintBar();
+    const store = await kernel.call("pkg.storage").catch(() => ({ items: [], wifiOnly: true, wifiMin: 50 * 1024 * 1024 }));
+    const items = store.items || [];
+    for (const p of items) if (p && p.path) prog.set(key(p.path), p);
+    const downloading = items.filter((p) => p && p.files && !p.complete);
+    const badge = $("#hb-dl");
+    if (badge) {
+      badge.style.display = downloading.length ? "" : "none";
+      badge.textContent = String(downloading.length);
+    }
+    const rows = (st.tab === "downloads" ? downloading : items.filter((p) => p && (p.have || p.complete || p.blocked))).filter((p) => {
+      const name = ((p.path || []).slice(-1)[0] || "").toLowerCase();
+      return !st.q.trim() || name.includes(st.q.trim().toLowerCase());
+    });
+    const wifi = `<label class="hb-ring"><input type="checkbox" data-wifi ${store.wifiOnly !== false ? "checked" : ""}> ${esc(zh("Wi-Fi only above ", "僅 Wi-Fi，超過 ", "仅 Wi-Fi，超过 "))}${esc(bytes(store.wifiMin || 0))}</label>`;
+    const line = (p) => {
+      const name = (p.path || []).slice(-1)[0] || "";
+      const from = Array.isArray(p.from) ? p.from.join(", ") : (p.from || "");
+      const pct = p.total ? Math.floor(100 * p.have / p.total) : 0;
+      return `<div class="hb-item" data-held="${esc(key(p.path))}"><div class="hb-nm"><b>${esc(name)}</b><span>${esc(bytes(p.have))} / ${esc(bytes(p.total))}${from ? " · " + esc(from) : ""}${p.blocked === "wifi" ? " · Wi-Fi" : ""}${p.complete ? "" : " · " + esc(p.active ? zh("downloading", "下載中", "下载中") : zh("paused", "已暫停", "已暂停"))}</span>
+        <div class="hb-bar2"><i style="width:${pct}%"></i></div></div>
+        <button type="button" class="hb-btn" data-a="pause">${esc(p.active ? zh("Pause", "暫停", "暂停") : zh("Resume", "續傳", "续传"))}</button>
+        <button type="button" class="hb-btn" data-a="cancel">${esc(zh("Cancel", "取消", "取消"))}</button>
+        <button type="button" class="hb-btn danger" data-a="remove">${esc(zh("Remove", "移除資料", "移除数据"))}</button></div>`;
+    };
+    bd.innerHTML = wifi + (rows.length
+      ? `<div class="hb-sec"><b>${esc(st.tab === "downloads" ? zh("Downloads", "下載", "下载") : zh("Storage", "儲存", "存储"))}</b><span>${rows.length}</span></div><div class="hb-list">${rows.map(line).join("")}</div>`
+      : `<div class="hb-empty">${esc(st.tab === "downloads" ? zh("No downloads.", "沒有下載。", "没有下载。") : zh("Nothing stored on this device.", "此裝置上沒有已下載的內容。", "此设备上没有已下载的内容。"))}</div>`);
+    const box = bd.querySelector("[data-wifi]");
+    if (box) box.onchange = async () => { await kernel.call("pkg.wifi", { on: !!box.checked }); paint(); };
+    for (const el of bd.querySelectorAll("[data-held]")) {
+      const p = rows.find((x) => key(x.path) === el.dataset.held);
+      for (const b of el.querySelectorAll("[data-a]")) b.onclick = async (e) => {
+        e.stopPropagation();
+        const a = b.dataset.a;
+        try {
+          if (a === "pause") await kernel.call(p.active ? "pkg.pause" : "pkg.resume", { path: p.path });
+          if (a === "cancel") await kernel.call("pkg.cancel", { path: p.path });
+          if (a === "remove") await kernel.call("pkg.remove", { path: p.path });
+        } catch (err) { LT.ui.alert(String(err.message || err)); }
+        paint();
+      };
+    }
+  }
+
+  // ---- updates: versions rising outside the main one ----------------------------------------
+  const short = (h) => String(h || "").slice(0, 8);
+  const verLabel = (v, hash) => (v ? "v" + v : "#" + short(hash));
+  async function paintUpdates(bd) {
+    paintBar();
+    const [r, tracked, have] = await Promise.all([
+      kernel.call("pkg.rising", { days: RISE_DAYS, limit: st.ushown, fresh: st.ufresh }).catch((e) => ({ rows: [], pioneers: [], more: 0, err: String(e.message || e) })),
+      kernel.call("pkg.track", {}).catch(() => []),
+      installedMap(),
+    ]);
+    st.ufresh = false;
+    const rows0 = r.rows || [];
+    await meet([...rows0.flatMap((x) => x.pubs || []), ...rows0.map((x) => x.author), ...(r.pioneers || []).map((p) => p.pub), ...(tracked || []).map((t) => t.pub).filter(Boolean)].filter(Boolean));
+    await Promise.all([...rows0.map((x) => pkg(x.path)), ...(tracked || []).map((t) => pkg(t.path))]);
+    const q = st.q.trim().toLowerCase();
+    let rows = rows0;
+    if (st.ufilter === "installed") rows = rows.filter((x) => have.has(key(x.path)));
+    if (st.ufilter === "trying") rows = rows.filter((x) => x.trying);
+    if (st.upioneer) rows = rows.filter((x) => x.author === st.upioneer);
+    if (q) rows = rows.filter((x) => (x.name + " " + x.version + " " + x.notes + " " + label(people.get(x.author) || { pub: x.author })).toLowerCase().includes(q));
+    const nameOf = (path) => { const info = pkgs.get(key(path)); return (info && info.name) || path[path.length - 1]; };
+    const trying = (tracked || []).map((t, i) => {
+      const who = t.pub ? people.get(t.pub) || { pub: t.pub } : null;
+      const what = t.hash ? zh("Pinned", "固定版本", "固定版本") + " #" + short(t.hash) : zh("Following", "跟隨", "跟随") + " " + label(who);
+      return `<div class="hb-item" data-tk="${i}">${iconHtml({ path: t.path, name: nameOf(t.path) })}<div class="hb-nm"><b>${esc(nameOf(t.path))}</b><span>${esc(what)} · ${esc(ago(t.at))}</span></div>
+        <button type="button" class="hb-btn" data-main-back="${i}">${esc(zh("Back to main", "回到主版本", "回到主版本"))}</button></div>`;
+    }).join("");
+    const pion = (r.pioneers || []).filter((p) => p.backers > 0 || p.versions > 1).slice(0, 10);
+    const card = (x, i) => {
+      const who = people.get(x.author) || { pub: x.author };
+      const faces = (x.pubs || []).slice(0, 5).map((p) => face(people.get(p) || { pub: p }, 18)).join("");
+      const main = x.main ? `${esc(zh("Main", "主版本", "主版本"))} ${esc(verLabel(x.main.version, x.main.hash))} · ${x.main.votes}` : esc(zh("No main version yet", "還沒有主版本", "还没有主版本"));
+      return `<div class="hb-card hb-rise" data-ri="${i}">
+        <div class="top">${iconHtml({ path: x.path, name: x.name })}<div class="hb-nm"><b>${esc(x.name)} <span class="hb-tag">${esc(verLabel(x.version, x.hash))}</span></b>
+          <span>${esc(zh("by", "作者", "作者"))} ${esc(label(who))} · ${esc(ago(x.first === Infinity ? x.ts : x.first))}${x.trying ? " · " + esc(zh("you are trying it", "你正在試用", "你正在试用")) : ""}</span></div>
+          <span class="hb-votes"><b>${x.votes}</b><small>${esc(zh("backers", "背書", "背书"))}</small></span></div>
+        ${x.notes ? `<p>${esc(x.notes)}</p>` : ""}
+        <div class="row2" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="hb-faces">${faces}</span>
+          <span class="hb-ring"><b>+${x.recent}</b> ${esc(zh("in " + RISE_DAYS + " days", RISE_DAYS + " 天內", RISE_DAYS + " 天内"))} · ${main}</span></div>
+        <div class="acts">
+          ${x.mine ? `<button type="button" class="hb-btn" data-unback="${i}">${esc(zh("Withdraw", "撤回", "撤回"))}</button>` : `<button type="button" class="hb-btn pri" data-backv="${i}">${esc(zh("Back this", "背書此版", "背书此版"))}</button>`}
+          ${x.trying ? `<button type="button" class="hb-btn" data-untry="${i}">${esc(zh("Back to main", "回到主版本", "回到主版本"))}</button>` : `<button type="button" class="hb-btn" data-try="${i}">${esc(zh("Try this version", "試用此版本", "试用此版本"))}</button>`}
+          ${x.author && x.author !== me ? `<button type="button" class="hb-btn" data-follow="${i}">${esc(zh("Follow", "跟隨", "跟随"))} ${esc(label(who))}</button>` : ""}
+          <button type="button" class="hb-btn" data-det="${i}">${esc(zh("Details", "詳情", "详情"))}</button>
+        </div></div>`;
+    };
+    bd.innerHTML = `<div class="hb-note">${esc(zh(
+      "Versions people backed in the last " + RISE_DAYS + " days that are not the main one yet, most backed first. Backing is your vote. Trying a version changes it on this device only.",
+      "最近 " + RISE_DAYS + " 天有人背書、但還不是主版本的版本，背書最多的排前面。背書就是你的一票。試用只改變這台裝置。",
+      "最近 " + RISE_DAYS + " 天有人背书、但还不是主版本的版本，背书最多的排前面。背书就是你的一票。试用只改变这台设备。"))}</div>`
+      + (r.err ? `<div class="hb-empty">${esc(r.err)}</div>` : "")
+      + (trying ? `<div class="hb-sec"><b>${esc(zh("You are trying", "你正在試用", "你正在试用"))}</b><span>${tracked.length}</span></div><div class="hb-list">${trying}</div>` : "")
+      + (pion.length ? `<div class="hb-sec"><b>${esc(zh("Pioneers", "先驅者", "先驱者"))}</b></div><div class="hb-chips small" style="margin:0 16px">${pion.map((p) => `<button type="button" data-pion="${esc(p.pub)}" class="${st.upioneer === p.pub ? "on" : ""}">${esc(label(people.get(p.pub) || { pub: p.pub }))} · ${p.backers}</button>`).join("")}</div>` : "")
+      + `<div class="hb-sec"><b>${esc(zh("Rising", "上升中", "上升中"))}</b><span>${rows.length}${r.more ? "+" : ""}</span></div>`
+      + (rows.length ? rows.map(card).join("") : `<div class="hb-empty">${esc(zh(
+        "Nothing is rising right now. New versions people back show up here.",
+        "目前沒有上升中的版本。有人背書的新版本會出現在這裡。",
+        "目前没有上升中的版本。有人背书的新版本会出现在这里。"))}</div>`)
+      + (r.more ? `<button type="button" class="hb-more" data-umore>${esc(zh("More", "更多", "更多"))}</button>` : "");
+    const act = async (fn) => { try { await fn(); } catch (e) { if (String(e.message || e) !== "cancelled") LT.ui.alert(String(e.message || e)); } st.ufresh = true; invalidate(); paint(); };
+    const at = (attr, el) => rows[+el.getAttribute(attr)];
+    for (const b of bd.querySelectorAll("[data-backv]")) b.onclick = () => act(() => { const x = at("data-backv", b); return kernel.db.endorse(x.path, x.hash, x.meta || ""); });
+    for (const b of bd.querySelectorAll("[data-unback]")) b.onclick = () => act(() => kernel.db.remove(at("data-unback", b).path));
+    for (const b of bd.querySelectorAll("[data-try]")) b.onclick = () => act(async () => {
+      const x = at("data-try", b);
+      await kernel.call("pkg.track", { path: x.path, hash: x.hash, pub: x.author });
+      await LT.ui.alert(zh("This device now runs " + x.name + " " + verLabel(x.version, x.hash) + ". Reopen the app to start it.", "這台裝置現在使用 " + x.name + " " + verLabel(x.version, x.hash) + "。重新開啟程式即可使用。", "这台设备现在使用 " + x.name + " " + verLabel(x.version, x.hash) + "。重新打开程序即可使用。"));
+    });
+    for (const b of bd.querySelectorAll("[data-untry]")) b.onclick = () => act(() => kernel.call("pkg.track", { path: at("data-untry", b).path, off: true }));
+    for (const b of bd.querySelectorAll("[data-follow]")) b.onclick = () => act(() => { const x = at("data-follow", b); return kernel.call("pkg.track", { path: x.path, pub: x.author }); });
+    for (const b of bd.querySelectorAll("[data-det]")) b.onclick = async () => { const x = at("data-det", b); const it = await item(x.path); if (it) openDetail(it); };
+    for (const b of bd.querySelectorAll("[data-main-back]")) b.onclick = () => act(() => kernel.call("pkg.track", { path: tracked[+b.dataset.mainBack].path, off: true }));
+    for (const b of bd.querySelectorAll("[data-pion]")) b.onclick = () => { st.upioneer = st.upioneer === b.dataset.pion ? "" : b.dataset.pion; paint(); };
+    const um = bd.querySelector("[data-umore]");
+    if (um) um.onclick = () => { st.ushown += 40; paint(); };
+    for (const el of bd.querySelectorAll("[data-ri]")) el.addEventListener("contextmenu", (ev) => {
+      if (ev.target.closest("button")) return;
+      ev.preventDefault();
+      const x = rows[+el.dataset.ri];
+      const i = +el.dataset.ri;
+      placeCtx([
+        x.mine ? [zh("Withdraw", "撤回", "撤回"), () => bd.querySelector(`[data-unback="${i}"]`).click()] : [zh("Back this", "背書此版", "背书此版"), () => bd.querySelector(`[data-backv="${i}"]`).click()],
+        x.trying ? [zh("Back to main", "回到主版本", "回到主版本"), () => bd.querySelector(`[data-untry="${i}"]`).click()] : [zh("Try this version", "試用此版本", "试用此版本"), () => bd.querySelector(`[data-try="${i}"]`).click()],
+        [zh("Details", "詳情", "详情"), () => bd.querySelector(`[data-det="${i}"]`).click()],
+        [zh("Share link", "分享連結", "分享链接"), () => shareLink(x.path)],
+      ], ev.clientX, ev.clientY);
+    });
+  }
+
+  // ---- publish: a program from the workspace, in the standard package shape --------------
+  const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/i;
+  const slugify = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
+  const splitRel = (s) => String(s || "").split("/").map((x) => slugify(x)).filter(Boolean);
+  const bump = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(String(v || "")); return m ? m[1] + "." + m[2] + "." + (+m[3] + 1) : "0.1.0"; };
+  async function scanWorkspace() {
+    const home = ["activity", kernel.id.traceid, kernel.id.pubHex];
+    const out = { home, src: [], img: [], dirs: [] };
+    const queue = [home];
+    let n = 0;
+    while (queue.length && n < 800) {
+      const p = queue.shift();
+      n++;
+      const kids = await kernel.ledger.childrenOf(p).catch(() => []);
+      if (kids.length && p.length > home.length) out.dirs.push(p);
+      for (const name of kids) {
+        if (!name || name.startsWith(".")) continue;
+        const c = [...p, name];
+        if (/\.(m?js)$/i.test(name)) out.src.push(c);
+        else if (/\.(png|jpe?g|webp|svg)$/i.test(name)) out.img.push(c);
+        queue.push(c);
+      }
+    }
+    return out;
+  }
+  async function paintPublish(bd) {
+    paintBar();
+    if (!st.pub) st.pub = { mode: "new", from: "", source: "", paste: false, slug: "", target: "", name: "", desc: "", version: "0.1.0", notes: "", shelf: "", icon: "", payload: "", ws: null, msg: "", done: null };
+    const P = st.pub;
+    if (!P.ws) P.ws = await scanWorkspace().catch(() => ({ home: [], src: [], img: [], dirs: [] }));
+    const have = await installedMap();
+    const mine = [...have.values()].filter((r) => r.path[0] === HUB[0] && key(r.path) !== SHELL_KEY);
+    const rel = (p) => "/" + p.join("/");
+    const short2 = (p) => rel(p.slice(P.ws.home.length)) || "/";
+    const pick = (list, on, attr) => list.length
+      ? `<div class="hb-pick">${list.map((p, i) => `<button type="button" data-${attr}="${i}" class="${key(p) === on ? "on" : ""}" title="${esc(rel(p))}">${esc(short2(p))}</button>`).join("")}</div>`
+      : `<div class="hint">${esc(zh("Nothing in your workspace yet.", "工作區裡還沒有。", "工作区里还没有。"))}</div>`;
+    if (P.done) {
+      bd.innerHTML = `<div class="hb-note">${esc(zh("Published. It is one version among others: it becomes the main one when people back it.", "已發佈。它是眾多版本之一，有人背書才會成為主版本。", "已发布。它是众多版本之一，有人背书才会成为主版本。"))}</div>
+        <div class="hb-card" style="margin:12px 16px"><b>${esc(P.done.name)} ${esc(verLabel(P.done.version, P.done.hash))}</b><br><code>${esc(rel(P.done.path))}</code></div>
+        <div class="hb-form"><div class="seg">
+          <button type="button" class="hb-btn pri" data-pd-updates>${esc(zh("See it in Updates", "在「更新」查看", "在「更新」查看"))}</button>
+          <button type="button" class="hb-btn" data-pd-dist>${esc(zh("Distribute via", "發佈途徑", "发布途径"))}</button>
+          <button type="button" class="hb-btn" data-pd-again>${esc(zh("Publish another", "再發佈一個", "再发布一个"))}</button></div></div>`;
+      bd.querySelector("[data-pd-updates]").onclick = () => { st.ufresh = true; setTab("updates"); };
+      bd.querySelector("[data-pd-again]").onclick = () => { st.pub = null; paint(); };
+      bd.querySelector("[data-pd-dist]").onclick = async () => {
+        const opts = [{ id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") }, { id: "ipfs", label: "IPFS" }, { id: "both", label: zh("Both", "兩者", "两者") }];
+        const pickd = await LT.ui.choice(zh("Distribute via", "發佈途徑", "发布途径"), opts);
+        const via = typeof pickd === "number" ? (opts[pickd] && opts[pickd].id) : pickd;
+        if (!via) return;
+        try {
+          const out = await kernel.call("carry.publish", { path: P.done.path, via });
+          await LT.ui.alert(((out && out.links) || []).join("\n") || zh("Shared with peers.", "已與同伴分享。", "已与同伴分享。"));
+        } catch (e) { LT.ui.alert(String(e.message || e)); }
+      };
+      return;
+    }
+    bd.innerHTML = `<div class="hb-note">${esc(zh(
+      "Sign a program from your private workspace onto /hub. A new app gets its own path. A version of an existing app sits beside the others and rises when people back it. Agents can prepare the same publish; you confirm each one.",
+      "把私人工作區裡的程式簽署到 /hub。新程式有自己的路徑；現有程式的新版本會和其他版本並列，有人背書就會上升。代理（MI）也能準備同樣的發佈，每次都由你確認。",
+      "把私人工作区里的程序签署到 /hub。新程序有自己的路径；现有程序的新版本会和其他版本并列，有人背书就会上升。代理（MI）也能准备同样的发布，每次都由你确认。"))}</div>
+      <div class="hb-h" style="margin:16px 16px 8px">${esc(zh("1 · Source", "1 · 原始碼", "1 · 源代码"))}</div>
+      <div class="hb-form">
+        <div class="seg"><button type="button" class="hb-btn${P.paste ? "" : " pri"}" data-src-ws>${esc(zh("From workspace", "從工作區", "从工作区"))}</button><button type="button" class="hb-btn${P.paste ? " pri" : ""}" data-src-paste>${esc(zh("Paste code", "貼上程式碼", "粘贴代码"))}</button></div>
+        ${P.paste ? `<label>${esc(zh("Program body", "程式本體", "程序本体"))}<textarea data-f="source" spellcheck="false" placeholder="container.textContent = 'Hello';">${esc(P.source)}</textarea><span class="hint">function (kernel, container, LT, target) { … }</span></label>` : pick(P.ws.src, P.from, "src")}
+      </div>
+      <div class="hb-h" style="margin:16px 16px 8px">${esc(zh("2 · Where", "2 · 位置", "2 · 位置"))}</div>
+      <div class="hb-form">
+        <div class="seg"><button type="button" class="hb-btn${P.mode === "new" ? " pri" : ""}" data-mode="new">${esc(zh("New app", "新程式", "新程序"))}</button><button type="button" class="hb-btn${P.mode === "version" ? " pri" : ""}" data-mode="version">${esc(zh("New version of an app", "現有程式的新版本", "现有程序的新版本"))}</button></div>
+        ${P.mode === "new"
+          ? `<label>${esc(zh("Path", "路徑", "路径"))}<input data-f="slug" value="${esc(P.slug)}" placeholder="poc/my-app" autocapitalize="off" spellcheck="false"><span class="hint">/hub/${esc(splitRel(P.slug).join("/") || "…")}</span></label>`
+          : `<label>${esc(zh("App", "程式", "程序"))}<select data-f="target"><option value="">${esc(zh("Choose…", "選擇…", "选择…"))}</option>${mine.map((r) => `<option value="${esc(key(r.path))}"${key(r.path) === P.target ? " selected" : ""}>${esc(r.name)} — ${esc(rel(r.path))}</option>`).join("")}</select></label>`}
+        <div class="hint" data-exists></div>
+      </div>
+      <div class="hb-h" style="margin:16px 16px 8px">${esc(zh("3 · Details", "3 · 資料", "3 · 资料"))}</div>
+      <div class="hb-form">
+        <div class="two"><label>${esc(zh("Name", "名稱", "名称"))}<input data-f="name" value="${esc(P.name)}"></label><label>${esc(zh("Version", "版本", "版本"))}<input data-f="version" value="${esc(P.version)}" autocapitalize="off" spellcheck="false"></label></div>
+        <label>${esc(zh("Description", "說明", "说明"))}<input data-f="desc" value="${esc(P.desc)}"></label>
+        <label>${esc(zh("What changed", "這版改了什麼", "这版改了什么"))}<textarea data-f="notes" style="font-family:inherit;font-size:16px;min-height:64px">${esc(P.notes)}</textarea></label>
+        <label>${esc(zh("Start folder (optional)", "Start 資料夾（可選）", "Start 文件夹（可选）"))}<input data-f="shelf" value="${esc(P.shelf)}" placeholder="Games › Puzzles"></label>
+        <label>${esc(zh("Icon (optional)", "圖示（可選）", "图标（可选）"))}</label>${P.ws.img.length ? pick(P.ws.img, P.icon, "img") : `<div class="hint">${esc(zh("Put a png, jpeg, webp or svg in your workspace to use it.", "把 png、jpeg、webp 或 svg 放進工作區即可使用。", "把 png、jpeg、webp 或 svg 放进工作区即可使用。"))}</div>`}
+        <label>${esc(zh("Payload folder (optional)", "附帶資料夾（可選）", "附带文件夹（可选）"))}</label>${P.ws.dirs.length ? pick(P.ws.dirs, P.payload, "dir") : `<div class="hint">—</div>`}
+        <div class="err" data-msg>${esc(P.msg)}</div>
+        <div class="seg"><button type="button" class="hb-btn pri" data-publish>${esc(zh("Sign and publish", "簽署並發佈", "签署并发布"))}</button><button type="button" class="hb-btn" data-rescan>${esc(zh("Rescan workspace", "重新掃描工作區", "重新扫描工作区"))}</button></div>
+      </div>`;
+    // paint() moves these nodes out of `bd` into #hb-bd, so later reads must follow them.
+    const formRoot = () => (bd.querySelector("[data-f], [data-publish], [data-exists], [data-pd-updates]") ? bd : ($("#hb-bd") || bd));
+    const read = () => {
+      for (const el of formRoot().querySelectorAll("[data-f]")) P[el.dataset.f] = el.value;
+      if (P.mode === "new") P.slug = splitRel(P.slug).join("/");
+    };
+    const exists = async () => {
+      read();
+      const box = formRoot().querySelector("[data-exists]");
+      const segs = splitRel(P.slug);
+      const path = P.mode === "new" ? (segs.length ? [...HUB, ...segs] : null) : (P.target ? P.target.split("\n") : null);
+      if (!box || !path) { if (box) box.textContent = ""; return; }
+      const best = await kernel.db.verdict(path).catch(() => null);
+      pkgs.delete(key(path));
+      const info = await pkg(path);
+      const live = formRoot();
+      if (best && best.hash) {
+        box.textContent = zh("Already on Hub: ", "Hub 上已有：", "Hub 上已有：") + ((info && info.name) || path[path.length - 1]) + (info && info.version ? " v" + info.version : "") + zh(". Yours is published as another version.", "。你的會以另一個版本發佈。", "。你的会以另一个版本发布。");
+        if (!P.name && info && info.name) { P.name = info.name; const n = live.querySelector("[data-f=name]"); if (n) n.value = P.name; }
+        if (info && info.version && (!P.version || P.version === "0.1.0")) { P.version = bump(info.version); const v = live.querySelector("[data-f=version]"); if (v) v.value = P.version; }
+        if (!P.desc && info && info.description) { P.desc = info.description; const d = live.querySelector("[data-f=desc]"); if (d) d.value = P.desc; }
+      } else box.textContent = path.length > 1 ? zh("New path.", "新路徑。", "新路径。") : "";
+    };
+    for (const el of bd.querySelectorAll("[data-f]")) el.addEventListener("change", () => { exists(); });
+    bd.querySelector("[data-src-ws]").onclick = () => { read(); P.paste = false; paint(); };
+    bd.querySelector("[data-src-paste]").onclick = () => { read(); P.paste = true; paint(); };
+    for (const b of bd.querySelectorAll("[data-mode]")) b.onclick = () => { read(); P.mode = b.dataset.mode; paint(); };
+    for (const b of bd.querySelectorAll("[data-src]")) b.onclick = () => {
+      read();
+      const p = P.ws.src[+b.dataset.src];
+      P.from = key(p);
+      if (P.mode === "new" && !P.slug) P.slug = slugify(p[p.length - 1].replace(/\.m?js$/i, ""));
+      if (!P.name) P.name = p[p.length - 1].replace(/\.m?js$/i, "");
+      paint();
+    };
+    for (const b of bd.querySelectorAll("[data-img]")) b.onclick = () => { read(); const k2 = key(P.ws.img[+b.dataset.img]); P.icon = P.icon === k2 ? "" : k2; paint(); };
+    for (const b of bd.querySelectorAll("[data-dir]")) b.onclick = () => { read(); const k2 = key(P.ws.dirs[+b.dataset.dir]); P.payload = P.payload === k2 ? "" : k2; paint(); };
+    bd.querySelector("[data-rescan]").onclick = () => { read(); P.ws = null; paint(); };
+    bd.querySelector("[data-publish]").onclick = async (ev) => {
+      read();
+      const btn = ev.currentTarget;
+      const segs = splitRel(P.slug);
+      const path = P.mode === "new" ? [...HUB, ...segs] : (P.target ? P.target.split("\n") : []);
+      const fail = (m) => { P.msg = m; const box = formRoot().querySelector("[data-msg]"); if (box) box.textContent = m; };
+      if (P.mode === "new" && (!segs.length || !segs.every((x) => SLUG_RE.test(x)))) return fail(zh("Give it a path: segments of letters, digits, . _ -", "請填路徑：每層限字母、數字、. _ -", "请填路径：每层限字母、数字、. _ -"));
+      if (path.length < 2) return fail(zh("Choose the app this is a version of.", "請選擇這是哪個程式的新版本。", "请选择这是哪个程序的新版本。"));
+      if (!P.paste && !P.from) return fail(zh("Choose the source file.", "請選擇原始碼檔案。", "请选择源代码文件。"));
+      if (P.paste && !P.source.trim()) return fail(zh("Paste the program body.", "請貼上程式本體。", "请粘贴程序本体。"));
+      if (!String(P.version || "").trim()) return fail(zh("Give it a version.", "請填版本。", "请填版本。"));
+      const ok = await LT.ui.confirm(zh("Publish ", "發佈 ", "发布 ") + (P.name || path[path.length - 1]) + " v" + P.version + "\n/" + path.join("/") + "\n\n" + zh(
+        "Friends who sync /hub will see it. It becomes the main version only if people back it.",
+        "同步 /hub 的朋友會看到它。只有大家背書，它才會成為主版本。",
+        "同步 /hub 的朋友会看到它。只有大家背书，它才会成为主版本。"));
+      if (!ok) return;
+      btn.disabled = true;
+      btn.textContent = zh("Publishing…", "發佈中…", "发布中…");
+      try {
+        const out = await kernel.call("pkg.publish", {
+          path,
+          from: P.paste ? undefined : P.from.split("\n"),
+          source: P.paste ? P.source : undefined,
+          name: P.name, version: P.version, description: P.desc, notes: P.notes,
+          shelf: P.shelf ? P.shelf.split(/›|>|\//).map((s) => s.trim()).filter(Boolean) : undefined,
+          icon: P.icon ? P.icon.split("\n") : undefined,
+          payload: P.payload ? P.payload.split("\n") : undefined,
+        });
+        P.done = { path, name: P.name || path[path.length - 1], version: P.version, hash: out && out.hash };
+        P.msg = "";
+        invalidate();
+        paint();
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = zh("Sign and publish", "簽署並發佈", "签署并发布");
+        fail(String(e.message || e));
+      }
+    };
+    exists();
+  }
+
+  // ---- frame -------------------------------------------------------------------------------
+  let painting = 0;
+  async function paint() {
+    const my = ++painting;
+    const bd = $("#hb-bd");
+    const y = st.top ? 0 : bd.scrollTop;
+    st.top = false;
+    const out = document.createElement("div");
+    try {
+      if (st.tab === "installed") await paintLibrary(out);
+      else if (st.tab === "updates") await paintUpdates(out);
+      else if (st.tab === "publish") await paintPublish(out);
+      else if (st.tab === "downloads" || st.tab === "storage") await paintHeld(out);
+      else await paintBrowse(out);
+    } catch (e) { out.innerHTML = `<div class="hb-empty">${esc(String(e.message || e))}</div>`; }
+    if (my !== painting) return;
+    bd.replaceChildren(...out.childNodes);
+    bd.scrollTop = y;
+    if (moreIO) moreIO.disconnect();
+    const mb = bd.querySelector("[data-more]");
+    if (mb && typeof IntersectionObserver === "function") {
+      moreIO = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreIO.disconnect(); mb.click(); } }, { root: bd, rootMargin: "200px" });
+      moreIO.observe(mb);
+    }
+    if (st.tab === "browse") fillMosaics();
+  }
+  function setTab(tab) {
+    st.tab = tab;
+    for (const x of container.querySelectorAll("[data-tab]")) x.classList.toggle("on", x.dataset.tab === tab);
+    $("#hb-q").placeholder = (tab === "browse" ? zh("Search this layer", "搜尋這一層", "搜索这一层") : zh("Search", "搜尋", "搜索")) + "  /";
+    paint();
+  }
+  for (const b of container.querySelectorAll("[data-tab]")) b.onclick = () => setTab(b.dataset.tab);
+  let qt = 0;
+  $("#hb-q").oninput = (e) => { st.q = e.target.value; st.shown = PAGE; clearTimeout(qt); qt = setTimeout(paint, 180); };
+  const onKey = (e) => {
+    if (!container.isConnected) return document.removeEventListener("keydown", onKey);
+    const typing = /input|textarea|select/i.test((document.activeElement || {}).tagName || "");
+    if (e.key === "/" && !typing) { e.preventDefault(); $("#hb-q").focus(); }
+    else if (e.key === "Backspace" && !typing && st.tab === "browse" && st.layer.length > HUB.length && !container.querySelector(".hb-sheet")) { e.preventDefault(); go(st.layer.slice(0, -1)); }
+  };
+  document.addEventListener("keydown", onKey);
+  let wt = 0;
+  const off = kernel.db.watch(HUB, () => {
+    clearTimeout(wt);
+    wt = setTimeout(() => {
+      invalidate();
+      if (st.tab === "updates") st.ufresh = true;
+      if (!container.querySelector(".hb-sheet") && st.tab !== "publish") paint();
+    }, 800);
+  });
+  const tick = setInterval(async () => {
+    if ((st.tab !== "installed" && st.tab !== "downloads" && st.tab !== "storage") || container.querySelector(".hb-sheet")) return;
+    const live = [...prog.entries()].filter(([, p]) => p && p.active && !p.complete);
+    if (!live.length) return;
+    for (const [k] of live) await progress(k.split("\n"), true);
+    paint();
+  }, 2500);
+  paint();
+  return () => { clearInterval(tick); if (moreIO) moreIO.disconnect(); document.removeEventListener("keydown", onKey); if (typeof off === "function") off(); };
+});

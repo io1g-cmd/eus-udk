@@ -1,0 +1,21 @@
+{
+  "name": "eus-udk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "EUS (Electronic United System) — United Development Kit. Identity-first runtime where every program is signed text at a LineTree path.",
+  "type": "module",
+  "scripts": {
+    "test": "node test/run-all.mjs",
+    "test:all": "node test/run-all.mjs",
+    "test:ci": "node test/run-all.mjs",
+    "test:one": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/io1g-cmd/eus-udk.git"
+  }
+}
