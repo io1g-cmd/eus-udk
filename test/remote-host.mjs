@@ -59,9 +59,11 @@ const host = await node("host");
 const channel = require(join(root, "foundation", "host", "remote-ctl.js")).current();
 ok(!!channel, "boot opens the local channel");
 if (channel) await channel.ready;
-ok(mode(join(dataDir, "remote.token")) === 0o600, "token file is mode 0600");
-ok(mode(join(dataDir, "remote.port")) === 0o600, "port file is mode 0600");
-ok(mode(join(dataDir, "remote.sock")) === 0o600, "socket is mode 0600");
+if (process.platform !== "win32") { // no POSIX modes or filesystem sockets on Windows
+  ok(mode(join(dataDir, "remote.token")) === 0o600, "token file is mode 0600");
+  ok(mode(join(dataDir, "remote.port")) === 0o600, "port file is mode 0600");
+  ok(mode(join(dataDir, "remote.sock")) === 0o600, "socket is mode 0600");
+}
 const port = Number(readFileSync(join(dataDir, "remote.port"), "utf8"));
 const addr = await new Promise((resolve) => {
   const s = net.connect({ host: "127.0.0.1", port }, () => {

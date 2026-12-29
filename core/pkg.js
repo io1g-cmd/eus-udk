@@ -21,6 +21,12 @@
   const shellPath = () => toSegs((window.LT && LT.DEFAULTS && LT.DEFAULTS.shellPath) || ["hub", "engine", "shell"]);
   const samePath = (a, b) => toSegs(a).join("\n") === toSegs(b).join("\n");
   const isShellPath = (p) => samePath(p, shellPath());
+  const isSysPath = (p) => {
+    const segs = toSegs(p);
+    const sys = (window.LT && LT.PATHS && LT.PATHS.SYS_CODE) || ["hub", "sys"];
+    return segs.length >= sys.length && sys.every((s, i) => segs[i] === s);
+  };
+  const SKIP_TREE_DOT = new Set([".talk", ".rate", ".ask", ".round", ".settle"]);
   const N = () => window.LT.Node;
   const nodeOf = (k, p) => N().nodeOf(k, p);
   const hubNames = (k, p) => N().hubNames(k, p);
@@ -106,7 +112,12 @@
       const key = e.path.join("\n");
       files.set(key, true);
       if (!e.tree) continue;
-      await k.ledger.each(key, (c) => { if (c.path.startsWith(key + "\n")) files.set(c.path, true); });
+      await k.ledger.each(key, (c) => {
+        if (!c.path.startsWith(key + "\n")) return;
+        const rel = c.path.slice(key.length + 1).split("\n");
+        if (rel.some((s) => SKIP_TREE_DOT.has(s))) return;
+        files.set(c.path, true);
+      });
     }
     const out = [];
     for (const key of files.keys()) {
@@ -366,8 +377,17 @@
       win: v.hash === win, runsHere: v.hash === runsHere,
       meta: v.meta,
     }));
+    let settleInfo = null;
+    if (!isSysPath(segs) && window.LT && LT.About && typeof LT.About.standing === "function") {
+      const st = await LT.About.standing(k, { path: segs }).catch(() => null);
+      if (st && st.settle) settleInfo = st;
+    }
+    if (settleInfo) {
+      const settledMap = new Map(settleInfo.versions.map((v) => [v.hash, !!v.settled]));
+      for (const r of rows) r.settled = !!settledMap.get(r.hash);
+    }
     const pick = rows.filter((r) => r.votes > 0).sort((a, b) => b.votes - a.votes || b.ts - a.ts);
-    const main = pick[0] || null;
+    const main = (settleInfo ? pick.filter((r) => r.settled) : pick)[0] || null;
     const risingSet = new Set(
       pick.filter((r) => r.recent > 0 && (!main || r.hash !== main.hash))
         .sort((a, b) => b.recent - a.recent || b.votes - a.votes || b.ts - a.ts)
@@ -381,7 +401,7 @@
     const builtin = rows.filter((r) => r.builtinCount > 0).sort((a, b) => b.ts - a.ts);
     rows.sort((a, b) => b.votes - a.votes || (a.builtinCount ? 1 : 0) - (b.builtinCount ? 1 : 0) || b.ts - a.ts);
     const ran = histList.slice().sort((a, b) => (Number(b.last) || 0) - (Number(a.last) || 0));
-    return {
+    const res = {
       path: segs, win, runsHere,
       main: main ? { hash: main.hash, version: main.version, votes: main.votes, recent: main.recent } : null,
       rising,
@@ -391,6 +411,8 @@
       localOnly: ran.filter((x) => !byHash.has(x.hash)),
       versions: rows,
     };
+    if (settleInfo) res.settle = settleInfo.settle;
+    return res;
   }
 
   // ---- try a version: this identity runs a chosen version or follows one signer ----------
@@ -502,7 +524,16 @@
       const main = best && best.hash ? byHash.get(best.hash) || { hash: best.hash, votes: 0, builtinCount: 0, pubs: [], meta: best.meta, version: "", name: "", kind: "" } : null;
       const mainMeta = main && main.meta ? await readMeta(main.meta) : {};
       if (mainMeta.kind === "dir") continue;
-      const mainReal = main && main.votes > 0 ? main : null;
+      let mainReal = main && main.votes > 0 ? main : null;
+      if (!isSysPath(segs) && window.LT && LT.About && typeof LT.About.standing === "function") {
+        const st = await LT.About.standing(k, { path: segs }).catch(() => null);
+        if (st && st.settle) {
+          const settledSet = new Set(st.versions.filter((x) => x.settled).map((x) => x.hash));
+          if (!mainReal || !settledSet.has(mainReal.hash)) {
+            mainReal = [...byHash.values()].filter((v) => v.votes > 0 && settledSet.has(v.hash)).sort((a, b) => b.votes - a.votes || b.ts - a.ts)[0] || null;
+          }
+        }
+      }
       for (const v of byHash.values()) {
         if (!v.recent || (mainReal && v.hash === mainReal.hash)) continue;
         if (v.kind === "dir") continue;
@@ -555,6 +586,7 @@
     if (path[0] !== "hub" || path.length < 2) throw new Error("publish needs a /hub path");
     if (!path.slice(1).every((x) => SLUG.test(x))) throw new Error("path segments: letters, digits, . _ -");
     if (isShellPath(path)) throw new Error("the shell is not published this way");
+    if (isSysPath(path)) throw new Error("system code keeps its own way");
     let src = typeof spec.source === "string" ? spec.source : null;
     if (src == null && spec.from) src = U.text((await readOwn(k, spec.from)).bytes);
     if (src == null || !src.trim()) throw new Error("publish needs source or from");
@@ -615,7 +647,15 @@
     }
     state(k).rising = null;
     if (k.pushClaim) k.pushClaim(path).catch(() => {});
-    return { path, hash: out && out.hash, version, files: files.length, base: meta.base || null };
+    const res = { path, hash: out && out.hash, version, files: files.length, base: meta.base || null };
+    if (spec.propose && k._svc && k._svc.has("about") && out && out.hash) {
+      res.proposal = await k.call("about.propose", {
+        path,
+        hash: out.hash,
+        text: spec.notes || spec.description || ("Version " + version),
+      });
+    }
+    return res;
   }
 
   function mount(k) {

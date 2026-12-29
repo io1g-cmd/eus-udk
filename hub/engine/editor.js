@@ -8,6 +8,7 @@ const path = target.slice();
 const name = path[path.length - 1] || "";
 const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
 const zh = (en, hant, hans) => {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? hans : en;

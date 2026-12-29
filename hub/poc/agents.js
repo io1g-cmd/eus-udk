@@ -9,9 +9,14 @@ const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</
 const PREF = "lt-agents:" + String(kernel.id.pubHex).slice(0, 16);
 
 function L(en, hant, hans) {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? (hans || hant) : en;
+}
+function Lf(en, vars, hant, hans) {
+  if (LT.Lang && LT.Lang.f) return LT.Lang.f(en, vars, hant, hans);
+  return L(String(en).replace(/\{(\w+)\}/g, (_, k) => (vars && vars[k] != null ? vars[k] : "")), hant, hans);
 }
 const T = {
   ask: L("I need", "我需要", "我需要"), offer: L("I offer", "我提供", "我提供"),
@@ -396,7 +401,7 @@ function placeText(c) {
   return T.anywhere;
 }
 function kmText(d) { return d == null ? "" : d < 1 ? Math.round(d * 1000) + " m" : d.toFixed(d < 10 ? 1 : 0) + " km"; }
-const jobsN = (n) => L(n + (n === 1 ? " job" : " jobs"), n + " 單", n + " 单");
+const jobsN = (n) => (n === 1 ? Lf("{n} job", { n }, "{n} 單", "{n} 单") : Lf("{n} jobs", { n }, "{n} 單", "{n} 单"));
 function trustDots(imp) {
   const lv = (imp && imp.level) || 0;
   return `<span class="ag-dots" title="trust">${[1, 2, 3, 4, 5].map((n) => `<i class="${lv >= n ? "on" : ""}"></i>`).join("")}</span>`;

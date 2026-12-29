@@ -7,9 +7,14 @@ const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</
 const ME = kernel.id.pubHex;
 
 function L(en, hant, hans) {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? (hans || hant) : en;
+}
+function Lf(en, vars, hant, hans) {
+  if (LT.Lang && LT.Lang.f) return LT.Lang.f(en, vars, hant, hans);
+  return L(String(en).replace(/\{(\w+)\}/g, (_, k) => (vars && vars[k] != null ? vars[k] : "")), hant, hans);
 }
 const T = {
   home: L("Home", "首頁", "首页"), sell: L("Sell", "賣", "卖"), orders: L("Orders", "訂單", "订单"), store: L("Store", "我的店", "我的店"),
@@ -516,7 +521,7 @@ function itemPage(pg, offer, sec, item) {
       : `<div class="mk-car"><div class="mk-ph" style="--h:${hue(item.name)}">${ico("tag", 64)}</div></div>`}</div>
     <div class="mk-pad"><div class="mk-bigpr" id="mk-ip"></div><div class="mk-name">${esc(item.name || offer.title)}</div>
       <div class="mk-chips">${[offer.cond ? `<span class="mk-tag${offer.cond === "new" ? " ok" : ""}">${esc(condLabel(offer.cond))}</span>` : "", offer.brand ? `<span class="mk-tag">${esc(offer.brand)}</span>` : "",
-        offer.cat ? `<span class="mk-tag">${esc(catLabel(offer.cat))}</span>` : "", item.lead ? `<span class="mk-tag">${esc(L("Ships in ", "", "")) + item.lead + esc(L(" days", " 天內發貨", " 天内发货"))}</span>` : "",
+        offer.cat ? `<span class="mk-tag">${esc(catLabel(offer.cat))}</span>` : "", item.lead ? `<span class="mk-tag">${esc(Lf("Ships in {n} days", { n: item.lead }, "{n} 天內發貨", "{n} 天内发货"))}</span>` : "",
         item.moq > 1 ? `<span class="mk-tag warn">${esc(L("Min. order ", "最少訂購 ", "最少订购 ")) + item.moq}</span>` : ""].join("")}</div><span id="mk-by">${byHtml(sec.by)}</span>
       <div id="mk-iv"></div>
       <div class="mk-f"><b>${esc(L("Quantity", "數量", "数量"))}${item.unit ? " · " + esc(item.unit) : ""}</b><div class="mk-line"><span class="mk-qty"><button type="button" data-q="-1" aria-label="less">${ico("minus", 16)}</button><input id="mk-qn" type="number" inputmode="numeric" min="1" value="${st.qty}"><button type="button" data-q="1" aria-label="more">${ico("plus", 16)}</button></span><span id="mk-left" class="mk-tag"></span></div>
@@ -1210,7 +1215,7 @@ async function paintDeals(box, buying) {
     const isOffer = list != null && x.answer.price && Math.abs(x.answer.price.amt - list) > 0.009;
     const short = s ? s.q.short || [] : [];
     return `<div class="mk-box" data-w="${esc(x.answer.key)}">${head(x.answer.author, (buying ? L("Quote on ", "報價：", "报价：") : "") + x.intent.title + " · " + ago(x.answer.ts), price(x.answer.price))}
-      <div style="font-size:13px;margin-top:6px">${esc(x.answer.cart ? cartText(s ? s.c : x.intent, x.answer.cart) : x.answer.text || "")}${x.answer.lead ? ` · <span class="mk-tag">${esc(L("ships in ", "", "")) + x.answer.lead + esc(L(" days", " 天內發貨", " 天内发货"))}</span>` : ""}</div>
+      <div style="font-size:13px;margin-top:6px">${esc(x.answer.cart ? cartText(s ? s.c : x.intent, x.answer.cart) : x.answer.text || "")}${x.answer.lead ? ` · <span class="mk-tag">${esc(Lf("Ships in {n} days", { n: x.answer.lead }, "{n} 天內發貨", "{n} 天内发货"))}</span>` : ""}</div>
       ${isOffer ? `<div class="mk-warn">${esc(L("Offer below the list price of ", "低於標價 ", "低于标价 ")) + money(x.answer.price.cur, list)}</div>` : ""}
       ${short.map((m) => `<div class="mk-warn">${esc(m.name)}${m.sku ? " · " + esc(m.sku) : ""}: ${m.left ? esc(L("only ", "只剩 ", "只剩 ")) + m.left + esc(L(" left", " 件", " 件")) : esc(T.sold)} (${esc(L("wants ", "要 ", "要 ")) + m.want})</div>`).join("")}
       ${x.answer.text && x.answer.cart ? `<div class="mk-desc" style="margin:4px 0;font-size:13px">“${esc(x.answer.text)}”</div>` : ""}

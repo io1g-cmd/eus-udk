@@ -11,7 +11,10 @@ LT.registerApp("hub", function (kernel, container, LT) {
   const PROFILE = (LT.PATHS && LT.PATHS.PROFILE) || ["profile"];
   const PAGE = 48;
   const me = kernel.id.pubHex;
+  const about = (text) => (LT.appAbout ? LT.appAbout(text) : text);
+  const shown = (name, path) => (LT.appLabel ? LT.appLabel(name, path) : name);
   const zh = (en, hant, hans) => {
+    if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
     const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
     if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
     return l.startsWith("zh") ? hans : en;
@@ -112,7 +115,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
     .hb-tile:hover{border-color:color-mix(in srgb,var(--lt-accent) 50%,var(--lt-border))}
     .hb-tile .top{display:flex;gap:12px;align-items:center;min-width:0}
     .hb-tile .hb-nm span{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-    .hb-tile .bot{display:flex;align-items:center;gap:6px;min-width:0}
+    .hb-tile .bot{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px;min-width:0}
     .hb-tile .bot .sp{flex:1}
     .hb-in{flex:none;border:0;border-radius:999px;padding:5px 10px;background:var(--lt-surface-2);color:var(--lt-text);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
     .hb-more{display:block;margin:16px auto 0;border:1px solid var(--lt-border);border-radius:999px;padding:8px 18px;background:var(--lt-surface);color:inherit;font:inherit;font-weight:650;cursor:pointer}
@@ -133,6 +136,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
     .hb-av img{width:100%;height:100%;object-fit:cover}
     .hb-ring{font-size:11.5px;color:var(--lt-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .hb-ring b{color:var(--lt-text)}
+    .hb-abt{display:flex;gap:12px;font-size:13px;font-weight:600;color:var(--lt-muted)}.hb-abt:empty{display:none}
     .hb-get{flex:none;min-width:64px;border:0;border-radius:999px;padding:6px 14px;font:inherit;font-weight:800;font-size:13px;cursor:pointer;background:var(--lt-surface-2);color:var(--lt-accent);position:relative;overflow:hidden}
     .hb-get.pri{background:var(--lt-accent);color:#fff}
     .hb-get .fill{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--lt-accent) 25%,transparent);pointer-events:none}
@@ -270,7 +274,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
     return {
       path, parent: parent || null, meta: meta || {}, kids: [],
       name: (meta && meta.name) || path[path.length - 1],
-      desc: String((meta && (meta.description || meta.desc)) || "").slice(0, 240),
+      desc: about(String((meta && (meta.description || meta.desc)) || "").slice(0, 240)),
       shelf: Array.isArray(meta && meta.shelf) ? meta.shelf : [],
       signers: signers.map((c) => c.pub), versions,
       win: best && best.hash ? best.hash : (versions[0] && versions[0].hash),
@@ -352,7 +356,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
   function catOf(it, have) {
     const row = have && have.get(key(it.path));
     const shelf = row && Array.isArray(row.shelf) ? row.shelf : it.shelf;
-    return shelf && shelf.length ? shelf.join(" › ") : MAIN;
+    return shelf && shelf.length ? shelf.map(about).join(" › ") : MAIN;
   }
   const isNew = (it) => { const s = seen()[key(it.path)]; return !!(s && it.win && s !== it.win); };
   const signerText = (it) => it.signers.map((p) => { const x = people.get(p); return x ? x.name + " " + x.tid : ""; }).join(" ");
@@ -372,6 +376,19 @@ LT.registerApp("hub", function (kernel, container, LT) {
     for (const b of bar.querySelectorAll("[data-lsort]")) b.onclick = () => { st.lsort = b.dataset.lsort; paint(); };
   }
 
+  // What people say about a thing is one part shared with ConSense (hub/consense/about).
+  let aboutP = null; const abouts = new Map();
+  const aboutPart = () => aboutP || (aboutP = kernel.db.resolveText(["hub", "consense", "about"]).then((src) => (src ? new Function("kernel", "LT", "target", src)(kernel, LT, null).make({ esc, zh }) : null)).catch(() => null));
+  /** Ratings and talk beside each tile, read after the page is drawn. */
+  async function fillAbout(bd) {
+    const els = [...bd.querySelectorAll("[data-ab]")]; if (!els.length) return;
+    const part = await aboutPart(), need = [...new Set(els.map((e) => e.dataset.ab))];
+    for (let i = 0; i < need.length; i += 60) { const r = await kernel.call("about.many", { paths: need.slice(i, i + 60).map((k) => k.split("\n")) }).catch(() => null); for (const a of Array.isArray(r) ? r : (r && r.items) || []) abouts.set(key(a.path), a); }
+    let hid = 0; bd = els[0].closest("#hb-bd") || bd; // the page is drawn aside and then moved in
+    for (const e of els) { const a = abouts.get(e.dataset.ab), t = e.closest(".hb-tile"); if (part) e.innerHTML = part.brief(a); const h = !!(a && a.reports && a.reports.hidden); if (h) hid++; if (t) t.style.display = h && !st.hidden ? "none" : ""; }
+    // What I chose not to see is counted, never silently missing.
+    if (hid && !bd.querySelector("[data-hid]")) { const b = document.createElement("button"); b.type = "button"; b.className = "hb-more"; b.dataset.hid = 1; b.textContent = hid + " " + (st.hidden ? zh("hidden by me · put away", "項由我隱藏 · 收起", "项由我隐藏 · 收起") : zh("hidden by me · show", "項由我隱藏 · 顯示", "项由我隐藏 · 显示")); b.onclick = () => { st.hidden = !st.hidden; b.remove(); fillAbout(bd); }; bd.appendChild(b); }
+  }
   function getBtn(it, have) {
     const got = have.has(key(it.path));
     const p = prog.get(key(it.path));
@@ -399,8 +416,8 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const inside = it.kids && it.kids.length
       ? `<button type="button" class="hb-in" data-in="${esc(key(it.path))}" title="${esc(zh("Open this layer", "進入這一層", "进入这一层"))}">${it.kids.length} ${esc(zh("inside", "項內含", "项内含"))} ›</button>` : "";
     return `<div class="hb-tile" tabindex="0" data-k="${esc(key(it.path))}">
-      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(it.name)}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
-      <div class="bot">${ringHtml(it, have)}<span class="sp"></span>${inside}${getBtn(it, have)}</div></div>`;
+      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(shown(it.name, it.path))}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
+      <div class="hb-abt" data-ab="${esc(key(it.path))}"></div><div class="bot">${ringHtml(it, have)}<span class="sp"></span>${inside}${getBtn(it, have)}</div></div>`;
   }
   function keepBtn(path) {
     const p = prog.get(key(path));
@@ -418,8 +435,8 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const inside = e.kids && e.kids.length
       ? `<button type="button" class="hb-in" data-in="${esc(key(e.path))}">${e.kids.length} ${esc(zh("inside", "項內含", "项内含"))} ›</button>` : "";
     return `<div class="hb-tile" tabindex="0" data-k="${esc(key(e.path))}" data-content="1">
-      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(it.name)}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
-      <div class="bot"><span class="hb-kind">${esc(e.kind || "content")}</span><span class="sp"></span>${inside}
+      <div class="top">${iconHtml(it)}<div class="hb-nm"><b>${esc(shown(it.name, it.path))}</b><span>${esc(it.desc || zh("No description", "沒有說明", "没有说明"))}</span></div></div>
+      <div class="hb-abt" data-ab="${esc(key(e.path))}"></div><div class="bot"><span class="hb-kind">${esc(e.kind || "content")}</span><span class="sp"></span>${inside}
         <button type="button" class="hb-get pri" data-open><span>${esc(zh("Open", "開啟", "打开"))}</span></button>${keepBtn(e.path)}</div></div>`;
   }
   function setHtml(e) {
@@ -429,7 +446,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
     }).join("");
     const acts = e.content ? `<span class="hb-kind">${esc(e.kind || "shelf")}</span><button type="button" class="hb-get pri" data-open><span>${esc(zh("Open", "開啟", "打开"))}</span></button>${keepBtn(e.path)}` : `<span class="hb-ring">›</span>`;
     return `<div class="hb-set" data-set="${esc(key(e.path))}"><span class="hb-mos">${mos}</span>
-      <span class="hb-nm"><b>${esc(e.name)}</b><span>${esc(e.desc || (e.kids.length + " " + zh("inside", "項內含", "项内含")))}</span></span>${acts}</div>`;
+      <span class="hb-nm"><b>${esc(shown(e.name, e.path))}</b><span>${esc(e.desc || (e.kids.length + " " + zh("inside", "項內含", "项内含")))}</span></span>${acts}</div>`;
   }
   async function fillMosaics() {
     for (const el of $("#hb-bd").querySelectorAll("[data-mos]")) {
@@ -466,11 +483,10 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const selfApp = L.self && L.self.app && L.self.it ? L.self.it : null;
     const selfContent = L.self && L.self.content ? L.self : null;
     const name = top ? "Hub" : (titles.get(key(L.path)) || L.path[L.path.length - 1]);
-    const desc = top ? zh("Programs your circle signed — get them, back a version, manage your Start.", "你的圈子簽署的程式 — 取得、背書版本、管理你的 Start。", "你的圈子签署的程序 — 获取、背书版本、管理你的 Start。")
-      : ((selfApp && selfApp.desc) || (selfContent && selfContent.desc) || "");
+    const desc = top ? "" : ((selfApp && selfApp.desc) || (selfContent && selfContent.desc) || "");
     const missing = apps.filter((it) => !have.has(key(it.path)));
-    const n = (c, one, many, hant, hans) => `${c}${more ? "+" : ""} ${zh(c === 1 && !more ? one : many, hant, hans)}`;
-    const count = `${n(apps.length, "app", "apps", "個程式", "个程序")} · ${n(sets.length, "set", "sets", "個集合", "个集合")}${contents.length ? " · " + n(contents.length, "text", "texts", "項內容", "项内容") : ""}`;
+    const n = (c, word) => `${c}${more ? "+" : ""} ${word}`, one = (c) => c === 1 && !more;
+    const count = `${n(apps.length, one(apps.length) ? zh("app", "個程式", "个程序") : zh("apps", "個程式", "个程序"))} · ${n(sets.length, one(sets.length) ? zh("set", "個集合", "个集合") : zh("sets", "個集合", "个集合"))}${contents.length ? " · " + n(contents.length, one(contents.length) ? zh("text", "項內容", "项内容") : zh("texts", "項內容", "项内容")) : ""}`;
     const art = selfApp ? iconHtml(selfApp) : `<span class="hb-art">${apps.slice(0, 4).map((it) => iconHtml(it)).join("")}</span>`;
     const acts = [
       selfApp ? getBtn(selfApp, have).replace('class="hb-get', 'data-self class="hb-get') : "",
@@ -496,7 +512,23 @@ LT.registerApp("hub", function (kernel, container, LT) {
     await classify(L, page);
     const list = page.map((n) => L.entries.get(n)).filter(Boolean);
     const shelfSet = (e) => !e.app && e.kids.length && (!e.content || e.kind === "shelf");
-    const sets = list.filter(shelfSet);
+    let sets = list.filter(shelfSet);
+    // The first page opens its plain folders: a program is never hidden one press behind a folder.
+    const folders = [];
+    if (L.path.length === HUB.length) {
+      for (const e of L.names.map((n) => L.entries.get(n)).filter((x) => x && shelfSet(x) && !x.content)) {
+        const sub = await layer(e.path);
+        await classify(sub, sub.names.slice(0, PAGE));
+        const inn = sub.names.map((n) => sub.entries.get(n)).filter((x) => x && x.app).map((x) => Object.assign(x.it, { s: standing(x.it) }))
+          .filter((it) => !q || (it.name + " " + it.desc + " " + signerText(it)).toLowerCase().includes(q)).filter((i) => st.scope === "circle" ? i.s.circle || i.s.mine : st.scope === "world" ? !i.s.circle && !i.s.mine : st.scope === "mine" ? i.s.mine : true);
+        // Grouped the way Start groups them, so both show one picture.
+        for (const it of inn) { const label = (it.shelf && it.shelf[0]) || e.name; let g = folders.find((x) => x.label === label); if (!g) folders.push(g = { label, e, apps: [], more: false }); if (label === e.name) g.e = e; g.apps.push(it); }
+        const own = folders.find((x) => x.e === e); if (own && sub.names.length > PAGE) own.more = true;
+      }
+      for (const g of folders) g.apps.sort((a, b) => a.name.localeCompare(b.name));
+      const open = new Set(folders.map((x) => x.e));
+      sets = sets.filter((e) => !open.has(e));
+    }
     const contents = list.filter((e) => e.content && !shelfSet(e));
     let apps = list.filter((e) => e.app).map((e) => Object.assign(e.it, { s: standing(e.it) }));
     if (st.scope === "circle") apps = apps.filter((i) => i.s.circle || i.s.mine);
@@ -510,14 +542,17 @@ LT.registerApp("hub", function (kernel, container, LT) {
     }[st.sort]);
     const more = want.length > st.shown;
     await Promise.all([...contents, ...sets.filter((e) => e.content), ...apps].map((e) => progress(e.path || (e.it && e.it.path))));
-    const empty = !apps.length && !sets.length && !contents.length
+    const inFolders = folders.flatMap((x) => x.apps);
+    await Promise.all(inFolders.map((it) => progress(it.path)));
+    const empty = !apps.length && !folders.length && !sets.length && !contents.length
       ? `<div class="hb-empty">${esc(q ? zh("No match in this layer.", "這一層沒有符合的項目。", "这一层没有匹配的项目。")
         : st.scope === "circle" ? zh("Nothing your circle signed here yet. Try World — or trust a friend as a Hub provider.", "你的圈子還沒簽署這裡的程式。試試「世界」，或把朋友設為 Hub 提供者。", "你的圈子还没签署这里的程序。试试「世界」，或把朋友设为 Hub 提供者。")
         : zh("Nothing here.", "這裡沒有東西。", "这里没有东西。"))}</div>` : "";
-    bd.innerHTML = crumbHtml() + heroHtml(L, apps, sets, contents, more, have)
+    bd.innerHTML = crumbHtml() + heroHtml(L, [...apps, ...inFolders], sets, contents, more, have)
       + (sets.length ? `<div class="hb-sec"><b>${esc(zh("Sets", "集合", "集合"))}</b><span>${sets.length}${more ? "+" : ""}</span></div><div class="hb-sets">${sets.map(setHtml).join("")}</div>` : "")
       + (contents.length ? `<div class="hb-sec"><b>${esc(zh("Content", "內容", "内容"))}</b><span>${contents.length}${more ? "+" : ""}</span></div><div class="hb-grid">${contents.map(contentHtml).join("")}</div>` : "")
       + (apps.length ? `<div class="hb-sec"><b>${esc(zh("Apps", "程式", "程序"))}</b><span>${apps.length}${more ? "+" : ""}</span></div><div class="hb-grid">${apps.map((it) => tileHtml(it, have)).join("")}</div>` : "")
+      + folders.map((x) => `<div class="hb-sec"><button type="button" data-set="${esc(key(x.e.path))}" style="background:none;color:inherit;padding:0;font:inherit;border:0"><b>${esc(about(x.label))} ›</b></button><span>${x.apps.length}${x.more ? "+" : ""}</span></div><div class="hb-grid">${x.apps.map((it) => tileHtml(it, have)).join("")}</div>`).join("")
       + empty
       + (more ? `<button type="button" class="hb-more" data-more>${esc(zh("More", "更多", "更多"))} (${want.length - st.shown})</button>` : "");
     for (const b of bd.querySelectorAll("[data-go]")) b.onclick = () => { if (+b.dataset.go !== st.layer.length) go(st.layer.slice(0, +b.dataset.go)); };
@@ -538,8 +573,9 @@ LT.registerApp("hub", function (kernel, container, LT) {
       bd.querySelector("[data-self-info]").onclick = () => openDetail(self);
     }
     const ga = bd.querySelector("[data-getall]");
-    if (ga) ga.onclick = () => getAll(apps.filter((it) => !have.has(key(it.path))));
-    bindItems(bd, apps, have);
+    if (ga) ga.onclick = () => getAll([...apps, ...inFolders].filter((it) => !have.has(key(it.path))));
+    bindItems(bd, [...apps, ...inFolders], have);
+    fillAbout(bd).catch(() => {});
     const mb = bd.querySelector("[data-more]");
     if (mb) mb.onclick = () => { st.shown += PAGE; paint(); };
   }
@@ -754,8 +790,8 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const sheet = document.createElement("div");
     sheet.className = "hb-sheet";
     root.appendChild(sheet);
-    let timer = 0;
-    const close = () => { clearInterval(timer); sheet.remove(); document.removeEventListener("keydown", onKey); };
+    let timer = 0, said = null;
+    const close = () => { clearInterval(timer); if (said) said.live.close(); sheet.remove(); document.removeEventListener("keydown", onKey); };
     const onKey = (e) => { if (e.key === "Escape") close(); };
     document.addEventListener("keydown", onKey);
     sheet.onclick = (e) => { if (e.target === sheet) close(); };
@@ -785,6 +821,9 @@ LT.registerApp("hub", function (kernel, container, LT) {
             main: v.hash === it.win, isRising: false, ran: null, runsHere: v.hash === runsHere, meta: v.meta || "",
           }));
       const localOnly = (vs && Array.isArray(vs.localOnly)) ? vs.localOnly : [];
+      // Where the thing itself says how a version settles, show how far each one is.
+      const sd = await kernel.call("about.standing", { path: it.path }).catch(() => null), stand = new Map();
+      if (sd && sd.settle) for (const v of sd.versions || []) stand.set(v.hash, `<div class="hb-note" style="margin:6px 0 0">${esc(v.settled ? zh("Settled", "已定", "已定") : zh("Not settled", "未定", "未定"))} · ${v.trustHeads}/${Math.max(2, sd.settle.min || 0)} ${esc(zh("people I reach", "位我連繫到的人", "位我联系到的人"))} · ${Math.round((v.share || 0) * 100)}% · ${v.days || 0}/${sd.settle.days || 0} ${esc(zh("days", "天", "天"))}</div>`);
       const L = await layer(it.path);
       const peek = L.names.slice(0, 12);
       await classify(L, peek);
@@ -829,6 +868,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
         </div>
         ${it.desc ? `<p style="margin:0 0 12px;line-height:1.55">${esc(it.desc)}</p>` : ""}
         ${dl}
+        <div class="hb-h">${esc(zh("What people say", "大家怎麼說", "大家怎么说"))}</div><div data-about></div>
         ${kids.length || deeper ? `<div class="hb-h">${esc(zh("Inside", "內含", "内含"))}</div>${kids.length ? `<div class="hb-list" style="margin:0">${kids.map((k) => {
           const html = itemHtml(Object.assign(k, { s: standing(k) }), have);
           return inClosure(k.path) && !have.has(key(k.path))
@@ -855,7 +895,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
           return `<div class="hb-card"><div class="hb-ver${isMain ? " win" : ""}" style="flex-wrap:wrap"><span class="hb-faces">${faces}</span>
             <b>${v.votes}</b>${tags}<span class="sp"></span>
             ${tr && v.hash === runsHere ? `<button type="button" class="hb-btn" data-untrack>${esc(zh("Back to main", "回到主版本", "回到主版本"))}</button>` : v.hash !== runsHere ? `<button type="button" class="hb-btn" data-tryv="${esc(v.hash)}">${esc(zh("Try", "試用", "试用"))}</button>` : ""}
-            ${v.mine ? `<button type="button" class="hb-btn" data-withdraw>${esc(zh("Withdraw", "撤回", "撤回"))}</button>` : `<button type="button" class="hb-btn" data-back="${esc(v.hash)}">${esc(zh("Back this", "背書此版", "背书此版"))}</button>`}</div>
+            ${v.mine ? `<button type="button" class="hb-btn" data-withdraw>${esc(zh("Withdraw", "撤回", "撤回"))}</button>` : `<button type="button" class="hb-btn" data-back="${esc(v.hash)}">${esc(zh("Back this", "背書此版", "背书此版"))}</button>`}${isMain ? "" : `<button type="button" class="hb-btn" data-put="${esc(v.hash)}">${esc(zh("Put it to discussion", "提出討論", "提出讨论"))}</button>`}</div>${stand.get(v.hash) || ""}
           <code>${esc(label)} · ${esc(v.hash.slice(0, 16))}… · ${ago(v.ts)}</code></div>`;
         }).join("")}
         ${localOnly.length ? `<div class="hb-h">${esc(zh("Previously run here", "本機曾執行版本", "本机曾执行版本"))}</div>
@@ -864,6 +904,9 @@ LT.registerApp("hub", function (kernel, container, LT) {
         <div class="hb-card">${it.signers.map(signerRow).join("")}</div>
       </div>`;
       const q = (sel) => sheet.querySelector(sel);
+      // Kept alive while the rest of the page is drawn again: a half-written word is never lost.
+      if (said) q("[data-about]").replaceWith(said.el); else { const el = q("[data-about]"); aboutPart().then((part) => { if (part && el.isConnected) { said = { el, live: part.mount(el, { path: it.path, onAbout: (a) => abouts.set(key(it.path), a) }) }; } }); }
+      for (const b of sheet.querySelectorAll("[data-put]")) b.onclick = async () => { const text = await LT.ui.prompt(zh("What does this version change?", "這個版本改了什麼？", "这个版本改了什么？")); if (text == null) return; try { await kernel.call("about.propose", { path: it.path, hash: b.dataset.put, text: String(text) }); if (said) said.live.refresh(); draw(); } catch (e) { LT.ui.alert(String(e.message || e)); } };
       q("[data-x]").onclick = close;
       const mainBtn = q("[data-main]");
       if (mainBtn) mainBtn.onclick = async () => { await primary(it, have); draw(); };

@@ -14,6 +14,12 @@
   const { U } = window.LT;
   const CHUNK = 16 * 1024;
   const BATCH = 200;
+  const SELF_BATCH = 500;
+  const SELF_FACT_ROOTS = new Set(["contact", "profile", "activity", "key"]);
+  const SELF_CATALOG_ROOTS = new Set(["hub", "store", "topic"]);
+  const SELF_FREQ = 300;
+  const SMALL_FACT_RE = /(^|\n)(\.ask|\.r|\.round|\.result)(\n|$)/;
+  const INLINE_MAX = 16 * 1024;
   const VIOLATIONS_BAN = 8;
   const POLICY_SIG_MAX = 4096; // peers whose held terms we remember across meetings
   const MAX_POLICY_ASK = 2;    // "I missed the body" is worth answering twice, not forever
@@ -193,20 +199,21 @@
       this.stats.bytes[this._cls(it, this.epoch())] += n;
     }
     /** A want round ended: what it asked of `peer` and never saw a byte of backs off for that peer. */
-    settle(hashes, peer, since, halted) {
+    settle(hashes, peer, since, halted, baseMs) {
       for (const h of hashes || []) {
         const it = this.items.get(h);
         if (!it) continue;
         it.wanted.delete(peer);
-        if (!halted && it.lastAt < since) this.miss(h, peer, "silent");
+        if (!halted && it.lastAt < since) this.miss(h, peer, "silent", baseMs);
       }
     }
-    miss(hash, peer, why) {
+    miss(hash, peer, why, baseMs) {
       const it = this.item(hash);
       if (!it) return;
       const m = it.miss.get(peer) || { n: 0, until: 0 };
       m.n++;
-      m.until = this.now() + Sched.backoff(m.n);
+      const step = baseMs > 0 ? Math.min(BACKOFF_MAX_MS, baseMs * 2 ** Math.min(16, Math.max(0, m.n - 1))) : Sched.backoff(m.n);
+      m.until = this.now() + step;
       it.miss.set(peer, m);
       it.why = why;
       this.stats.fails++;
@@ -472,9 +479,11 @@
       // need: pathPrefix → { path, subtree, ts }; hash → need meta
       this._needs = new Map();       // pathKey → { path, subtree }
       this._needHashes = new Map();  // hash → { path, subtree }
+      this._needPathRefs = new Map(); // pathKey → count of hashes in _needHashes for this path (O(1) stale check)
       this._demand = new Map();      // hash → when a read asked for it (class 1 until it lands)
       this._capacity = null;         // navigator.storage estimate {free, quota, usage, at}
       this._hashPeers = new Map();   // hash → Set(peerPub) who offered claims
+      this._hashSids = new Map();    // hash → Set(sid) for multi-device own-identity holders
       this._hashPaths = new Map();   // hash → content path
       this._hashScope = new Map();   // hash → supplier roster tag at accept (relay fence)
       this._needsLoaded = false;
@@ -500,6 +509,10 @@
       this._instClosure = [];
       this._instRootKeys = new Set();
       this._planBusy = null;
+      this._rootCursor = new Map(); // sessKey\0root -> { epoch, seq, count, xor }
+      this._selfDue = new Map();    // sid -> nextDue ms (per own-device catch-up schedule)
+      this._selfStanceCache = null;
+      this._syncProg = { active: false, phase: "idle", done: 0, total: 0, pct: 100, usable: true, peer: "" };
       this.sched = new Sched({
         has: (h) => this._needHashes.has(h),
         classOf: (h, path) => this._schedClass(h, path),
@@ -528,7 +541,76 @@
       }
       // Entry: any local path-law / roster edit. Must stay wired — see _pushTerms standing notes.
       kernel.trust.onStance(() => this._pushTerms());
+      if (kernel.on) {
+        kernel.on("peer", (peer) => {
+          if (!peer || !peer.authed || !this._isSelf(peer.pub) || !this._selfMeshOn()) return;
+          this._onSelfPeer(peer).catch(() => {});
+        });
+      }
       this.live = (window.LT && LT.Live) ? new LT.Live(this) : null;
+    }
+
+    _sessKey(peerOrPub, sid) {
+      if (peerOrPub && typeof peerOrPub === "object") {
+        const pub = peerOrPub.pub || "";
+        const s = sid != null ? sid : peerOrPub.sid;
+        return this._isSelf(pub) && s ? (pub + "#" + s) : pub;
+      }
+      const pub = String(peerOrPub || "");
+      return this._isSelf(pub) && sid ? (pub + "#" + sid) : pub;
+    }
+    _isSmallFactPath(path) {
+      return SMALL_FACT_RE.test(String(path || ""));
+    }
+    _findPeer(pub, sid) {
+      if (sid && this.k.p2p && this.k.p2p.peers) {
+        const exact = this.k.p2p.peers.get(sid);
+        if (exact && exact.authed && (!pub || exact.pub === pub)) return exact;
+      }
+      if (sid && this.k.p2p && typeof this.k.p2p.peersFor === "function") {
+        const hit = this.k.p2p.peersFor(pub).find((p) => p.sid === sid);
+        if (hit) return hit;
+      }
+      return this.k.p2p && this.k.p2p.byPub ? this.k.p2p.byPub.get(pub) : null;
+    }
+    _selfAuthedPeers() {
+      const me = this.k.id.pubHex;
+      if (this.k.p2p && typeof this.k.p2p.peersFor === "function") return this.k.p2p.peersFor(me);
+      const p = this.k.p2p && this.k.p2p.byPub ? this.k.p2p.byPub.get(me) : null;
+      return p && p.authed ? [p] : [];
+    }
+    async _onSelfPeer(peer) {
+      const me = this.k.id.pubHex;
+      if (![...this._jobs.values()].some((j) => j.peer === me)) {
+        const st = await this._myStance(me);
+        await this._installJobs(me, st.policy, this._peerPolicy.get(me) || st.policy);
+      }
+      if (peer && peer.sid) this._selfDue.set(peer.sid, 0);
+      if (this.running && peer && peer.sid) {
+        const sk = this._sessKey(peer);
+        const go = () => {
+          if (!this.running || !peer.authed) return;
+          if (!this._busy.has(sk) && !this._sessions.has(sk)) {
+            this._runVisit({ pub: me, sid: peer.sid }, null, 0).catch(() => {});
+          }
+        };
+        // Avoid simultaneous-open glare when both own devices connect at the same instant.
+        const myKey = String(this.k._deviceId || (this.k.p2p && this.k.p2p.sid) || "");
+        const peerTag = String(peer.sid || "");
+        if (myKey && peerTag && myKey > peerTag) {
+          const t = setTimeout(go, 120);
+          if (t && typeof t.unref === "function") t.unref();
+        } else {
+          go();
+        }
+      }
+    }
+    syncProgress() {
+      return Object.assign({}, this._syncProg);
+    }
+    _emitProgress(patch) {
+      this._syncProg = Object.assign({}, this._syncProg, patch);
+      if (this.k && this.k.emit) this.k.emit("sync.progress", this.syncProgress());
     }
 
     /** Cached pubs offering relay (from last policy/visit). */
@@ -782,9 +864,10 @@
     }
 
     /** Holds something the scheduler would ask of it now — gated prefetch does not count. */
-    _peerHoldsNeed(pub) {
+    _peerHoldsNeed(pub, sid) {
+      const sk = this._sessKey(pub, sid);
       return this.sched.any(this._needHashes.keys(), {
-        peer: pub, accept: (h) => !!(this._hashPeers.get(h) && this._hashPeers.get(h).has(pub)),
+        peer: sk, accept: (h) => !!(this._hashPeers.get(h) && this._hashPeers.get(h).has(pub)),
       });
     }
 
@@ -902,8 +985,12 @@
       }
       for (const e of await local.needHashes().catch(() => [])) {
         if (!e || !e.hash) continue;
-        this._needHashes.set(e.hash, { path: e.path || "", subtree: !!e.subtree });
-        if (e.path) this._hashPaths.set(e.hash, e.path);
+        const p = e.path || "";
+        this._needHashes.set(e.hash, { path: p, subtree: !!e.subtree });
+        if (p) {
+          this._hashPaths.set(e.hash, p);
+          this._needPathRefs.set(p, (this._needPathRefs.get(p) || 0) + 1);
+        }
       }
       const pf = [];
       for (const key of await local.keys(["pf"]).catch(() => [])) {
@@ -917,6 +1004,12 @@
     }
     _dropNeedHash(hash) {
       if (!hash) return;
+      const was = this._needHashes.get(hash);
+      if (was && was.path) {
+        const n = (this._needPathRefs.get(was.path) || 0) - 1;
+        if (n > 0) this._needPathRefs.set(was.path, n);
+        else this._needPathRefs.delete(was.path);
+      }
       this._needHashes.delete(hash);
       this.sched.drop(hash);
       this.k.local.dropNeedHash(hash).catch(() => null);
@@ -964,12 +1057,13 @@
         this._refreshInstClosure([...this._instRootKeys].map((k) => k.split("\n"))).catch(() => null);
       }, 1000);
     }
-    /** 0 = not hub (dynamic), 1 = hub read, asked for, or in an installed closure, 2 = hub prefetch. */
+    /** 0 = not hub (dynamic), 1 = hub meta (titles), read, asked for, or in an installed closure, 2 = hub prefetch. */
     _schedClass(hash, path) {
       const p = path || this._needPath(hash);
       if (p !== "hub" && !p.startsWith("hub\n")) return 0;
       this._schedEpoch();
-      if (this._demand.has(hash) || this._pathNeeded(p)) return 1;
+      const nh = this._needHashes.get(hash);
+      if ((nh && nh.meta) || this._demand.has(hash) || this._pathNeeded(p)) return 1;
       if (LT.Node ? LT.Node.closureCovers(this._instClosure, p) : false) return 1;
       return 2;
     }
@@ -1062,19 +1156,22 @@
       }
     }
     _sendWants(peer, s, wants) {
+      const sk = this._sessKey(peer);
       const hashes = wants.map((w) => w.hash);
       s.gotBytes = 0;
       s.wanting = hashes;
       s.wantAt = U.now();
       s.halted = false;
       s.wantCls = hashes.reduce((m, h) => Math.max(m, this.sched.clsOf(h)), 0);
-      this.sched.start(hashes, peer.pub);
+      this.sched.start(hashes, sk);
       this._holderWantAt.set(peer.pub, s.wantAt);
       peer.send({ t: "port.want", wants });
     }
     _settleWants(peer, s) {
       if (!s || !s.wanting) return;
-      this.sched.settle(s.wanting, peer.pub, s.wantAt || 0, !!s.halted);
+      // Own devices may momentarily serve 0 while a claim races 50ms ahead of its blob; retry gently at 300ms.
+      const baseMs = this._isSelf(peer && peer.pub) ? 300 : 0;
+      this.sched.settle(s.wanting, this._sessKey(peer), s.wantAt || 0, !!s.halted, baseMs);
       s.wanting = null;
       s.halted = false;
     }
@@ -1096,7 +1193,7 @@
         if (!c.hash) return;
         if (!opts.subtree && c.path !== p) return;
         if (opts.subtree && c.path !== p && !c.path.startsWith(p + "\n")) return;
-        if (c.pub && c.pub !== this.k.id.pubHex) this._noteHashPeer(c.hash, c.pub, c.path);
+        if (c.pub && (c.pub !== this.k.id.pubHex || this._selfMeshOn())) this._noteHashPeer(c.hash, c.pub, c.path);
         if (await this.k.blobs.has(c.hash)) {
           await this._tryUnsealPending(c.hash).catch(() => null);
           return;
@@ -1259,7 +1356,7 @@
         const cid = LT.Carry.cidOf(hash);
         const adapter = LT.Carry.get("ipfs");
         const norm = cid && adapter ? adapter.normalize({ kind: "ipfs", ref: cid }) : null;
-        if (norm && !seen.has(norm.id)) out.push(norm);
+        if (norm && !seen.has(norm.id)) { norm._synth = true; out.push(norm); }
       }
       return { size, entries: out.slice(0, cap), waiting: waiting.slice(0, cap) };
     }
@@ -1280,22 +1377,35 @@
       await this._pfKeep().catch(() => null);
       const plan = !!opts.wheel;
       for (const hash of this.sched.order(this._needHashes.keys(), { limit: PLAN_SCAN, plan })) {
-        if (plan) this.sched.planned(hash);
         const { size, entries } = await this.resolveCarry(hash);
-        if (!entries.length && !(this._hashPeers.get(hash) || new Set()).size) continue;
+        const peers = this._hashPeers.get(hash) || new Set();
+        if (!entries.length && !peers.size) {
+          if (plan) this.sched.planned(hash);
+          continue;
+        }
+        const hasLivePeer = [...peers].some((p) => {
+          const lp = this.k.p2p && this.k.p2p.byPub ? this.k.p2p.byPub.get(p) : null;
+          return !!(lp && lp.authed);
+        });
         const batches = this._laneBatches(this._lanesFor(size, this._needPath(hash), hash));
+        let attempted = false;
         for (const batch of batches) {
           const lane = batch[0];
           const adapter = LT.Carry.get(lane && lane.kind);
           if (!adapter) continue;
           if (adapter.cls === "peer") {
             const p2pKinds = new Set(batch.map((l) => l.kind));
-            if (p2pKinds.size && await this._planP2PKinds(p2pKinds)) return true;
+            if (p2pKinds.size && await this._planP2PKinds(p2pKinds)) { attempted = true; return true; }
           } else if (adapter.cls === "url") {
-            if (await this._planUrlRace(hash, batch, batch, entries)) return true;
+            // Do not lock `busy=1` on a 30s synthesized IPFS gateway fetch while a live authed peer holds this hash.
+            const urlEntries = hasLivePeer ? entries.filter((e) => !e._synth) : entries;
+            if (urlEntries.length && await this._planUrlRace(hash, batch, batch, urlEntries)) { attempted = true; return true; }
           }
         }
         if (await this._planNative(hash, size, entries)) return true;
+        // Only apply the 10s wheel cooldown when no live authed peer holds this hash;
+        // per-peer miss backoff in Sched already paces live peers.
+        if (plan && !attempted && !hasLivePeer) this.sched.planned(hash);
       }
       return false;
     }
@@ -1336,39 +1446,50 @@
         const hk = this._holderKind(p);
         return kindSet.has(hk);
       };
-      const rank = new Map(); // pub → best class it holds
+      const rank = new Map(); // sk → { pub, sid, cls }
       const skip = new Set();
       for (const h of this.sched.order(this._needHashes.keys(), { limit: WANT_SCAN })) {
         const cls = this.sched.clsOf(h);
         for (const p of this._hashPeers.get(h) || []) {
-          if (skip.has(p) || (rank.has(p) && rank.get(p) <= cls)) continue;
-          const live = this._sessions.get(p);
-          const lastFan = (this._needFanAt && this._needFanAt.get(p)) || 0;
-          const job = [...this._jobs.values()].find((j) => j.peer === p);
-          if (this._skipPeer(p) || this._busy.has(p) || !matchKind(p) || (live && !live.done)
-            || U.now() - lastFan < 3000 || (job && job.nextDue > U.now())) { skip.add(p); continue; }
-          if (!this.sched.order([h], { peer: p, limit: 1 }).length) continue;
-          rank.set(p, cls);
+          const candSids = this._isSelf(p)
+            ? (() => {
+                const hs = this._hashSids.get(h);
+                const liveSelf = this._selfAuthedPeers().map((x) => x.sid).filter(Boolean);
+                const prio = hs ? liveSelf.filter((sid) => hs.has(sid)) : [];
+                const rest = liveSelf.filter((sid) => !prio.includes(sid));
+                return prio.length || rest.length ? prio.concat(rest) : [this._sidOf(p)];
+              })()
+            : [this._sidOf(p)];
+          for (const targetSid of candSids) {
+            const sk = this._sessKey(p, targetSid);
+            if (skip.has(sk) || (rank.has(sk) && rank.get(sk).cls <= cls)) continue;
+            const live = this._sessions.get(sk);
+            const lastFan = (this._needFanAt && this._needFanAt.get(sk)) || 0;
+            const job = [...this._jobs.values()].find((j) => j.peer === p);
+            const peerObj = this._findPeer(p, targetSid);
+            const isAuthed = !!(peerObj && peerObj.authed);
+            if (this._skipPeer(p) || this._busy.has(sk) || !matchKind(p)
+              || (live && !live.done && (live.stream || live.pumping || live.wanting))
+              || (!isAuthed && U.now() - lastFan < 3000) || (!this._isSelf(p) && job && job.nextDue > U.now())) { skip.add(sk); continue; }
+            if (!this.sched.order([h], { peer: sk, limit: 1 }).length) continue;
+            rank.set(sk, { pub: p, sid: targetSid, cls });
+          }
         }
       }
       if (!rank.size) return false;
-      let targets = this._holderRank([...rank.keys()]).sort((a, b) => rank.get(a) - rank.get(b));
-      const gOrder = this._groups();
-      if (gOrder && targets.length > 1) {
-        const first = gOrder.pickPeer(targets);
-        targets = [first, ...targets.filter((p) => p !== first)];
-      }
+      let targets = [...rank.values()].sort((a, b) => a.cls - b.cls);
       targets = targets.slice(0, parallel);
       if (!targets.length) return false;
       if (!this._needFanAt) this._needFanAt = new Map();
-      for (const pub of targets) {
-        this._needFanAt.set(pub, U.now());
+      for (const t of targets) {
+        const sk = this._sessKey(t.pub, t.sid);
+        this._needFanAt.set(sk, U.now());
         for (const [h, peers] of this._hashPeers) {
-          if (this._needHashes.has(h) && peers.has(pub)) this._rememberCarry(h, this._holderKind(pub), pub);
+          if (this._needHashes.has(h) && peers.has(t.pub)) this._rememberCarry(h, this._holderKind(t.pub), t.pub);
         }
       }
-      await Promise.all(targets.map((pub, i) =>
-        this._runVisit({ pub, sid: this._sidOf(pub) }, null, i)));
+      await Promise.all(targets.map((t, i) =>
+        this._runVisit({ pub: t.pub, sid: t.sid || this._sidOf(t.pub) }, null, i)));
       return true;
     }
     async _claimMetaForHash(hash) {
@@ -1615,12 +1736,17 @@
     _kickNeedHolders() {
       const pubs = new Set();
       for (const h of this.sched.order(this._needHashes.keys(), { limit: WANT_SCAN })) {
-        for (const pub of this._hashPeers.get(h) || []) if (pub !== this.k.id.pubHex) pubs.add(pub);
+        for (const pub of this._hashPeers.get(h) || []) {
+          if (pub !== this.k.id.pubHex || this._selfMeshOn()) pubs.add(pub);
+        }
       }
       for (const pub of pubs) {
-        this.noticePeer(pub).catch(() => null);
-        const j = [...this._jobs.values()].find((x) => x.peer === pub && x.canReq);
-        if (j) j.nextDue = 0;
+        if (this._isSelf(pub)) {
+          for (const p of this._selfAuthedPeers()) if (p.sid) this._selfDue.set(p.sid, 0);
+        } else {
+          this.noticePeer(pub).catch(() => null);
+        }
+        for (const x of this._jobs.values()) if (x.peer === pub && x.canReq) x.nextDue = 0;
       }
     }
     _nudgeNeedPull(path) {
@@ -1713,9 +1839,12 @@
       }
       return s;
     }
-    /** Unsolicited inline body: autoBlob, an open need, or class-2 prefetch that still fits. */
+    /** Unsolicited inline body: autoBlob, own-device small fact, an open need, or class-2 prefetch that still fits. */
     async _keepLiveBody(peerPub, claim, size) {
       const path = claim && claim.path || "";
+      const sz = size | 0;
+      if (this._isSelf(peerPub) && this._selfMeshOn() && sz <= INLINE_MAX) return true;
+      if (this._isSmallFactPath(path) && sz <= INLINE_MAX) return true;
       for (const j of this._jobsFor(peerPub)) {
         if (!j.canReq || !j.autoBlob) continue;
         if (path === j.path || path.startsWith(j.path + "\n")) return true;
@@ -1723,7 +1852,7 @@
       if (this._pathNeeded(path) || (claim.hash && this._needHashes.has(claim.hash))) return true;
       if (this.sched.isFull() || !this.sched.pfOpen()) return false;
       if (this._schedClass(claim.hash, path) !== 2) return false;
-      return this.sched.pfBytes + (size | 0) <= this._pfQuota();
+      return this.sched.pfBytes + sz <= this._pfQuota();
     }
     /**
      * port.claims ingest, also used by port.live (no session). o.live counts liveIn;
@@ -1732,8 +1861,67 @@
     async _ingestPipeClaims(peer, claims, o = {}) {
       const autoRoots = o.autoRoots || new Set();
       const session = o.session || null;
+      const isSelf = this._isSelf(peer.pub);
+      const fromKey = o.fromKey || this._sessKey(peer);
       await this._ensureNeeds();
-      for (const c of claims || []) {
+      const list = claims || [];
+      if (isSelf && !o.live && list.length && typeof this.k.ledger.mergeBatch === "function") {
+        const jobs = this._jobsFor(peer.pub).filter((j) => j.canReq);
+        const admitted = [];
+        for (const c of list) {
+          const job = jobs.find((j) => c.path === j.path || c.path.startsWith(j.path + "\n"));
+          if (!job) { this.stats.rejected++; continue; }
+          if (!this._relayOk(c, peer.pub)) { this.stats.rejected++; continue; }
+          admitted.push(c);
+        }
+        const mergedList = await this.k.ledger.mergeBatch(admitted, { noRateLimit: true });
+        const relaySmall = mergedList.length <= 32;
+        const touchedPaths = new Set();
+        for (const c of mergedList) {
+          this.stats.claimsIn++;
+          this._noteInstalledClaim(c.path);
+          this._noteClaimScope(c, this._peerPolicy.get(peer.pub));
+          if (this.live && relaySmall) this.live.noteMerged(c, o.hop | 0, fromKey);
+          touchedPaths.add(c.path);
+        }
+        if (touchedPaths.size && this._needPathRefs.size) {
+          for (const p of touchedPaths) {
+            if (!this._needPathRefs.has(p)) continue;
+            const cur = await this.k.ledger.at(p.split("\n")).catch(() => []);
+            const keep = new Set();
+            for (const r of cur) { if (r.hash) keep.add(r.hash); if (r.meta) keep.add(r.meta); }
+            this._prunePathNeeds(p, keep);
+          }
+        }
+        const mergedSigs = new Set(mergedList.map((x) => x.sig));
+        for (const c of admitted) {
+          if (session) {
+            session.rxPaths = session.rxPaths || new Set();
+            session.rxPaths.add(c.path);
+          }
+          // Never queue blobs for older claims rejected by mergeBatch; only note/fetch current claims.
+          let current = mergedSigs.has(c.sig);
+          if (!current && (c.hash || c.meta)) {
+            const cur = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+            current = cur.some((r) => r.pub === c.pub && r.sig === c.sig);
+          }
+          if (!current) continue;
+          if (c.hash) {
+            this._noteHashPeer(c.hash, peer.pub, c.path, peer.sid);
+            const wantBlob = autoRoots.has(c.path) || [...autoRoots].some((r) => c.path.startsWith(r + "\n"))
+              || this._isSmallFactPath(c.path) || this._pathNeeded(c.path) || this._needHashes.has(c.hash);
+            if (wantBlob && !(await this.k.blobs.has(c.hash)))
+              this._registerNeedHash(c.hash, c.path, { ts: c.ts });
+          }
+          if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta)) {
+            this._noteHashPeer(c.meta, peer.pub, c.path, peer.sid);
+            if (!(await this.k.blobs.has(c.meta))) this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+          }
+        }
+        return;
+      }
+      let addedNeed = false;
+      for (const c of list) {
         const job = this._jobsFor(peer.pub).find((j) =>
           j.canReq && (c.path === j.path || c.path.startsWith(j.path + "\n")));
         if (!job) { this.stats.rejected++; continue; }
@@ -1743,34 +1931,57 @@
         });
         if (!aud.ok) { this.stats.rejected++; continue; }
         if (!this._relayOk(c, peer.pub)) { this.stats.rejected++; continue; }
-        const merged = await this.k.ledger.merge(c);
+        const merged = await this.k.ledger.merge(c, isSelf ? { noRateLimit: true } : undefined);
         if (merged) {
           this.stats.claimsIn++;
           this._noteInstalledClaim(c.path);
           if (o.live) this.stats.liveIn++;
           this._noteClaimScope(c, this._peerPolicy.get(peer.pub));
-          if (this.live) this.live.noteMerged(c, o.hop | 0, peer.pub);
+          if (this.live) this.live.noteMerged(c, o.hop | 0, fromKey);
+          if (this._needPathRefs.has(c.path)) {
+            const cur = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+            const keep = new Set();
+            for (const r of cur) { if (r.hash) keep.add(r.hash); if (r.meta) keep.add(r.meta); }
+            this._prunePathNeeds(c.path, keep);
+          }
         }
         if (session) {
           session.rxPaths = session.rxPaths || new Set();
           session.rxPaths.add(c.path);
         }
+        // Only note/fetch blobs for claims that are current in the ledger (never superseded claims).
+        let current = !!merged;
+        if (!current && (c.hash || c.meta)) {
+          const cur = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+          current = cur.some((r) => r.pub === c.pub && r.sig === c.sig);
+        }
+        if (!current) continue;
         if (c.hash) {
-          this._noteHashPeer(c.hash, peer.pub, c.path);
+          this._noteHashPeer(c.hash, peer.pub, c.path, peer.sid);
           const wantBlob = autoRoots.has(c.path) || [...autoRoots].some((r) => c.path.startsWith(r + "\n"))
+            || (isSelf && this._isSmallFactPath(c.path))
             || this._pathNeeded(c.path) || this._needHashes.has(c.hash);
-          if (wantBlob && !(o.hasBody && await this.k.blobs.has(c.hash)))
+          if (wantBlob && !(await this.k.blobs.has(c.hash))) {
             this._registerNeedHash(c.hash, c.path, { ts: c.ts });
+            addedNeed = true;
+          }
         }
         if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta)) {
-          this._noteHashPeer(c.meta, peer.pub, c.path);
-          if (!(await this.k.blobs.has(c.meta))) this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+          this._noteHashPeer(c.meta, peer.pub, c.path, peer.sid);
+          if (!(await this.k.blobs.has(c.meta))) {
+            this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+            addedNeed = true;
+          }
         }
+      }
+      if (o.live && addedNeed) {
+        this._kickNeedHolders();
+        this._planNeed().catch(() => null);
       }
     }
     _relayOk(claim, counterpartPub) {
       const author = claim && claim.pub;
-      if (!author || author === this.k.id.pubHex) return true;
+      if (!author || author === this.k.id.pubHex || counterpartPub === this.k.id.pubHex) return true;
       const segs = String(claim.path || "").split("\n").filter(Boolean);
       const pubRe = /^[0-9a-f]{64}$/i;
       if (segs[0] === "contact" && pubRe.test(segs[2] || "") && segs[2] !== this.k.id.pubHex)
@@ -1847,11 +2058,16 @@
       return { needs: items, partials, jobs: this._jobs.size };
     }
 
-    _noteHashPeer(hash, peerPub, contentPath) {
+    _noteHashPeer(hash, peerPub, contentPath, sid) {
       if (!hash || !peerPub) return;
       let set = this._hashPeers.get(hash);
       if (!set) { set = new Set(); this._hashPeers.set(hash, set); }
       set.add(peerPub);
+      if (sid && this._isSelf(peerPub)) {
+        let sset = this._hashSids.get(hash);
+        if (!sset) { sset = new Set(); this._hashSids.set(hash, sset); }
+        sset.add(sid);
+      }
       if (contentPath) this._hashPaths.set(hash, contentPath);
       this.sched.wake(hash);
     }
@@ -1890,11 +2106,28 @@
       this._rawAt.set(key, U.now());
       return true;
     }
+    _prunePathNeeds(path, keepHashes) {
+      if (!path || !this._needHashes.size) return;
+      for (const [h, m] of [...this._needHashes.entries()]) {
+        if ((m.path || this._hashPaths.get(h) || "") !== path) continue;
+        if (keepHashes && keepHashes.has(h)) continue;
+        this._dropNeedHash(h);
+        this._stripePlan.delete(h);
+      }
+    }
     _registerNeedHash(hash, contentPath, hint) {
       if (!hash) return;
       const path = contentPath || this._hashPaths.get(hash) || "";
       const was = this._needHashes.get(hash);
       const h = hint || {};
+      if (was && was.path && was.path !== path) {
+        const prevN = (this._needPathRefs.get(was.path) || 0) - 1;
+        if (prevN > 0) this._needPathRefs.set(was.path, prevN);
+        else this._needPathRefs.delete(was.path);
+      }
+      if ((!was || was.path !== path) && path) {
+        this._needPathRefs.set(path, (this._needPathRefs.get(path) || 0) + 1);
+      }
       this._needHashes.set(hash, { path, subtree: false, ts: h.ts || (was && was.ts) || 0, meta: !!(h.meta || (was && was.meta)) });
       this.k.local.addNeedHash(hash, path, false).catch(() => null);
       if (!was) this._preempt(this.sched.clsOf(hash));
@@ -1966,7 +2199,7 @@
           await U.sleep(400); // probe cooldown — never spin
           continue;
         }
-        await this._runVisit({ pub: job.peer, sid: this._sidOf(job.peer) }, job, visitWorker);
+        await this._runVisit({ pub: job.peer, sid: job._sid || this._sidOf(job.peer) }, job, visitWorker);
         await U.sleep(50); // yield between visits
       }
     }
@@ -1986,6 +2219,7 @@
       return false;
     }
     _strike(pub, why) {
+      if (this._isSelf(pub)) return;
       if (!this._peerKnown(pub)) {
         this._log(`no-strike (unknown law) ${pub.slice(0, 8)}: ${why}`);
         return;
@@ -2006,7 +2240,8 @@
     _skipPeer(pub) {
       if (!pub || this._banned(pub)) return true;
       if (this._isSelf(pub) && !this._selfMeshOn()) return true;
-      if (this.k.p2p._denyDirect && this.k.p2p._denyDirect.has(pub)) return true;
+      // Denied peers are skipped unless a system-derived tag (e.g. bond) grants narrow path-law sync.
+      if (this.k.p2p._denyDirect && this.k.p2p._denyDirect.has(pub) && !(this.k.trust && this.k.trust.hasSystemTag && this.k.trust.hasSystemTag(pub))) return true;
       return false;
     }
 
@@ -2037,43 +2272,74 @@
       }
       if (this._selfMeshOn()) {
         const me = this.k.id.pubHex;
-        for (const p of this.k.p2p.listPresence()) {
-          if (p.pub !== me) continue;
+        const sids = new Set();
+        for (const p of this.k.p2p.listPresence()) if (p.pub === me && p.sid) sids.add(p.sid);
+        for (const p of this._selfAuthedPeers()) if (p.sid) sids.add(p.sid);
+        if (sids.size) {
           if (![...this._jobs.values()].some((j) => j.peer === me)) {
             await this._installJobs(me, (await this._myStance(me)).policy, null);
           }
-          break;
+          for (const sid of sids) {
+            if (!this._selfDue.has(sid)) this._selfDue.set(sid, 0);
+          }
         }
       }
+    }
+
+    _pickSelfSid(now) {
+      if (!this._selfMeshOn()) return null;
+      const me = this.k.id.pubHex;
+      const cands = new Set();
+      for (const p of this._selfAuthedPeers()) if (p.sid) cands.add(p.sid);
+      for (const p of this.k.p2p.listPresence()) if (p.pub === me && p.sid) cands.add(p.sid);
+      let bestSid = null, bestDue = Infinity;
+      for (const sid of cands) {
+        const sk = this._sessKey(me, sid);
+        if (this._busy.has(sk)) continue;
+        const live = this._sessions.get(sk);
+        if (live && !live.done) continue;
+        const due = this._selfDue.has(sid) ? this._selfDue.get(sid) : 0;
+        if (due <= now && due < bestDue) { bestDue = due; bestSid = sid; }
+      }
+      return bestSid;
     }
 
     _pickJob() {
       const now = U.now();
       let best = null;
+      const selfSid = this._pickSelfSid(now);
       for (const j of this._jobs.values()) {
-        if (j.nextDue > now) continue;
-        if (this._skipPeer(j.peer) || this._busy.has(j.peer)) continue;
+        if (this._isSelf(j.peer)) {
+          if (!selfSid) continue;
+        } else {
+          if (j.nextDue > now) continue;
+        }
+        const sk = this._isSelf(j.peer) ? this._sessKey(j.peer, selfSid) : j.peer;
+        if (this._skipPeer(j.peer) || this._busy.has(sk)) continue;
         // Do NOT require prior auth/sid: tagged peers get jobs before EUSS dial.
         // Skipping them deadlocks with _pickProbe (which also skips peers that already have jobs).
         // _runVisit dials via connectTidPub when needed.
-        const live = this._sessions.get(j.peer);
+        const live = this._sessions.get(sk);
         if (live && !live.done) continue; // pipe owns this peer until dwell ends
-        const connected = !!(this._sidOf(j.peer) || this._sticky.has(j.peer) || this.k.p2p.byPub.get(j.peer)?.authed);
+        const connected = this._isSelf(j.peer)
+          ? !!selfSid
+          : !!(this._sidOf(j.peer) || this._sticky.has(j.peer) || this.k.p2p.byPub.get(j.peer)?.authed);
         const needBoost = this._needHashes.size && this._peerHoldsNeed(j.peer) ? 1 : 0;
         const connBoost = connected ? 1 : 0;
-        if (!best) { best = j; best._needBoost = needBoost; best._connBoost = connBoost; continue; }
+        const pick = this._isSelf(j.peer) ? Object.assign({}, j, { _sid: selfSid }) : j;
+        if (!best) { best = pick; best._needBoost = needBoost; best._connBoost = connBoost; continue; }
         const bb = best._needBoost || 0;
         if (needBoost !== bb) {
-          if (needBoost > bb) { best = j; best._needBoost = needBoost; best._connBoost = connBoost; }
+          if (needBoost > bb) { best = pick; best._needBoost = needBoost; best._connBoost = connBoost; }
           continue;
         }
         const cb = best._connBoost || 0;
         if (connBoost !== cb) {
-          if (connBoost > cb) { best = j; best._needBoost = needBoost; best._connBoost = connBoost; }
+          if (connBoost > cb) { best = pick; best._needBoost = needBoost; best._connBoost = connBoost; }
           continue;
         }
         if (j.nextDue < best.nextDue || (j.nextDue === best.nextDue && j.canReq && !best.canReq)) {
-          best = j; best._needBoost = needBoost; best._connBoost = connBoost;
+          best = pick; best._needBoost = needBoost; best._connBoost = connBoost;
         }
       }
       const g = this._groups();
@@ -2116,22 +2382,24 @@
     }
 
     async _runVisit(target, focusJob, threadN) {
-      if (!target || !target.pub || this._busy.has(target.pub)) return;
+      if (!target || !target.pub) return;
+      const sk0 = this._sessKey(target.pub, target.sid);
+      if (this._busy.has(sk0)) return;
       if (this._skipPeer(target.pub)) return;
       const gCap = this._groups();
       const cap = gCap ? gCap.maxSessions() : 0;
-      if (cap > 0 && !this._sessions.has(target.pub)) {
+      if (cap > 0 && !this._sessions.has(sk0)) {
         let n = 0;
         for (const s of this._sessions.values()) if (s && !s.done) n++;
         if (n >= cap) return;
       }
       // Sticky DC already filling — do not re-enter
-      const live = this._sessions.get(target.pub);
+      const live = this._sessions.get(sk0);
       if (live && !live.done && (live.stream || live.pumping || live.wanting)) return;
 
-      this._busy.add(target.pub);
+      this._busy.add(sk0);
       try {
-        let peer = this.k.p2p.byPub.get(target.pub);
+        let peer = this._findPeer(target.pub, target.sid);
         if (!peer || !peer.authed) {
           let sid = target.sid || this._sidOf(target.pub);
           if (!sid && this.k.p2p.signal && this.k.p2p.signal.euss) {
@@ -2156,11 +2424,12 @@
         }
 
         // Reuse open session on sticky DC; re-send policy if roster/path-law changed
-        let s = this._sessions.get(peer.pub);
-        if (s && s.done) { this._sessions.delete(peer.pub); s = null; }
+        const sk = this._sessKey(peer);
+        let s = this._sessions.get(sk);
+        if (s && s.done) { this._sessions.delete(sk); s = null; }
         // Policy miss: force full body (hash-only would leave both sides on ghost terms).
         const policyMiss = this._peerNeedsPolicy(peer.pub);
-        if (policyMiss) this._sentPolicySig.delete(peer.pub);
+        if (policyMiss) this._sentPolicySig.delete(sk);
         if (!s) {
           this.stats.rounds++;
           this._log(`pipe#${threadN} ${peer.traceid || peer.pub.slice(0, 8)}${focusJob ? " @" + focusJob.path : ""}`);
@@ -2178,7 +2447,7 @@
       } catch (e) {
         this._log(`pipe#${threadN} err: ${e.message}`);
       } finally {
-        this._busy.delete(target.pub);
+        this._busy.delete(sk0);
       }
     }
 
@@ -2193,22 +2462,24 @@
     }
 
     _session(peer, asInitiator) {
-      let s = this._sessions.get(peer.pub);
+      const sk = this._sessKey(peer);
+      let s = this._sessions.get(sk);
       if (s && !s.done) return s;
-      if (s && s.done) this._sessions.delete(peer.pub);
+      if (s && s.done) this._sessions.delete(sk);
       const base = this._peerDwell(peer.pub);
       const dwell = (this._needHashes.size && this._peerHoldsNeed(peer.pub))
         ? Math.min(base, 12000) : base;
       s = {
-        peer, initiator: !!asInitiator, done: false, gotPolicy: false, sentPolicy: false,
+        peer, sk, initiator: !!asInitiator, done: false, gotPolicy: false, sentPolicy: false,
         rx: new Map(), dwell, waiters: [], gotBytes: 0, stream: false, pumping: false, wanting: null,
       };
-      this._sessions.set(peer.pub, s);
+      this._sessions.set(sk, s);
       s.timer = setTimeout(() => this._end(peer), Math.max(0, dwell));
       return s;
     }
     _end(peer, opts = {}) {
-      const s = this._sessions.get(peer.pub);
+      const sk = this._sessKey(peer);
+      const s = this._sessions.get(sk);
       if (!s || s.done) return;
       s.done = true;
       clearTimeout(s.timer);
@@ -2216,9 +2487,9 @@
       if (!opts.silent) {
         try { peer.send({ t: "port.bye" }); } catch {}
       }
-      this._sessions.delete(peer.pub);
+      this._sessions.delete(sk);
       // Meeting over → schedule next by covenant freq (initiator or dwell timeout).
-      if (s.initiator && !opts.keepDue) this._scheduleNext(peer.pub, s);
+      if (s.initiator && !opts.keepDue) this._scheduleNext(peer.pub, s, peer.sid);
       const keep = [...this._jobs.values()].some((j) =>
         j.peer === peer.pub && j.freq > 0 && j.freq * 1000 <= s.dwell);
       if (keep) this._sticky.add(peer.pub);
@@ -2232,8 +2503,11 @@
     }
 
     /** Freq clocks the *next* meeting after this one ends. Every job with this peer advances — leftover due=0 jobs must not spin. */
-    _scheduleNext(peerPub, s) {
+    _scheduleNext(peerPub, s, sid) {
       const now = U.now();
+      if (this._isSelf(peerPub) && sid) {
+        this._selfDue.set(sid, now + SELF_FREQ * 1000);
+      }
       for (const j of this._jobs.values()) {
         if (j.peer !== peerPub || !j.canReq) continue;
         const floor = this._jobIntervalMs(peerPub, j.path, "req") || this._dwell();
@@ -2242,9 +2516,36 @@
       }
     }
 
-    /** My meeting stance, rosters included, cached against the trust epoch. */
-    _myStance(peerPub) {
-      return this.k.trust.stanceFor(peerPub, this._pipe(), { rosters: true });
+    /**
+     * My meeting stance, rosters included, cached against the trust epoch.
+     * For own devices (selfMesh): small signed-fact roots (contact, profile, activity, key) travel
+     * with bodies (D); large-byte roots (hub, store, topic) travel catalog-first (L, bodies on demand).
+     * Catch-up clock is SELF_FREQ while port.live delivers writes in < 2s with near-zero idle traffic.
+     */
+    async _myStance(peerPub) {
+      if (!this._isSelf(peerPub)) {
+        return this.k.trust.stanceFor(peerPub, this._pipe(), { rosters: true });
+      }
+      const pipe = this._pipe();
+      const pipeSig = U.canon(pipe);
+      const ep = this.k.trust.stanceEpoch;
+      if (this._selfStanceCache && this._selfStanceCache.ep === ep && this._selfStanceCache.pipeSig === pipeSig) {
+        return this._selfStanceCache.res;
+      }
+      const base = await this.k.trust.stanceFor(peerPub, pipe, { rosters: true });
+      const paths = (base.policy.paths || []).map((e) => {
+        const xfer = SELF_CATALOG_ROOTS.has(e.path) ? "L" : "D";
+        const freq = SELF_FREQ;
+        return {
+          path: e.path, mode: "E", freq, xfer, audit: "O", tag: "self",
+          raw: `E:${freq}:${xfer}:O:self`,
+        };
+      });
+      const policy = Object.assign({}, base.policy, { paths });
+      const sig = U.hex(await U.sha256(U.utf8(U.canon(policy))));
+      const res = { policy, sig };
+      this._selfStanceCache = { ep, pipeSig, res };
+      return res;
     }
 
     /**
@@ -2255,10 +2556,11 @@
      * which is what makes a dropped push heal itself instead of leaving the pair desynced.
      */
     async _sendPolicy(peer, opts = {}) {
-      const s = this._sessions.get(peer.pub);
+      const sk = this._sessKey(peer);
+      const s = this._sessions.get(sk);
       if (!s) return false;
       const { policy, sig } = await this._myStance(peer.pub);
-      const fresh = !!opts.full || this._sentPolicySig.get(peer.pub) !== sig;
+      const fresh = !!opts.full || this._sentPolicySig.get(sk) !== sig;
       // live is outside the stance hash: a budget change must not look like a new covenant.
       let liveN = this.live ? this.live.advertise() : null;
       const gLive = this._groups();
@@ -2273,7 +2575,7 @@
       // A body that never left must not be remembered as delivered.
       if (sent === false) { s.sentPolicy = false; return false; }
       if (liveN != null) s.liveN = liveN;
-      if (fresh) this._rememberPolicySig(peer.pub, sig);
+      if (fresh) this._rememberPolicySig(sk, sig);
       return fresh;
     }
     _rememberPolicySig(pub, sig) {
@@ -2406,24 +2708,25 @@
       if (!g || typeof g.allowStore !== "function") return true;
       return g.allowStore(n | 0);
     }
-    _allowServe(peerPub, path) {
-      const live = this._sessions.get(peerPub);
+    _allowServe(peerPub, path, sid) {
+      const sk = this._sessKey(peerPub, sid);
+      const live = this._sessions.get(sk) || this._sessions.get(peerPub);
       // Inside a meeting: fill DC — freq only gates the *next* meeting, not piece batches.
       if (live && !live.done) return true;
       const gap = this._floorWait(this._jobIntervalMs(peerPub, path, "sup") || 0);
-      const due = gap <= 0 || U.now() >= (this._lastServe.get(this._pathKey(peerPub, path)) || 0) + gap;
+      const due = gap <= 0 || U.now() >= (this._lastServe.get(this._pathKey(sk, path)) || 0) + gap;
       if (!due) return false;
       const g = this._groups();
       if (!g) return true;
       return g.admit(peerPub);
     }
 
-    async _waitServe(peerPub, path) {
+    async _waitServe(peerPub, path, sid) {
       for (let i = 0; i < 40; i++) {
-        if (this._allowServe(peerPub, path)) return true;
+        if (this._allowServe(peerPub, path, sid)) return true;
         await U.sleep(16);
       }
-      return this._allowServe(peerPub, path);
+      return this._allowServe(peerPub, path, sid);
     }
 
     /** Next want batch on sticky DC（會見內續灌） */
@@ -2431,7 +2734,7 @@
       if (!s || s.done || s.pumping) return;
       s.pumping = true;
       try {
-        const wants = await this._buildWants(peer.pub, [...this._needHashes.keys()]);
+        const wants = await this._buildWants(peer.pub, [...this._needHashes.keys()], peer.sid);
         if (!wants.length) {
           // Other holders may still owe stripes — end meeting, do not demote this peer.
           if (this._needHashes.size || (s.gotBytes | 0) || (s.rxPaths && s.rxPaths.size))
@@ -2449,7 +2752,11 @@
       if (!s.initiator) return;
       if (![...this._jobs.values()].some((j) => j.peer === peer.pub && j.known)) return;
       const now = U.now();
-      const due = [...this._jobs.values()].filter((j) => j.peer === peer.pub && j.nextDue <= now);
+      const isSelf = this._isSelf(peer.pub);
+      const sk = this._sessKey(peer);
+      const selfDueAt = isSelf && peer.sid ? (this._selfDue.has(peer.sid) ? this._selfDue.get(peer.sid) : 0) : 0;
+      const due = [...this._jobs.values()].filter((j) =>
+        j.peer === peer.pub && (isSelf && peer.sid ? selfDueAt <= now : j.nextDue <= now));
       const pull = due.filter((j) => j.canReq);
       for (const j of due.filter((j) => !j.canReq)) {
         const floor = this._jobIntervalMs(peer.pub, j.path, "sup") || this._dwell();
@@ -2464,13 +2771,21 @@
           paths.push(j.path);
       }
       const uniqPaths = [...new Set(paths)];
-      if (!uniqPaths.length) { this._end(peer); return; }
+      if (!uniqPaths.length) {
+        if (this._needHashes.size && this._peerHoldsNeed(peer.pub, peer.sid)) {
+          s.stream = this._isStream(s, peer.pub);
+          await this._pumpWant(peer, s);
+          return;
+        }
+        this._end(peer);
+        return;
+      }
       s.stream = this._isStream(s, peer.pub);
       const okPaths = [];
       for (const path of uniqPaths) {
         const interval = this._jobIntervalMs(peer.pub, path, "req");
-        const last = this._lastPull.get(this._pathKey(peer.pub, path)) || 0;
-        const forced = this._pathCoversNeed(path);
+        const last = this._lastPull.get(this._pathKey(sk, path)) || 0;
+        const forced = this._pathCoversNeed(path) || (isSelf && peer.sid && selfDueAt === 0);
         // Need hashes: fill this meeting; freq schedules the next meeting only.
         if (forced) {
           okPaths.push(path);
@@ -2485,8 +2800,29 @@
         }
         okPaths.push(path);
       }
-      if (!okPaths.length) { this._end(peer); return; }
-      peer.send({ t: "port.wantpaths", paths: okPaths });
+      if (!okPaths.length) {
+        if (this._needHashes.size && this._peerHoldsNeed(peer.pub, peer.sid)) {
+          s.stream = this._isStream(s, peer.pub);
+          await this._pumpWant(peer, s);
+          return;
+        }
+        this._end(peer);
+        return;
+      }
+      // Attach compact per-root digest + cursor so converged peers transfer 0 claims and 0 bytes.
+      const have = {};
+      if (this.k.ledger && typeof this.k.ledger.rootDigest === "function") {
+        for (const path of okPaths) {
+          if (path.includes("\n")) continue;
+          const dig = await this.k.ledger.rootDigest(path);
+          const cur = this._rootCursor.get(sk + "\0" + path);
+          have[path] = {
+            count: dig.count, xor: dig.xor,
+            epoch: cur ? cur.epoch : "", seq: cur ? cur.seq : 0,
+          };
+        }
+      }
+      peer.send({ t: "port.wantpaths", paths: okPaths, have });
       s.pulling = okPaths;
     }
 
@@ -2542,14 +2878,15 @@
      * exact chunks it wants (≤ ITEM_CHUNKS), so the round ends at a known chunk and the next one
      * is planned afresh — that boundary is where higher classes take over.
      */
-    async _buildWants(peerPub, candidateHashes) {
+    async _buildWants(peerPub, candidateHashes, sid) {
+      const sk = this._sessKey(peerPub, sid);
       const parallel = this._needParallel();
       const live = this._livePubs();
       const reach = (hash) => {
         const hs = [...(this._hashPeers.get(hash) || [])].filter((p) => p === peerPub || live.has(p));
         return hs.length ? hs : [peerPub];
       };
-      const order = this.sched.order(candidateHashes, { peer: peerPub, accept: (h) => reach(h).includes(peerPub) });
+      const order = this.sched.order(candidateHashes, { peer: sk, accept: (h) => reach(h).includes(peerPub) });
       // Larger batches under single send slot = fewer wantdone RTTs, better 4G fill.
       const cap = Math.min(64, Math.max(8, (this._sendLimit() || 1) * 8));
       const wants = [];
@@ -2560,6 +2897,16 @@
           this._dropNeedHash(hash);
           this._stripePlan.delete(hash);
           continue;
+        }
+        // Drop hashes superseded by newer claims so stale needs never stall convergence.
+        const nhPath = this._needPath(hash);
+        if (nhPath) {
+          const curClaims = await this.k.ledger.at(nhPath.split("\n")).catch(() => null);
+          if (Array.isArray(curClaims) && curClaims.length && !curClaims.some((c) => c.hash === hash || c.meta === hash)) {
+            this._dropNeedHash(hash);
+            this._stripePlan.delete(hash);
+            continue;
+          }
         }
         const prog = await this.k.blobs.progress(hash);
         // Team width = min(needParallel, reachable). Keep current peer on the team.
@@ -2629,20 +2976,22 @@
       if (h && h.t === "port.blob") {
         return this._handleFrame(peer, h, payload).catch((e) => this._log(`frame port.blob: ${e.message}`));
       }
-      const prev = this._frameQ.get(peer.pub) || Promise.resolve();
+      const sk = this._sessKey(peer);
+      const prev = this._frameQ.get(sk) || Promise.resolve();
       const next = prev
         .then(() => this._handleFrame(peer, h, payload))
         .catch((e) => this._log(`frame ${h && h.t}: ${e.message}`))
-        .finally(() => { if (this._frameQ.get(peer.pub) === next) this._frameQ.delete(peer.pub); });
-      this._frameQ.set(peer.pub, next);
+        .finally(() => { if (this._frameQ.get(sk) === next) this._frameQ.delete(sk); });
+      this._frameQ.set(sk, next);
       return next;
     }
 
     async _handleFrame(peer, h, payload) {
       if (this._banned(peer.pub)) { try { peer.send({ t: "port.bye" }); } catch {} return; }
+      const sk = this._sessKey(peer);
       // Bye must not open a fresh dwell — that was trapping both sides as responders.
       if (h.t === "port.bye") { this._end(peer, { silent: true }); return; }
-      if (h.t === "port.halt") { this._haltEp.set(peer.pub, (this._haltEp.get(peer.pub) | 0) + 1); return; }
+      if (h.t === "port.halt") { this._haltEp.set(sk, (this._haltEp.get(sk) | 0) + 1); return; }
       // Live announce must not open a dwell. The receiver fetches the body on its own clock.
       if (h.t === "port.live") {
         if (this.live) await this.live.ingest(peer, h, payload);
@@ -2714,27 +3063,65 @@
         }
         if (!paths.length) return;
         const uniq = [...new Set(paths)];
+        const isSelf = this._isSelf(peer.pub);
+        const have = (h.have && typeof h.have === "object") ? h.have : {};
         const ok = this._enqueueSend(async () => {
           const claims = [];
+          const cursors = {};
           const coverJobs = [...this._jobs.values()].filter((j) => j.peer === peer.pub && j.canSup);
+          const hasDig = this.k.ledger && typeof this.k.ledger.rootDigest === "function";
           for (const path of uniq) {
+            const hv = !path.includes("\n") && have[path] ? have[path] : null;
+            const dig = hasDig && !path.includes("\n") ? await this.k.ledger.rootDigest(path) : null;
+            if (dig) cursors[path] = { epoch: dig.epoch, seq: dig.seq, count: dig.count, xor: dig.xor };
+            // Identical root digest -> zero claims to send.
+            if (dig && hv && hv.count === dig.count && hv.xor === dig.xor) continue;
+            // Same boot epoch with cursor -> delta claims only.
+            if (dig && hv && hv.epoch && hv.epoch === dig.epoch && hv.seq > 0 && typeof this.k.ledger.sinceSeq === "function") {
+              const delta = await this.k.ledger.sinceSeq(path, hv.seq);
+              for (const c of delta) {
+                if (!(c.path === path || c.path.startsWith(path + "\n"))) continue;
+                if (isSelf || await this._serveClaimOk(peer.pub, c, coverJobs)) {
+                  claims.push(c);
+                  if (c.hash) this._hashPaths.set(c.hash, c.path);
+                  if (c.meta) this._hashPaths.set(c.meta, c.path);
+                }
+              }
+              continue;
+            }
             await this.k.ledger.each(path, async (c) => {
               if (!(c.path === path || c.path.startsWith(path + "\n"))) return;
-              // Head/tail ACL — never leak fenced subtrees (onlyme etc.)
-              if (await this._serveClaimOk(peer.pub, c, coverJobs)) {
+              // Head/tail ACL — never leak fenced subtrees (onlyme etc.). Own devices pass all roots.
+              if (isSelf || await this._serveClaimOk(peer.pub, c, coverJobs)) {
                 claims.push(c);
                 if (c.hash) this._hashPaths.set(c.hash, c.path);
                 if (c.meta) this._hashPaths.set(c.meta, c.path);
               }
             });
           }
+          // Own-device priority: small core facts first, then .ask/.r/.round, then catalog — newest first.
+          if (isSelf && claims.length > 1) {
+            const tierOf = (p) => {
+              const i = p.indexOf("\n");
+              const r = i === -1 ? p : p.slice(0, i);
+              if (SELF_FACT_ROOTS.has(r)) return 0;
+              if (SMALL_FACT_RE.test(p)) return 1;
+              return 2;
+            };
+            claims.sort((a, b) => (tierOf(a.path) - tierOf(b.path)) || ((b.ts || 0) - (a.ts || 0)));
+          }
           // Count what left the machine, not what we meant to send. A frame the channel
           // cannot carry (closed DC, or a bridge outbox already at its backpressure cap)
           // returns false; a counter that ignores that reports a delivery that never happened.
+          const step = isSelf ? SELF_BATCH : BATCH;
           let out = 0;
-          for (let i = 0; i < claims.length || i === 0; i += BATCH) {
-            const part = claims.slice(i, i + BATCH);
-            if (!peer.send({ t: "port.claims", claims: part, fin: i + BATCH >= claims.length })) {
+          for (let i = 0; i < claims.length || i === 0; i += step) {
+            const part = claims.slice(i, i + step);
+            const fin = i + step >= claims.length;
+            const frame = { t: "port.claims", claims: part, fin };
+            if (claims.length) { frame.total = claims.length; frame.sent = out + part.length; }
+            if (fin && Object.keys(cursors).length) frame.cursors = cursors;
+            if (!peer.send(frame)) {
               this._log(`claims undeliverable to ${peer.pub.slice(0, 8)} (${part.length} held back)`);
               break;
             }
@@ -2747,25 +3134,54 @@
         if (!s.rawRoots) s.rawRoots = new Set(
           [...this._jobs.values()].filter((j) => j.peer === peer.pub && j.canReq && j.autoBlob && this._rawDue(j)).map((j) => j.path)
         );
-        await this._ingestPipeClaims(peer, h.claims || [], { session: s, autoRoots: s.rawRoots, hop: 0 });
+        const batchList = h.claims || [];
+        const total = Number(h.total) || 0;
+        if (this._isSelf(peer.pub) && total > 0) {
+          if (!s.syncTotal) {
+            s.syncTotal = total;
+            s.syncDone = 0;
+            this._emitProgress({ active: true, phase: "claims", done: 0, total, pct: 0, usable: false, peer: sk });
+          }
+        }
+        await this._ingestPipeClaims(peer, batchList, { session: s, autoRoots: s.rawRoots, hop: 0, fromKey: sk });
+        if (this._isSelf(peer.pub) && s.syncTotal) {
+          s.syncDone = Math.min(s.syncTotal, (s.syncDone || 0) + batchList.length);
+          const pct = Math.min(100, Math.floor((s.syncDone * 100) / Math.max(1, s.syncTotal)));
+          // Usable as soon as core fact roots (tier 0) + newest batch have arrived, or finished.
+          const sawNonCore = batchList.some((c) => {
+            const i = String(c.path || "").indexOf("\n");
+            const r = i === -1 ? String(c.path || "") : String(c.path || "").slice(0, i);
+            return !SELF_FACT_ROOTS.has(r);
+          });
+          const usable = !!(h.fin || sawNonCore || s.syncDone >= Math.min(SELF_BATCH, s.syncTotal));
+          this._emitProgress({
+            active: !h.fin, phase: h.fin ? "ready" : "claims",
+            done: s.syncDone, total: s.syncTotal, pct, usable, peer: sk,
+          });
+        }
+        if (h.fin && h.cursors && typeof h.cursors === "object") {
+          for (const [root, cur] of Object.entries(h.cursors)) {
+            if (cur && typeof cur === "object") this._rootCursor.set(sk + "\0" + root, cur);
+          }
+        }
         if (h.fin && s.initiator) {
           // Seed need-hashes from local ledger (claims may already be present from listen round).
           for (const e of this._needs.values()) {
-            await this.k.ledger.each(e.path || "", (c) => {
+            await this.k.ledger.each(e.path || "", async (c) => {
               if (!c.hash) return;
               if (!e.subtree && c.path !== e.path) return;
               if (e.subtree && c.path !== e.path && !c.path.startsWith(e.path + "\n")) return;
-              this._registerNeedHash(c.hash, c.path);
-              this._noteHashPeer(c.hash, peer.pub, c.path);
+              this._noteHashPeer(c.hash, peer.pub, c.path, peer.sid);
+              if (!(await this.k.blobs.has(c.hash))) this._registerNeedHash(c.hash, c.path);
             });
           }
           const cand = this._claimsOnly(peer) ? [] : [...this._needHashes.keys()];
-          const wants = await this._buildWants(peer.pub, cand);
+          const wants = await this._buildWants(peer.pub, cand, peer.sid);
           if (!wants.length) { this._finishPull(peer, s); return; }
           s.stream = this._isStream(s, peer.pub);
           this._sendWants(peer, s, wants);
         } else if (h.fin && !s.initiator && this._needHashes.size && !this._claimsOnly(peer)) {
-          const wants = await this._buildWants(peer.pub, [...this._needHashes.keys()]);
+          const wants = await this._buildWants(peer.pub, [...this._needHashes.keys()], peer.sid);
           if (wants.length) this._sendWants(peer, s, wants);
         }
       } else if (h.t === "port.want") {
@@ -2776,14 +3192,14 @@
           return;
         }
         const servePath = cover.length ? cover[0].path : "hub";
-        if (cover.length && !this._allowServe(peer.pub, servePath)) {
+        if (cover.length && !this._allowServe(peer.pub, servePath, peer.sid)) {
           // Wait in send slot instead of refuse+strike storm
         }
         const list = h.wants || (h.hashes || []).map((hash) => ({ hash, have: [] }));
-        const ep = this._haltEp.get(peer.pub) | 0;
-        const halted = () => (this._haltEp.get(peer.pub) | 0) !== ep;
+        const ep = this._haltEp.get(sk) | 0;
+        const halted = () => (this._haltEp.get(sk) | 0) !== ep;
         const ok = this._enqueueSend(async () => {
-          if (cover.length) await this._waitServe(peer.pub, servePath);
+          if (cover.length) await this._waitServe(peer.pub, servePath, peer.sid);
           let served = 0;
           let stalled = false;
           let cut = false;
@@ -2846,7 +3262,10 @@
               seqs = seqs ? seqs.filter((q) => heldSet.has(q | 0)) : held;
               // A friend asked for bytes I hold the claim for but not the body: the ask becomes
               // mine, so the next holder I reach fills it and the friend's next visit gets it.
-              if (!this._needHashes.has(w.hash)) {
+              // Never adopt an own device's miss for a catalog-only (L) root — light devices must not pull unrequested large files.
+              const adoptSelf = !this._isSelf(peer.pub)
+                || cover.some((j) => j.autoBlob && (contentPath === j.path || contentPath.startsWith(j.path + "\n")));
+              if (adoptSelf && !this._needHashes.has(w.hash)) {
                 this._registerNeedHash(w.hash, contentPath, { ts: U.now() });
                 this._kickNeedHolders();
               }
@@ -2869,7 +3288,7 @@
             }
             if (stalled || cut) break;
           }
-          this._lastServe.set(this._pathKey(peer.pub, servePath), U.now());
+          this._lastServe.set(this._pathKey(sk, servePath), U.now());
           this.stats.blobsOut += served;
           if (stalled) this._log(`blob send stalled to ${peer.pub.slice(0, 8)} after ${served}`);
           peer.send({ t: "port.wantdone", served: served | 0, cut });
@@ -2885,7 +3304,7 @@
           await this.k.blobs.putPart(h.hash, h.seq | 0, h.total | 0, part);
         } catch (e) { return this._storeErr(e, h.hash); }
         if (s) s.gotBytes = (s.gotBytes || 0) + part.length;
-        this.sched.got(h.hash, part.length, peer.pub);
+        this.sched.got(h.hash, part.length, sk);
         this._holderTouch(peer.pub, {
           ok: true,
           bytes: part.length,
@@ -2896,7 +3315,7 @@
           try { got = await this.k.blobs.assemble(h.hash); } catch (e) { return this._storeErr(e, h.hash); }
           if (got !== h.hash) {
             this.sched.fail(h.hash, "corrupt");
-            this.sched.miss(h.hash, peer.pub, "corrupt");
+            this.sched.miss(h.hash, sk, "corrupt");
           } else {
             this.stats.blobsIn++;
             for (const plainHash of [...this._sealedPending.keys()])
@@ -2918,15 +3337,23 @@
             this._log(`blob done ${h.hash.slice(0, 10)}…`);
             // Initiator need met — end meeting early instead of burning dwell (RPC + portThreads=1).
             const more = (s && s.wanting || []).some((x) => x !== h.hash && this._needHashes.has(x));
-            if (s && s.initiator && !s.done && !more) this._finishPull(peer, s);
+            if (s && s.initiator && !s.done && !more && !this._peerHoldsNeed(peer.pub, peer.sid)) this._finishPull(peer, s);
           }
         }
       } else if (h.t === "port.wantdone") {
         if (h.cut) s.halted = true;
         const halted = !!s.halted;
+        const asked = s.wanting ? s.wanting.slice() : [];
         this._settleWants(peer, s);
         if (s.initiator) {
           if (!halted && !(h.served | 0) && !(s.gotBytes | 0)) {
+            if (this._isSelf(peer.pub) && peer.sid) {
+              for (const hh of asked) {
+                const hs = this._hashSids.get(hh);
+                if (hs) hs.delete(peer.sid);
+                this.sched.wake(hh);
+              }
+            }
             this._holderMiss(peer.pub);
             this._end(peer);
             return;
@@ -2934,7 +3361,7 @@
           if (this._needHashes.size && !s.done) {
             const gap = this._streamGap();
             const kick = () => {
-              const cur = this._sessions.get(peer.pub);
+              const cur = this._sessions.get(sk);
               if (cur && !cur.done && cur === s) this._pumpWant(peer, s);
             };
             if (gap <= 0) queueMicrotask(kick);
@@ -2966,8 +3393,9 @@
     }
     _finishPull(peer, s) {
       const now = U.now();
+      const sk = this._sessKey(peer);
       const pulled = new Set(s.pulling || []);
-      for (const path of pulled) this._lastPull.set(this._pathKey(peer.pub, path), now);
+      for (const path of pulled) this._lastPull.set(this._pathKey(sk, path), now);
       s.stream = this._isStream(s, peer.pub);
       // nextDue via _end → _scheduleNext (single place)
       this._end(peer);

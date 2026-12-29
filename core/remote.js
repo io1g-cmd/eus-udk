@@ -5,6 +5,7 @@
   const KINDS = { down: 1, move: 1, up: 1, wheel: 1, key: 1, text: 1 };
 
   function zhLabel(en, hant, hans) {
+    if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
     let l = "en";
     try { l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase(); } catch {}
     if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;

@@ -12,6 +12,7 @@ const pickAllowSkip = !!(pick && pick.allowSkip);
 const start = (target && Array.isArray(target.start) && target.start) || (pick && pick.start);
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 const zh = (en, hant, hans) => {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? hans : en;

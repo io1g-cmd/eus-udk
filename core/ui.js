@@ -1,6 +1,7 @@
 // core/ui.js — ask channel, declarative settings, ordered row lists.
 (function __lt_core_ui(){
   const STYLE_ID = "lt-ui-style";
+  const t = (en, hant, hans) => (window.LT && LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
   let seq = 0;
   const queue = [];
 
@@ -310,7 +311,7 @@
         const detail = await save(patch);
         await refresh();
         msg.style.color = "var(--lt-ok)";
-        msg.textContent = detail != null ? String(detail) : "saved";
+        msg.textContent = detail != null ? String(detail) : t("saved", "已儲存", "已保存");
       } catch (e) {
         msg.style.color = "var(--lt-danger)";
         msg.textContent = String(e.message || e);
@@ -378,7 +379,7 @@
       if (!items.length) {
         const empty = document.createElement("div");
         empty.className = "lt-ui-rows-empty";
-        empty.textContent = emptyText || "No items";
+        empty.textContent = emptyText || t("No items", "沒有項目", "没有项目");
         mount.appendChild(empty);
       } else {
         items.forEach((item, idx) => {
@@ -460,7 +461,7 @@
         sel.className = "lt-ui-rows-add-sel";
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = addable.label || "Add";
+        btn.textContent = addable.label || t("Add", "加入", "加入");
         bar.appendChild(sel);
         bar.appendChild(btn);
         mount.appendChild(bar);
@@ -663,7 +664,7 @@
     item.el = mask;
 
     if (item.type === "alert") {
-      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><div class="row"><button data-a="ok">Dismiss</button></div></div>`;
+      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><div class="row"><button data-a="ok">${t("Dismiss", "關閉", "关闭")}</button></div></div>`;
       mask.querySelector("p").textContent = item.message;
       mask.querySelector(".meta").textContent = `#${item.id} · console: lt.ok()`;
       mask.querySelector('[data-a="ok"]').onclick = () => settle(item, undefined);
@@ -673,7 +674,7 @@
     }
 
     if (item.type === "confirm") {
-      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><div class="row"><button class="sec" data-a="no">Cancel</button><button data-a="yes">Confirm</button></div></div>`;
+      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><div class="row"><button class="sec" data-a="no">${t("Cancel", "取消", "取消")}</button><button data-a="yes">${t("Confirm", "確定", "确定")}</button></div></div>`;
       mask.querySelector("p").textContent = item.message;
       mask.querySelector(".meta").textContent = `#${item.id} · console: lt.ok() / lt.cancel()`;
       mask.querySelector('[data-a="yes"]').onclick = () => settle(item, true);
@@ -685,7 +686,7 @@
 
     if (item.type === "choice") {
       const opts = item.choices || [];
-      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><select></select><div class="row"><button class="sec" data-a="cancel">Cancel</button><button data-a="ok">Confirm</button></div></div>`;
+      mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><select></select><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
       mask.querySelector("p").textContent = item.message;
       mask.querySelector(".meta").textContent = `#${item.id} · console: lt.a(0..${Math.max(0, opts.length - 1)}) or lt.a("label")`;
       const sel = mask.querySelector("select");
@@ -705,8 +706,8 @@
     if (item.type === "unlock") {
       const both = item.mode !== "key";
       const keyOnly = item.mode === "key";
-      mask.innerHTML = `<div class="lt-ui-box"><p></p>${both ? '<input data-f="pin" type="password" placeholder="PIN" autocomplete="current-password">' : ""}<label class="chk" data-f="keywrap" style="${both ? "" : "display:none"}"><input type="checkbox" data-f="key"> Use key</label><div data-f="keys" style="${keyOnly ? "" : "display:none"}"><input data-f="q1" type="password" placeholder="Answer 1" autocomplete="off"><input data-f="q2" type="password" placeholder="Answer 2" autocomplete="off"><input data-f="q3" type="password" placeholder="Answer 3" autocomplete="off">${item.needTid ? '<input data-f="tid" placeholder="traceid" autocomplete="off">' : ""}</div><div class="row"><button class="sec" data-a="cancel">Cancel</button><button data-a="ok">Confirm</button></div></div>`;
-      mask.querySelector("p").textContent = item.message || (keyOnly ? "Key" : "PIN");
+      mask.innerHTML = `<div class="lt-ui-box"><p></p>${both ? `<input data-f="pin" type="password" placeholder="PIN" autocomplete="current-password">` : ""}<label class="chk" data-f="keywrap" style="${both ? "" : "display:none"}"><input type="checkbox" data-f="key"> ${t("Use key", "使用鑰匙", "使用钥匙")}</label><div data-f="keys" style="${keyOnly ? "" : "display:none"}"><input data-f="q1" type="password" placeholder="${t("Answer 1", "答案 1", "答案 1")}" autocomplete="off"><input data-f="q2" type="password" placeholder="${t("Answer 2", "答案 2", "答案 2")}" autocomplete="off"><input data-f="q3" type="password" placeholder="${t("Answer 3", "答案 3", "答案 3")}" autocomplete="off">${item.needTid ? '<input data-f="tid" placeholder="traceid" autocomplete="off">' : ""}</div><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
+      mask.querySelector("p").textContent = item.message || (keyOnly ? t("Key", "鑰匙", "钥匙") : "PIN");
       const pin = mask.querySelector('[data-f="pin"]');
       const key = mask.querySelector('[data-f="key"]');
       const keys = mask.querySelector('[data-f="keys"]');
@@ -799,7 +800,7 @@
 
     // prompt | password
     const inputType = item.type === "password" ? "password" : "text";
-    mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><input><div class="row"><button class="sec" data-a="cancel">Cancel</button><button data-a="ok">Confirm</button></div></div>`;
+    mask.innerHTML = `<div class="lt-ui-box"><p></p><div class="meta"></div><input><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
     mask.querySelector("p").textContent = item.message;
     mask.querySelector(".meta").textContent = `#${item.id} · console: lt.a("…")`;
     const input = mask.querySelector("input");
@@ -1132,6 +1133,7 @@
     const clearRanges = () => { try { const s = w.getSelection && w.getSelection(); if (s && s.removeAllRanges) s.removeAllRanges(); } catch {} };
     // WebKit shows no edit callout for a selection made from script, so a hold-drag selection gets this one.
     const copyLabel = () => {
+      if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t("Copy", "拷貝", "拷贝");
       const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
       if (/^zh-(hant|hk|tw|mo)/.test(l)) return "拷貝";
       return l.startsWith("zh") ? "拷贝" : "Copy";

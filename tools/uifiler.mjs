@@ -26,7 +26,7 @@ try {
   // ---- gate ------------------------------------------------------------------------------
   await page.goto(URL, { waitUntil: "load" });
   await page.waitForSelector("#gate .g-brand");
-  ok(/Father/.test(await page.locator("#gate").innerText()), "gate explains answer 1");
+  ok(/never forget/.test(await page.locator("#gate").innerText()), "gate explains answer 1");
   ok(/TraceID/.test(await page.locator("#tid-wrap").innerText()) && /address/i.test(await page.locator("#tid-wrap").innerText()), "TraceID carries a short explanation");
   const vp = await page.getAttribute('meta[name="viewport"]', "content");
   ok(/maximum-scale=1/.test(vp), "focus never zooms the page");

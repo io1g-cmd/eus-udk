@@ -10,24 +10,26 @@
   const NOTICE_MS = 10000;
   // reach = { read, write }: path roots the app may touch ("*" everything, "@workspace" its own
   // private folder). null = everything. Agents get theirs from their package.
-  const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", hw: "ask", reach: null, record: true };
-  const ASK = new Set(["camera", "geo", "mic", "key", "hw"]);
+  const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", bond: "ask", outer: "ask", hw: "ask", clip: "ask", ties: "ask", reach: null, record: true };
+  const ASK = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"]);
   const SWITCH = new Set(["write", "net"]);
-  const LABEL = { write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", hw: "Devices", kiosk: "Hide button", reach: "Reach" };
-  const NEED = { camera: "use the camera", geo: "use your location", mic: "use the microphone",
+  const LABEL = { write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach" };
+  const NEED = { camera: "use the camera", ties: "change who is in your circles and what they may exchange with you", clip: "read what you copied", geo: "use your location", mic: "use the microphone",
     key: "sign keys and holdings as you — machines that trust you will act on them",
+    bond: "use your bonds to send TP or sign lines as you",
+    outer: "make outer keys and sign plain text with them",
     hw: "use devices you lent to apps in Port (Bluetooth, radio, serial)",
     kiosk: "hide the multitask button. Kiosk stays on either way — you can turn it off in Services" };
   /** Shell-only calls: an app must never grant itself a stance. */
   const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
-  const RECORDED = new Set(["write", "net", "camera", "geo", "mic", "key", "hw", "kiosk", "reach", "device", "system"]);
+  const RECORDED = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "trend", "marks", "hw", "svc", "remote"]);
-  /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown) — never an app's. */
-  const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang"]);
+  /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
+  const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
   const MEDIA_CAPTURE = { "media.call": (o) => !!o.video, "media.join": (o) => o.video !== false, "media.live": () => true };
 
@@ -40,7 +42,7 @@
     "db.endorse": "write", "db.mkdir": "write", "db.purge": "write",
     "trust.pathTagsFor": "read", "trust.chatRoot": "read", "trust.peerInfo": "read", "trust.accessAt": "read",
     "trust.tagsOf": "read", "trust.best": "read", "trust.directory": "read", "trust.impressions": "read",
-    "trust.setPathTags": "write", "trust.clearPathTags": "write", "trust.linkPeer": "write",
+    "trust.setPathTags": "ties", "trust.clearPathTags": "ties", "trust.linkPeer": "ties",
     "blobs.has": "read", "blobs.progress": "read", "blobs.get": "read", "blobs.put": "write",
     "ledger.at": "read", "ledger.childrenOf": "read",
     "greet.caps": "read", "greet.nudge": "net",
@@ -57,7 +59,7 @@
     "peer.send": "net", "peer.online": "read",
     "local.get": "local", "local.set": "local", "local.del": "local", "local.keys": "local",
   };
-  const CALL_CAPS = { "camera.open": "camera", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  const CALL_CAPS = { "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
   const EVENT_CAPS = { "geo.pos": "geo", "hw.msg": "hw" };
 
   const S = new WeakMap();
@@ -143,12 +145,20 @@
   const keyOf = (path) => toSegs(path).join("/");
   const nameOf = (path) => { const s = toSegs(path); return s[s.length - 1] || "app"; };
 
+  const comesWith = (key) => ((window.LT && LT.SEED_APPS) || (window.LT && LT.BASE_APP_NAMES) || []).some((n) => "hub/" + String(n) === key || String(n) === key || (LT.appPath && keyOf(LT.appPath(n)) === key));
+  /** Writing my contact records by path is changing my circles, whatever the call is named. */
+  const tiesPath = (k, op, args) => {
+    if (!/^db\.(write|writeText|writeJSON|writeStream|remove|endorse|purge)$/.test(op === "call" ? String(args[0] || "") : op)) return false;
+    const p = op === "call" ? args[1] : args[0], s = toSegs(op === "call" ? (Array.isArray(p) ? (Array.isArray(p[0]) || String(p[0]).includes("/") ? p[0] : p) : p && p.path) : p);
+    return s[0] === "contact" && s[2] === k.id.pubHex && (s[3] === "to" || s[3] === "tag");
+  };
   async function policy(k, path) {
     const s = st(k);
     const key = keyOf(path);
     if (!s.pol.has(key)) {
       const saved = await k.local.get(["os", "perm", ...toSegs(path)]).catch(() => null);
-      s.pol.set(key, Object.assign({}, DEFAULTS, saved && typeof saved === "object" ? saved : {}));
+      // The programs this system comes with run its contacts; anything else asks, or opens relation.open.
+      s.pol.set(key, Object.assign({}, DEFAULTS, comesWith(key) ? { ties: "allow" } : {}, saved && typeof saved === "object" ? saved : {}));
     }
     return s.pol.get(key);
   }
@@ -331,6 +341,10 @@
       const on = Array.isArray(params) ? params[0] : (params && typeof params === "object" ? params.on : params);
       return on ? "geo" : "read";
     }
+    if (s === "bond.word") {
+      const o = Array.isArray(params) ? params[0] : params;
+      return (o && typeof o === "object" && (o.sign || o.adopt != null)) ? "bond" : "read";
+    }
     if (CALL_CAPS[s]) return CALL_CAPS[s];
     if (ns === "shell" || ns === "perm") return "shell";
     if (ns === "device") return "device";
@@ -338,6 +352,8 @@
     if (k._methodReadOnly(ns, m)) return "read";
     if (ns === "net") return "net";
     if (ns === "key") return "key";
+    if (ns === "bond") return "bond";
+    if (ns === "outer") return "outer";
     return "write";
   }
 
@@ -422,6 +438,18 @@
       if (ref.startsWith("mi.")) {
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o == null ? {} : { id: o }), { by: app.path.slice() });
+      }
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "relation.open" || ref === "relation.pick") {
+        if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
+          const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
+          opts._by = app.path.slice();
+          params = [params[0], opts];
+        } else {
+          const o = Array.isArray(params) ? params[0] : params;
+          const clean = o && typeof o === "object" && !Array.isArray(o) ? Object.assign({}, o) : {};
+          clean._by = app.path.slice();
+          params = clean;
+        }
       }
       // On-device model: no Network switch. Still recorded (cap "device" is in the MI log).
       if (ref === "mi.prompt") {
@@ -510,21 +538,48 @@
     const s = st(k);
     const key = app.key + "\n" + cap;
     if (s.asking.has(key)) return s.asking.get(key);
+    if (!s.pendingAsks) s.pendingAsks = new Map();
+    const id = app.key.replace(/\//g, "-") + "-" + cap;
+    let extResolve = null;
+    const extPromise = new Promise((res) => { extResolve = res; });
+    s.pendingAsks.set(id, {
+      id, app: app.path.slice(), name: app.name, cap, label: LABEL[cap] || cap,
+      need: NEED[cap] || cap, ts: Date.now(), resolve: extResolve,
+    });
+    if (k.emit) k.emit("gate.ask", { id, app: app.path.slice(), cap, open: true });
     const p = (async () => {
       const ui = window.LT && LT.ui;
-      if (!ui || typeof ui.choice !== "function") return false;
-      const pick = await ui.choice("“" + app.name + "” wants to " + NEED[cap] + ".", [
-        { id: "allow", label: "Allow" },
-        { id: "deny", label: "Don't allow" },
-      ]);
+      const uiPromise = ui && typeof ui.choice === "function"
+        ? ui.choice("“" + app.name + "” wants to " + NEED[cap] + ".", [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Don't allow" },
+        ])
+        : Promise.resolve(false);
+      const pick = await Promise.race([uiPromise, extPromise]);
       if (pick == null) return null;
-      const yes = pick === "allow" || pick === 0;
+      const yes = pick === true || pick === "allow" || pick === 0;
       if (save) await save(yes);
       else await setPolicy(k, app.path, { [cap]: yes ? "allow" : "deny" });
       return yes;
-    })().finally(() => s.asking.delete(key));
+    })().finally(() => {
+      s.asking.delete(key);
+      if (s.pendingAsks) s.pendingAsks.delete(id);
+      if (k.emit) k.emit("gate.ask", { id, app: app.path.slice(), cap, open: false });
+    });
     s.asking.set(key, p);
     return p;
+  }
+  function pendingAsks(k) {
+    const s = st(k);
+    if (!s.pendingAsks) return [];
+    return [...s.pendingAsks.values()].map(({ id, app, name, cap, label, need, ts }) => ({ id, app: app.slice(), name, cap, label, need, ts }));
+  }
+  async function resolveAsk(k, id, allow) {
+    const s = st(k);
+    const rec = s.pendingAsks && s.pendingAsks.get(String(id || ""));
+    if (!rec) return false;
+    rec.resolve(allow ? "allow" : "deny");
+    return true;
   }
   async function hideFabAllowed(k, app) {
     if (k.kiosk(app.path) !== true) return false;
@@ -566,8 +621,9 @@
     let cap = resolved.cap;
     if (!run) throw new Error("not available to apps: " + op);
     if (typeof resolved.capAsync === "function") cap = await resolved.capAsync();
+    if (tiesPath(k, String(op || ""), a)) cap = "ties";
     const label = op === "call" ? String(a[0] || "") : String(op);
-    const mode = cap === "read" ? "read" : cap === "write" ? "write" : "";
+    const mode = cap === "read" ? "read" : cap === "write" || cap === "ties" ? "write" : "";
     if (mode && pol.reach) {
       const at = pathHint(op, a);
       const out = at ? !reachCheck(k, app.path, pol, toSegs(at), mode)
@@ -810,6 +866,8 @@
         return true;
       },
       copy: (text) => copyText(text),
+      /** What the person copied, read once, at his press. */
+      async paste() { if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("clipboard not available"); return String(await navigator.clipboard.readText()).slice(0, 20000); },
       openUrl(url) {
         const u = String(url || "").trim();
         if (!/^(https?:|mailto:|tel:|sms:)/i.test(u)) throw new Error("openUrl allows http(s), mailto, tel, sms");
@@ -1053,10 +1111,12 @@
       const capsEl = el.querySelector("[data-el=caps]");
       const paintCaps = () => {
         const p = cached(k, segs);
-        capsEl.innerHTML = ["write", "net", "camera", "geo", "mic", "key", "hw"].map((c) => {
+        capsEl.innerHTML = ["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"].map((c) => {
           const why = c === "net" ? "<i>Internet and peers · applies next time the app opens</i>"
             : c === "write" ? "<i>Signed writes with your key</i>"
             : c === "key" ? "<i>Grants and holdings others' machines act on, with nobody there to ask</i>"
+            : c === "bond" ? "<i>Send TP across your bonds or sign lines as you</i>"
+            : c === "outer" ? "<i>Make outer keys and sign plain text with them</i>"
             : c === "hw" ? "<i>Only devices you lent to apps in Port</i>" : "";
           const ctl = SWITCH.has(c)
             ? `<input type="checkbox" data-cap="${c}"${p[c] !== "deny" ? " checked" : ""}>`
@@ -1130,6 +1190,7 @@
   window.LT = Object.assign(window.LT || {}, {
     Gate: {
       mount, exec, eventOk, policy, setPolicy, panel, clearRecords, records, forget, reachOk, release,
+      pendingAsks, resolveAsk,
       opNames: () => Object.keys(OPS),
       isOsNamespace: (ns) => OS_NS.has(String(ns || "")),
       isServiceProgram,

@@ -1,11 +1,13 @@
 // node test/shell-windows.mjs — one float model: dock / close, tab hidden while floated,
 // phone keeps a single PiP, a real app stays visible inside the float.
+import { fileURLToPath } from "url";
 import { readFileSync, mkdirSync, statSync } from "fs";
 import { createServer } from "http";
 import { join, extname } from "path";
 import { chromium } from "../tools/node_modules/playwright/index.mjs";
 
 const root = new URL("..", import.meta.url);
+const rootDir = fileURLToPath(root);
 const src = readFileSync(new URL("../hub/engine/shell.js", import.meta.url), "utf8");
 const body = src.slice(src.indexOf("{") + 1, src.lastIndexOf("}"));
 const uiSrc = readFileSync(new URL("../core/ui.js", import.meta.url), "utf8");
@@ -298,8 +300,8 @@ try {
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   const u = decodeURIComponent((req.url || "/").split("?")[0]);
-  const p = join(root.pathname, u === "/" ? "index.html" : u.replace(/^\//, ""));
-  if (!p.startsWith(root.pathname)) { res.writeHead(403); res.end(); return; }
+  const p = join(rootDir, u === "/" ? "index.html" : u.replace(/^\//, ""));
+  if (!p.startsWith(rootDir)) { res.writeHead(403); res.end(); return; }
   try {
     if (statSync(p).isDirectory()) { res.writeHead(403); res.end(); return; }
     res.writeHead(200, { "content-type": types[extname(p)] || "application/octet-stream" });

@@ -92,9 +92,16 @@ function esc(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 }
 function zhLabel(en, hant, hans) {
+  const LT = (typeof window !== "undefined" && window.LT) || {};
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? hans : en;
+}
+function zhF(en, vars, hant, hans) {
+  const LT = (typeof window !== "undefined" && window.LT) || {};
+  if (LT.Lang && LT.Lang.f) return LT.Lang.f(en, vars, hant, hans);
+  return zhLabel(String(en).replace(/\{(\w+)\}/g, (_, k) => (vars && vars[k] != null ? vars[k] : "")), hant, hans);
 }
 function __wt_desk() {
   const STEPS = { doc_front: 1, doc_back: 1, doc_mrz_closeup: 1, face_center: 1, turn_left: 1, turn_right: 1, look_up: 1, blink: 1, smile: 1, hold_doc_by_face: 1, show_fingers: 1, say_digits: 1 };
@@ -868,12 +875,6 @@ function dotLegend(dot) {
   if (c === "blue") return "Relay";
   if (c === "yellow") return "Restricted · " + (dot.reach || "bridge");
   return "Offline";
-}
-function xferDirLabel(dir) {
-  if (dir === "S") return "Send only";
-  if (dir === "R") return "Receive only";
-  if (dir === "E") return "Exchange";
-  return String(dir || "?");
 }
 async function tagsOfPeer(pub) {
   return peopleTags(await kernel.call("people.tagsOf", pub).catch(() => []));
@@ -1705,11 +1706,6 @@ let stateCache = null;
 let attachOpen = false;
 let addFriendHits = null;
 let profilePeer = null;
-let curTag = "";
-let tagBack = "tags";
-let trustPeer = null;   // { pub, traceid, theirs?, back }
-let trustPick = null;   // Set of tags while choosing
-let trustOpen = "";     // scope tag whose vouchers are expanded
 let threadStickBottom = true;
 let threadJustSent = false;
 let offKeyboard = null;
@@ -1842,22 +1838,6 @@ container.innerHTML = `
     .wt-msg-stack{display:flex;flex-direction:column;gap:2px;max-width:calc(100% - 48px)}
     .wt-msg-row.out .wt-msg-stack{align-items:flex-end}
     .wt-msg-row.in .wt-msg-stack{align-items:flex-start}
-    .wt-tree{background:var(--wt-cell);margin-bottom:8px}
-    .wt-tree-row{display:flex;align-items:center;gap:6px;min-height:52px;padding:4px 12px 4px calc(6px + var(--dep) * 18px);border-bottom:.5px solid var(--wt-sep)}
-    .wt-tree-row.has{background:color-mix(in srgb,var(--wt-green) 6%,transparent)}
-    .wt-tree-row.more{min-height:36px;color:var(--wt-muted);font-size:13px;padding-left:calc(40px + var(--dep) * 18px)}
-    .wt-tree-tw{flex:none;width:28px;height:28px;border:0;background:transparent;color:var(--wt-muted);font-size:12px;cursor:pointer;border-radius:6px}
-    .wt-tree-tw:hover{background:var(--wt-bg)}
-    .wt-tree-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-    .wt-tree-t b{font-size:15px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .wt-tree-t span{font-size:12px;color:var(--wt-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .wt-tree-t span.rows{white-space:normal}
-    .wt-tree-t em{font-style:normal}
-    .wt-tree-t em.own{color:var(--wt-green);font-weight:600}
-    .wt-tree-row select{flex:none;max-width:38%;font:inherit;font-size:13px;padding:4px 6px;border-radius:8px;border:1px solid var(--wt-sep);background:var(--wt-bg);color:inherit}
-    .wt-tree-laws{flex:none;display:flex;flex-direction:column;align-items:stretch;gap:4px;max-width:48%}
-    .wt-tree-laws select{max-width:none;width:100%}
-    .wt-tree-laws button{border:0;background:transparent;color:var(--wt-muted);font:inherit;font-size:12px;text-align:right;cursor:pointer;padding:0}
     .wt-tid-cap{display:block;max-width:320px;margin:4px auto 0;font-size:11.5px;line-height:1.4;color:var(--wt-muted);text-align:center}
     label + .wt-tid-cap{margin:0 0 6px;text-align:left;max-width:none}
     .wt-me-card{display:flex;align-items:center;gap:14px;width:100%;padding:22px 16px 26px;margin:0 0 8px;border:0;background:var(--wt-cell);color:var(--wt-text);font:inherit;text-align:left;cursor:pointer}
@@ -2318,15 +2298,12 @@ container.innerHTML = `
     .wt-tr-sum{padding:14px 16px 6px;font-size:15px;line-height:1.45}
     .wt-tr-sum b{font-size:28px;font-weight:600;margin-right:4px}
     .wt-tr-sum .wt-preview{white-space:normal}
-    .wt-tr-refresh{float:right;min-width:44px;min-height:36px;border:0;background:transparent;color:var(--wt-link);font:inherit;font-size:14px;cursor:pointer}
     .wt-scope{display:grid;grid-template-columns:minmax(64px,30%) 1fr auto;align-items:center;gap:10px;min-height:44px;padding:0 16px;border-top:.5px solid var(--wt-sep);cursor:pointer;touch-action:manipulation}
     .wt-scope .nm{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .wt-scope .bar{position:relative;height:8px;border-radius:4px;background:var(--wt-bg);overflow:hidden}
     .wt-scope .bar u{position:absolute;inset:0 auto 0 0;background:var(--wt-sep)}
     .wt-scope .bar i{position:absolute;inset:0 auto 0 0;background:var(--wt-green);border-radius:4px}
     .wt-scope .n{font-size:13px;color:var(--wt-muted);font-variant-numeric:tabular-nums}
-    .wt-scope-who{padding:4px 16px 10px;font-size:13px;color:var(--wt-muted);line-height:1.6}
-    .wt-scope-who b{color:var(--wt-text);font-weight:500}
     .wt-find-hd{padding:12px 16px 4px;font-size:13px;color:var(--wt-muted);line-height:1.4}
     .wt-find-card{margin:8px 14px;padding:12px 14px;border-radius:10px;background:var(--wt-cell);border:.5px solid var(--wt-sep)}
     .wt-find-card .wt-find-top{display:flex;align-items:center;gap:10px;margin-bottom:8px}
@@ -2341,14 +2318,9 @@ container.innerHTML = `
     .wt-tag.on{background:var(--wt-green);border-color:var(--wt-green);color:#fff}
     .wt-tag.sug:not(.on){border-style:dashed;border-color:var(--wt-green);color:var(--wt-green)}
     .wt-tag.add{color:var(--wt-link);border-style:dashed}
-    .wt-tag-hints{padding:0 16px 12px;font-size:13px;color:var(--wt-muted);line-height:1.6}
-    .wt-tag-hints b{color:var(--wt-text);font-weight:500}
     .wt-tr-quick{display:flex;gap:8px;padding:0 16px 12px}
     .wt-tr-quick button{flex:1;min-height:40px;border-radius:8px;border:1px solid var(--wt-sep);background:var(--wt-cell);color:var(--wt-text);font:inherit;font-size:15px;cursor:pointer}
     .wt-tr-quick button:disabled{opacity:.45;cursor:default}
-    .wt-tr-go{padding:8px 16px 24px}
-    .wt-tr-go button{width:100%;min-height:48px;border-radius:8px;border:0;background:var(--wt-green);color:#fff;font:inherit;font-weight:600;cursor:pointer}
-    .wt-tr-go button:disabled{opacity:.45;cursor:default}
     .wt-cell select{flex:none;max-width:52%;min-height:36px;border:0;background:transparent;color:var(--wt-muted);font:inherit;font-size:15px;text-align:right;direction:rtl}
     .wt-cell small{display:block;font-size:12px;color:var(--wt-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .wt-note{padding:8px 16px;font-size:13px;color:var(--wt-muted);line-height:1.5}
@@ -2540,7 +2512,7 @@ for (const b of container.querySelectorAll(".wt-nav button")) {
     } else {
       cur = null;
       curGid = null;
-      if (mainTab === "contacts" && ["add", "newfriends", "followers", "myqr", "profile", "trust", "perms", "tags", "tag", "introduced", "blocked"].includes(screen)) { /* keep */ }
+      if (mainTab === "contacts" && ["add", "newfriends", "followers", "myqr", "profile", "perms", "introduced", "blocked"].includes(screen)) { /* keep */ }
       if (mainTab === "topic") screen = ["troom", "tperson", "tsearch"].includes(screen) ? screen : "list";
       else if (mainTab === "me" && ["blocked"].includes(screen)) { /* keep */ }
       else screen = "list";
@@ -3278,11 +3250,6 @@ function paintHeader() {
     $("wt-back").onclick = () => { screen = "list"; profilePeer = null; paintAll(); };
     return;
   }
-  if (mainTab === "contacts" && screen === "trust" && trustPeer) {
-    hd.innerHTML = `${chevronBtn("wt-back")}<h1>${esc(zhLabel("Trust & tags", "信任與標籤", "信任与标签"))}</h1><div class="wt-hd-side"></div>`;
-    $("wt-back").onclick = () => { mainTab = trustPeer.tab || "contacts"; screen = trustPeer.back || "list"; trustPeer = null; trustPick = null; paintAll(); };
-    return;
-  }
   if (mainTab === "contacts" && screen === "perms" && profilePeer) {
     hd.innerHTML = `${chevronBtn("wt-back")}<h1>${esc(zhLabel("What they can access", "對方可存取的內容", "对方可访问的内容"))}</h1><div class="wt-hd-side"></div>`;
     $("wt-back").onclick = () => { screen = "profile"; paintAll(); };
@@ -3291,16 +3258,6 @@ function paintHeader() {
   if (mainTab === "contacts" && screen === "followers") {
     hd.innerHTML = `${chevronBtn("wt-back")}<h1>${esc(zhLabel("Followers", "關注者", "关注者"))}</h1><div class="wt-hd-side"></div>`;
     $("wt-back").onclick = () => { screen = "list"; paintAll(); };
-    return;
-  }
-  if (mainTab === "contacts" && screen === "tags") {
-    hd.innerHTML = `${chevronBtn("wt-back")}<h1>${esc(zhLabel("Tags", "標籤", "标签"))}</h1><div class="wt-hd-side"></div>`;
-    $("wt-back").onclick = () => { screen = "list"; paintAll(); };
-    return;
-  }
-  if (mainTab === "contacts" && screen === "tag") {
-    hd.innerHTML = `${chevronBtn("wt-back")}<h1>${esc(tagMeta(curTag).label)}</h1><div class="wt-hd-side"></div>`;
-    $("wt-back").onclick = () => { screen = tagBack === "trust" && trustPeer ? "trust" : tagBack === "list" ? "list" : "tags"; paintAll(); };
     return;
   }
   if (mainTab === "contacts" && screen === "introduced") {
@@ -3785,7 +3742,7 @@ function renderRemoteCard(wt, bubble, m, peer) {
     return;
   }
   bubble.textContent = wt.wt === "remote.help"
-    ? zhLabel("You asked them to look at " + words + ".", "你請對方看" + words + "。", "你请对方看" + words + "。")
+    ? zhF("You asked them to look at {words}.", { words }, "你請對方看{words}。", "你请对方看{words}。")
     : zhLabel("You said you would look.", "你說你會看看。", "你说你会看看。");
 }
 function renderGinvCard(wt, bubble) {
@@ -3930,7 +3887,7 @@ function kycSay(step) {
   if (k === "blink") return zhLabel("Blink once, slowly.", "請慢慢眨一次眼。", "请慢慢眨一次眼。");
   if (k === "smile") return zhLabel("Give a small smile.", "請輕輕微笑。", "请轻轻微笑。");
   if (k === "hold_doc_by_face") return zhLabel("Hold your document beside your face. Keep the numbers on screen.", "請把證件放在臉旁。請讓數字留在畫面裡。", "请把证件放在脸旁。请让数字留在画面里。");
-  if (k === "show_fingers") return zhLabel("Hold up " + n + " fingers.", "請伸出 " + n + " 隻手指。", "请伸出 " + n + " 只手指。");
+  if (k === "show_fingers") return zhF("Hold up {n} fingers.", { n }, "請伸出 {n} 隻手指。", "请伸出 {n} 只手指。");
   if (k === "say_digits") return zhLabel("Say the numbers on the screen out loud.", "請大聲讀出螢幕上的數字。", "请大声读出屏幕上的数字。");
   return "";
 }
@@ -4380,14 +4337,16 @@ function openFormSheet(wt, sender, msgs) {
   const tid = sender.tid || sender.traceid || "";
   const groupVisible = wt.audience === "group";
   const who = groupVisible
-    ? zhLabel(
-      "Who receives this: " + name + ", and everyone in this group can see the answers.",
-      "誰會收到：" + name + "，而且這個群組裡的人都能看到回答。",
-      "谁会收到：" + name + "，而且这个群里的人都能看到回答。")
-    : zhLabel(
-      "Who receives this: only " + name + ". Your answers go back as a signed message to them. No one else gets a copy.",
-      "誰會收到：只有 " + name + "。你的回答會以簽章訊息回給對方。其他人不會收到副本。",
-      "谁会收到：只有 " + name + "。你的回答会以签名消息回给对方。其他人不会收到副本。");
+    ? zhF(
+      "Who receives this: {name}, and everyone in this group can see the answers.",
+      { name },
+      "誰會收到：{name}，而且這個群組裡的人都能看到回答。",
+      "谁会收到：{name}，而且这个群里的人都能看到回答。")
+    : zhF(
+      "Who receives this: only {name}. Your answers go back as a signed message to them. No one else gets a copy.",
+      { name },
+      "誰會收到：只有 {name}。你的回答會以簽章訊息回給對方。其他人不會收到副本。",
+      "谁会收到：只有 {name}。你的回答会以签名消息回给对方。其他人不会收到副本。");
   const el = document.createElement("div");
   el.className = "wt-form-sheet";
   el.setAttribute("data-form-sheet", "");
@@ -4964,10 +4923,10 @@ function composerToLine() {
     const g = stateCache && stateCache.groups && stateCache.groups[curGid];
     const n = ((g && g.members) || []).length;
     const name = (g && g.name) || zhLabel("group", "群組", "群组");
-    return zhLabel("To: " + name + " · " + n + " members", "給：" + name + " · " + n + " 人", "给：" + name + " · " + n + " 人");
+    return zhF("To: {name} · {n} members", { name, n }, "給：{name} · {n} 人", "给：{name} · {n} 人");
   }
   const name = cur ? displayNameSync(cur.pub, cur.traceid || cur.tid) : "";
-  return zhLabel("To: " + name, "給：" + name, "给：" + name);
+  return zhF("To: {name}", { name }, "給：{name}", "给：{name}");
 }
 function openFormComposer() {
   if (!cur && !curGid) return;
@@ -6421,21 +6380,6 @@ function pairOf(ls) {
   const bodies = (ls || []).find((l) => l.xfer === "D");
   return { claims, bodies, pair: !!(claims && bodies), law: claims && bodies ? claims : ((ls || [])[0] || null) };
 }
-function lawLine(row) {
-  if (!row || !row.laws.length) return "label";
-  const by = new Map();
-  for (const l of row.laws) {
-    const k = (l.path || []).join("/");
-    if (!by.has(k)) by.set(k, []);
-    by.get(k).push(l);
-  }
-  return [...by.values()].map((ls) => {
-    const p = pairOf(ls);
-    const path = (p.claims || p.bodies || ls[0]).path;
-    if (p.pair) return pathLabel(path) + " · claims " + freqLabel(p.claims.freq).toLowerCase() + ", bodies " + freqLabel(p.bodies.freq).toLowerCase();
-    return pathLabel(ls[0].path) + " " + freqLabel(ls[0].freq).toLowerCase();
-  }).join(" · ");
-}
 async function friendTopicLaws() {
   const cat = await kernel.call("people.tags").catch(() => []);
   const friend = (cat || []).find((t) => t.tag === "friend");
@@ -6463,396 +6407,27 @@ async function loadTagCatalog() {
   tagCatCache = (await kernel.call("people.tags").catch(() => [])).filter((r) => !isGroupTag(r.tag));
   return tagCatCache;
 }
-/** from: request | topic | search | qr | intro | profile — decides the first guess, never the outcome. */
-function openTrust(peer, opts) {
-  const o = opts || {};
-  trustPeer = {
-    pub: String(peer.pub || "").toLowerCase(), traceid: peer.traceid || peer.tid || "",
-    theirs: o.theirs || null, back: o.back || screen, from: o.from || "search", tab: mainTab,
-  };
-  mainTab = "contacts";
-  trustPick = null;
-  trustOpen = "";
-  screen = "trust";
-  paintAll();
-}
-function openTag(tag, back) {
-  curTag = tag;
-  tagBack = back || screen;
-  screen = "tag";
-  paintAll();
-}
-function circleLine(c) {
-  if (!c || !c.people) return "Nobody in your circle yet";
-  if (!c.vouchers.length) return "No one in your circle vouches for them yet";
-  return c.vouchers.length + " of " + c.people + " people you trust vouch for them";
-}
-
-async function paintTrust() {
-  const main = $("wt-main");
-  const p = trustPeer;
-  if (!p) { screen = "list"; return paintContacts(); }
-  const [circle, cat, dot] = await Promise.all([
-    kernel.call("people.circle", [p.pub, p.traceid]).catch(() => null),
-    loadTagCatalog(),
-    kernel.call("net.dotOf", p.pub).catch(() => ({ color: "gray" })),
-  ]);
-  const mine = peopleTags(circle ? circle.mine : await tagsOfPeer(p.pub));
-  const known = mine.length > 0;
-  const keep = mine.filter(isGroupTag);
-  const suggest = (circle ? circle.suggest : []).filter((t) => !isGroupTag(t));
-  if (!trustPick) {
-    const theirs = peopleTags(p.theirs || []).filter((t) => !isGroupTag(t) && !FOLLOW_TAGS.has(t));
-    trustPick = new Set(known ? mine.filter((t) => !isGroupTag(t))
-      : p.from === "request" && theirs.length ? theirs.concat(suggest)
-        : p.from === "topic" ? ["follow"]
-          : suggest.length ? suggest : ["friend"]);
-  }
-  const names = [...new Set(cat.map((r) => r.tag).concat(Object.keys(WT_TAGS), [...trustPick], suggest))];
-  const dn = displayNameSync(p.pub, p.traceid);
-  const hue = hueFromStr(p.traceid || p.pub);
-  const scopes = circle ? circle.scopes : [];
-  const scopeHtml = scopes.map((s) => {
-    const m = tagMeta(s.tag, cat);
-    const open = trustOpen === s.tag;
-    const who = open ? circle.vouchers.filter((v) => s.vouch.includes(v.pub)) : [];
-    return `<div class="wt-scope" data-scope="${esc(s.tag)}"><span class="nm">${esc(m.label)}</span>`
-      + `<span class="bar"><u style="width:${(100 * s.heard / s.size).toFixed(1)}%"></u><i style="width:${(100 * s.vouch.length / s.size).toFixed(1)}%"></i></span>`
-      + `<span class="n">${s.vouch.length}/${s.size}</span></div>`
-      + (open ? `<div class="wt-scope-who">${who.length ? who.map((v) => `<b>${esc(displayNameSync(v.pub, v.tid))}</b>: ${esc(v.tags.map((t) => tagMeta(t, cat).label).join(", "))}`).join("<br>")
-        : "No one here vouches for them."}${s.heard < s.size ? `<br>${s.size - s.heard} haven't shared a vouch list with you yet.` : ""}</div>` : "");
-  }).join("");
-  const tally = circle ? Object.entries(circle.tally).sort((a, b) => b[1] - a[1]) : [];
-  const facts = [
-    tally.length ? "They call them " + tally.map(([t, n]) => tagMeta(t, cat).label + " ×" + n).join(", ") : "",
-    circle && circle.mutual ? "They vouch for " + circle.mutual.length + " of your contacts" : "",
-    p.theirs && p.theirs.length ? "They asked you for " + peopleTags(p.theirs).map((t) => tagMeta(t, cat).label).join(", ") : "",
-  ].filter(Boolean);
-  const picked = [...trustPick];
-  const hints = picked.map((t) => { const m = tagMeta(t, cat); return m.hint ? `<b>${esc(m.label)}</b> · ${esc(m.hint)}` : ""; }).filter(Boolean);
-  main.innerHTML = `
-    <div class="wt-scroll">
-      <div class="wt-profile-hd">
-        ${avatarHtml(p.pub, p.traceid)}
-        <div class="wt-display-name">${esc(dn)}</div>
-        <div class="wt-profile-id">TraceID: ${esc(p.traceid || "?")}</div>
-        <div class="wt-profile-dot"><span class="wt-dot wt-dot-${esc(dot.color || "gray")}">●</span> ${esc(dotLegend(dot))}</div>
-      </div>
-      <div class="wt-section-hd">In your circle</div>
-      <div class="wt-cells">
-        <div class="wt-tr-sum"><button type="button" class="wt-tr-refresh" id="wt-tr-refresh">Refresh</button>
-          ${circle && circle.vouchers.length ? `<b>${circle.vouchers.length}</b>${esc("of " + circle.people + " people you trust vouch for them")}` : esc(circleLine(circle))}
-          ${circle && circle.people ? `<div class="wt-preview">Heard from ${circle.heard} of ${circle.people}</div>` : ""}
-          ${facts.map((f) => `<div class="wt-preview">${esc(f)}</div>`).join("")}</div>
-        ${scopeHtml}
-      </div>
-      <div class="wt-section-hd">Your trust</div>
-      <div class="wt-cells">
-        <div class="wt-tags" id="wt-tr-tags">${names.map((t) => `<button type="button" class="wt-tag${trustPick.has(t) ? " on" : ""}${suggest.includes(t) ? " sug" : ""}" data-tag="${esc(t)}">${suggest.includes(t) ? "✦ " : ""}${esc(tagMeta(t, cat).label)}</button>`).join("")}<button type="button" class="wt-tag add" id="wt-tr-new">+ Tag</button></div>
-        <div class="wt-tr-quick">
-          <button type="button" id="wt-tr-follow"${suggest.length ? "" : " disabled"}>As my circle</button>
-          <button type="button" id="wt-tr-only">Just follow</button>
-          <button type="button" id="wt-tr-chat">Chat only</button>
-        </div>
-        ${hints.length ? `<div class="wt-tag-hints">${hints.join("<br>")}</div>` : ""}
-      </div>
-      <div class="wt-note">✦ = what most of your circle uses. Long-press a tag to set what it syncs and how often.</div>
-      <div class="wt-tr-go"><button type="button" id="wt-tr-save"${trustPick.size ? "" : " disabled"}>${known ? "Save" : [...trustPick].every((t) => FOLLOW_TAGS.has(t)) ? "Follow" : "Add to contacts"}</button></div>
-    </div>`;
-  const repaint = () => { const y = main.querySelector(".wt-scroll").scrollTop; paintTrust().then(() => { const s = main.querySelector(".wt-scroll"); if (s) s.scrollTop = y; }); };
-  for (const el of main.querySelectorAll("[data-scope]")) {
-    el.onclick = () => { trustOpen = trustOpen === el.dataset.scope ? "" : el.dataset.scope; repaint(); };
-  }
-  for (const el of main.querySelectorAll("#wt-tr-tags [data-tag]")) {
-    const tag = el.dataset.tag;
-    el.onclick = () => {
-      if (trustPick.has(tag)) trustPick.delete(tag);
-      else {
-        trustPick.add(tag);
-        if (tag === "chat") trustPick.delete("friend");
-        else if (tag === "friend") { trustPick.delete("chat"); trustPick.delete("follow"); }
-        else if (tag === "follow") trustPick.delete("friend");
-      }
-      repaint();
-    };
-    bindContextMenu(el, () => openTag(tag, "trust"));
-  }
-  $("wt-tr-new").onclick = () => {
-    const v = window.prompt("New tag");
-    const t = String(v || "").trim();
-    if (!t || isGroupTag(t) || LT.isThreadTag(t)) return;
-    trustPick.add(t);
-    repaint();
-  };
-  $("wt-tr-follow").onclick = () => { trustPick = new Set(suggest.length ? suggest : ["friend"]); repaint(); };
-  $("wt-tr-only").onclick = () => { trustPick = new Set(["follow"]); repaint(); };
-  $("wt-tr-chat").onclick = () => { trustPick = new Set(["chat"]); repaint(); };
-  $("wt-tr-refresh").onclick = async () => {
-    $("wt-tr-refresh").textContent = "Asking…";
-    await kernel.call("people.refreshCircle", [p.pub, p.traceid]).catch(() => null);
-    setTimeout(() => { if (screen === "trust" && trustPeer === p) repaint(); }, 4000);
-  };
-  $("wt-tr-save").onclick = async () => {
-    try {
-      if (!p.traceid) throw new Error("Need their TraceID");
-      const tags = [...new Set(keep.concat([...trustPick]))];
-      const wasRequest = !known && pendingIncomingRows.some((r) => r.pub === p.pub);
-      await setPeerTags(p.traceid, p.pub, tags);
-      const chats = tags.some((t) => !FOLLOW_TAGS.has(t));
-      if (chats) await ensureChatLaws({ traceid: p.traceid, pub: p.pub });
-      if (chats && wasRequest) await greetAccepted(p.traceid, p.pub);
-      await refreshPendingIncoming();
-      profilePeer = Object.assign(peerOf({ pub: p.pub, tid: p.traceid }), { tags });
-      trustPeer = null;
-      trustPick = null;
-      screen = "profile";
-      paintAll();
-    } catch (e) {
-      alert(String(e.message || e));
-    }
-  };
-}
-
-async function paintTags() {
-  const main = $("wt-main");
-  const cat = await loadTagCatalog();
-  main.innerHTML = `<div class="wt-scroll">
-    <div class="wt-note">A tag is a group of people. What it syncs, and how often, decides whose data you take and whose votes count.</div>
-    <div class="wt-cells" id="wt-tag-list"></div>
-    <div class="wt-cells"><button type="button" class="wt-cell" id="wt-tag-new"><span style="color:var(--wt-link)">New tag</span></button></div></div>`;
-  const box = $("wt-tag-list");
-  for (const row of cat) {
-    const m = tagMeta(row.tag, cat);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "wt-cell";
-    btn.innerHTML = `<span>${esc(m.label)}${row.shared ? " 👁" : ""}<small>${esc(lawLine(row))}</small></span><span class="wt-preview" style="flex:none;margin:0">${row.members}</span><b class="wt-chev">›</b>`;
-    btn.onclick = () => openTag(row.tag, "tags");
-    box.appendChild(btn);
-  }
-  $("wt-tag-new").onclick = () => {
-    const t = String(window.prompt("New tag") || "").trim();
-    if (!t || isGroupTag(t) || LT.isThreadTag(t)) return;
-    openTag(t, "tags");
-  };
-}
-
-// ---- tag laws as a tree ---------------------------------------------------------------------
-// Every path a tag can reach, from the six roots down as far as the tree goes. A row says in
-// words what the path is (not just its folder name), and whether this tag syncs it by its own
-// law here or inherits one from above. Homes (<tid>/<pub>) fold into one row named by person.
-const TREE_ROOT_HINT = {
-  hub: zhLabel("Programs anyone can install", "大家可安裝的程式", "大家可安装的程序"),
-  contact: zhLabel("Who you are, to friends", "你對朋友的名片", "你对朋友的名片"),
-  profile: zhLabel("Your social self and chats", "社交形象與聊天", "社交形象与聊天"),
-  activity: zhLabel("Private live workspace", "私有的即時工作區", "私有的实时工作区"),
-  store: zhLabel("Long words and media", "長文與媒體", "长文与媒体"),
-  topic: zhLabel("The public square", "公共廣場", "公共广场"),
-  key: zhLabel("Who may act for whom", "誰可代誰行事", "谁可代谁行事"),
-};
-const TREE_HOME_HINT = {
-  contact: { config: zhLabel("Network settings", "網絡設定", "网络设置"), tag: zhLabel("Your trust laws", "你的信任法條", "你的信任法条"), vouch: zhLabel("Who you vouch for", "你為誰背書", "你为谁背书"), to: zhLabel("Relations", "關係", "关系") },
-  profile: { "social.json": zhLabel("Name, photo, about", "名稱、頭像、簡介", "名称、头像、简介"), config: zhLabel("App & desk settings", "App 與桌面設定", "App 与桌面设置"), to: zhLabel("Chats", "聊天", "聊天"), groups: zhLabel("Groups", "群組", "群组"), att: zhLabel("Attachments", "附件", "附件") },
-  activity: { notify: zhLabel("Inbox", "收件匣", "收件箱"), mi: zhLabel("Agents", "代理", "代理"), live: zhLabel("Live devices", "即時裝置", "实时设备"), port: zhLabel("Sync summary", "同步摘要", "同步摘要"), transfer: zhLabel("Transfers", "傳輸", "传输") },
-  store: { topic: zhLabel("Topic overflow & media", "話題長文與媒體", "话题长文与媒体") },
-  key: { to: zhLabel("Grants you signed", "你簽出的授權", "你签出的授权"), own: zhLabel("Things you hold", "你持有的物件", "你持有的物件") },
-};
-const tagTree = { open: new Set(), kids: new Map() };
-async function treeKids(path) {
-  const key = path.join("/");
-  if (tagTree.kids.has(key)) return tagTree.kids.get(key);
-  let names = (await kernel.ledger.childrenOf(path).catch(() => [])).filter((n) => n && !n.startsWith("."));
-  // A TraceID folder whose only children are pubs is a home: fold it into one row per person.
-  const rows = [];
-  const homeRoot = path.length === 1 && ["contact", "profile", "activity", "store"].includes(path[0]);
-  if (homeRoot) {
-    for (const tid of names) {
-      const pubs = (await kernel.ledger.childrenOf([...path, tid]).catch(() => [])).filter((p) => PUB_RE.test(p));
-      for (const pub of pubs) rows.push({ path: [...path, tid, pub], home: { tid, pub } });
-    }
-    rows.sort((a, b) => (b.home.pub === kernel.id.pubHex) - (a.home.pub === kernel.id.pubHex) || a.home.tid.localeCompare(b.home.tid));
-  } else {
-    names = names.sort();
-    for (const n of names) rows.push({ path: [...path, n] });
-  }
-  tagTree.kids.set(key, rows);
-  return rows;
-}
-function treeLabel(node) {
-  const p = node.path;
-  if (p.length === 1) return { title: ROOT_LABEL[p[0]] || p[0], hint: TREE_ROOT_HINT[p[0]] || "" };
-  if (node.home) {
-    const me = node.home.pub === kernel.id.pubHex;
-    return { title: me ? zhLabel("Mine", "我的", "我的") : displayNameSync(node.home.pub, node.home.tid), hint: "TraceID " + node.home.tid };
-  }
-  const leaf = p[p.length - 1];
-  const homeAt = ["contact", "profile", "activity", "store"].includes(p[0]) && p.length >= 4 ? 3 : -1;
-  if (homeAt > 0 && p.length === 4) {
-    const h = (TREE_HOME_HINT[p[0]] || {})[leaf];
-    if (h) return { title: h, hint: leaf };
-  }
-  if (p[0] === "topic" && p.length === 2) return { title: "✦ " + leaf, hint: zhLabel("Topic", "話題", "话题") };
-  if (p[0] === "hub" && p.length === 2) {
-    const about = {
-      sys: zhLabel("System code", "系統程式碼", "系统代码"),
-      engine: zhLabel("Engine & SYS tool", "引擎與系統工具", "引擎与系统工具"),
-      poc: "POC",
-    }[leaf];
-    return { title: about || leaf, hint: about ? leaf : zhLabel("Program", "程式", "程序") };
-  }
-  if (PUB_RE.test(leaf)) return { title: displayNameSync(leaf, ""), hint: leaf.slice(0, 10) + "…" };
-  return { title: leaf, hint: "" };
-}
-
-async function paintTag() {
-  const main = $("wt-main");
-  const tag = curTag;
-  const cat = await loadTagCatalog();
-  const m = tagMeta(tag, cat);
-  const row = m.row || { tag, members: 0, shared: false, laws: [] };
-  const dir = await kernel.call("people.directory").catch(() => ({ people: [] }));
-  const members = (dir.people || []).filter((p) => (p.tags || []).includes(tag) && !isBlocked(p.pub));
-  const roots = (USER_ROOTS || []).map((r) => (Array.isArray(r) ? r[0] : r));
-  const lawsAt = (path) => row.laws.filter((l) => (l.path || []).join("/") === path.join("/"));
-  const inherit = (path) => {
-    for (let i = path.length - 1; i >= 1; i--) {
-      const from = path.slice(0, i);
-      const ls = lawsAt(from);
-      if (ls.length) return { laws: ls, from };
-    }
-    return null;
-  };
-  // Laws deeper than anything shown still get a row: open their ancestors.
-  for (const l of row.laws) for (let i = 1; i < l.path.length; i++) tagTree.open.add(l.path.slice(0, i).join("/"));
-  const freqOpts = (law) => FREQS.map(([n, lab]) => `<option value="${n}"${law && law.freq === n ? " selected" : ""}>${esc(lab)}</option>`).join("")
-    + (law && !FREQS.some(([n]) => n === law.freq) ? `<option value="${esc(law.freq)}" selected>${esc(freqLabel(law.freq))}</option>` : "");
-  const opts = (law, isRoot) => `<option value="${isRoot ? "off" : "inherit"}"${law ? "" : " selected"}>${esc(isRoot ? zhLabel("Off", "關", "关") : zhLabel("Inherit", "沿用上層", "沿用上层"))}</option>` + freqOpts(law);
-  const clock = (a, b) => `Claims every ${esc(freqLabel(a.freq))}<br>Bodies every ${esc(freqLabel(b.freq))}`;
-  const nodes = [];
-  const walk = async (node, depth) => {
-    nodes.push({ node, depth });
-    if (!tagTree.open.has(node.path.join("/"))) return;
-    const kids = await treeKids(node.path);
-    for (const k of kids.slice(0, 60)) await walk(k, depth + 1);
-    if (kids.length > 60) nodes.push({ more: kids.length - 60, depth: depth + 1 });
-  };
-  for (const r of roots) await walk({ path: [r] }, 0);
-  const rowHtml = (x, i) => {
-    if (x.more) return `<div class="wt-tree-row more" style="--dep:${x.depth}">+ ${x.more}</div>`;
-    const { node, depth } = x;
-    const p = node.path;
-    const key = p.join("/");
-    const pb = pairOf(lawsAt(p));
-    const law = pb.law;
-    const up = law ? null : inherit(p);
-    const upP = up ? pairOf(up.laws) : null;
-    const isRoot = p.length === 1;
-    const lab = treeLabel(node);
-    const priv = !law && !up && (p[0] === "activity");
-    const two = pb.pair || (upP && upP.pair);
-    const state = pb.pair
-      ? `<em class="own">${clock(pb.claims, pb.bodies)}</em>`
-      : law
-      ? `<em class="own">${esc(xferDirLabel(law.mode === "T" ? "E" : law.mode))} · ${law.xfer === "D" ? esc(zhLabel("files", "檔案", "文件")) : esc(zhLabel("catalog", "目錄", "目录"))}</em>`
-      : upP && upP.pair ? `<em>↑ ${clock(upP.claims, upP.bodies)}</em>`
-      : up ? `<em>↑ ${esc(freqLabel(upP.law.freq))} · ${esc(treeLabel({ path: up.from }).title)}</em>`
-      : priv ? `<em>🔒 ${esc(zhLabel("private", "私有", "私有"))}</em>` : `<em>${esc(zhLabel("not synced", "不同步", "不同步"))}</em>`;
-    const topicFriend = tag === "friend" && key === "topic" && !!law;
-    let extra = "";
-    if (topicFriend) extra = `<select data-body-mode><option value="with"${pb.pair ? "" : " selected"}>Bodies: with claims</option><option value="later"${pb.pair ? " selected" : ""}>Bodies later (daily)</option></select>`;
-    else if (pb.pair) extra = `<select data-tree="${i}" data-row="D">${freqOpts(pb.bodies)}</select><button type="button" data-body-off="${i}">Remove</button>`;
-    else if (law && law.xfer === "L") extra = `<button type="button" data-body-add="${i}">Bodies later</button>`;
-    const controls = extra
-      ? `<div class="wt-tree-laws"><select data-tree="${i}"${pb.pair ? " data-row=\"L\"" : ""}>${opts(law, isRoot)}</select>${extra}</div>`
-      : `<select data-tree="${i}">${opts(law, isRoot)}</select>`;
-    return `<div class="wt-tree-row${law ? " has" : ""}" style="--dep:${depth}">
-      <button type="button" class="wt-tree-tw" data-tw="${esc(key)}">${tagTree.open.has(key) ? "▾" : "▸"}</button>
-      <div class="wt-tree-t"><b>${esc(lab.title)}</b><span${two ? " class=\"rows\"" : ""}>${lab.hint ? esc(lab.hint) + " · " : ""}${state}</span></div>
-      ${controls}</div>`;
-  };
-  main.innerHTML = `<div class="wt-scroll">
-    ${m.hint ? `<div class="wt-note">${esc(m.hint)}</div>` : ""}
-    <div class="wt-section-hd">${esc(zhLabel("What they sync from you", "他們從你這同步甚麼", "他们从你这同步什么"))}</div>
-    <div class="wt-tree">${nodes.map(rowHtml).join("")}</div>
-    <div class="wt-cells"><label class="wt-cell wt-switch-row"><span>Friends see you vouch with it<small>Listed in your vouch list, so your circle can weigh people</small></span><input type="checkbox" id="wt-tag-share"${row.shared ? " checked" : ""}></label></div>
-    <div class="wt-section-hd">${members.length} ${members.length === 1 ? "person" : "people"}</div>
-    <div id="wt-tag-members">${members.map((p) => {
-      const hue = hueFromStr(p.tid || p.pub);
-      return `<div class="wt-row" data-pub="${esc(p.pub)}">${avatarHtml(p.pub, p.tid)}<div class="wt-row-main"><div class="wt-row-top"><b>${esc(displayNameSync(p.pub, personTid(p.pub, p.tid)))}</b></div></div></div>`;
-    }).join("")}</div>
-    ${members.length || row.laws.length ? `<div class="wt-cells"><button type="button" class="wt-cell wt-danger-cell" id="wt-tag-drop"><span>Remove tag from everyone</span></button></div>` : ""}
-  </div>`;
-  const keepY = () => { const s = main.querySelector(".wt-scroll"); return s ? s.scrollTop : 0; };
-  const repaint = async () => { const y = keepY(); await paintTag(); const s = main.querySelector(".wt-scroll"); if (s) s.scrollTop = y; };
-  for (const b of main.querySelectorAll("[data-tw]")) b.onclick = () => {
-    const k = b.dataset.tw;
-    if (tagTree.open.has(k)) tagTree.open.delete(k); else tagTree.open.add(k);
-    repaint();
-  };
-  for (const sel of main.querySelectorAll("select[data-tree]")) {
-    sel.onchange = async () => {
-      const path = nodes[+sel.dataset.tree].node.path;
-      const v = sel.value;
-      if (path[0] === "activity" && v !== "off" && v !== "inherit") {
-        const ok = await LT.ui.confirm(zhLabel("Activity is private by default. Let this tag read this part of it?", "Activity 預設私有。要讓此標籤讀取這部分嗎？", "Activity 默认私有。要让此标签读取这部分吗？"));
-        if (!ok) return repaint();
-      }
-      try {
-        const patch = v === "off" || v === "inherit" ? null : { freq: +v };
-        if (patch && sel.dataset.row) patch.row = sel.dataset.row;
-        await kernel.call("people.setLaw", [path, tag, patch]);
-      } catch (e) { alert(String(e.message || e)); }
-      tagCatCache = null;
-      repaint();
-    };
-  }
-  for (const b of main.querySelectorAll("[data-body-add]")) b.onclick = async () => {
-    const path = nodes[+b.dataset.bodyAdd].node.path;
-    if (path[0] === "activity") {
-      const ok = await LT.ui.confirm(zhLabel("Activity is private by default. Let this tag read this part of it?", "Activity 預設私有。要讓此標籤讀取這部分嗎？", "Activity 默认私有。要让此标签读取这部分吗？"));
-      if (!ok) return;
-    }
-    const base = pairOf(lawsAt(path)).law;
-    if (!base) return;
-    try { await kernel.call("people.setLaw", [path, tag, { row: "D", mode: base.mode, freq: 86400, audit: base.audit }]); }
-    catch (e) { alert(String(e.message || e)); }
+/** Who someone is to me and what each circle may exchange: the system's own panel, the same one
+ *  every program opens (core/relate.js). What this app adds is only what follows for a chat. */
+async function openTrust(peer) {
+  const pub = String(peer.pub || "").toLowerCase(), tid = peer.traceid || peer.tid || "";
+  const before = peopleTags(await kernel.call("people.tagsOf", pub).catch(() => []));
+  try {
+    const r = await kernel.call("relation.open", { who: { pub, tid } });
+    if (!r || !r.changed) return;
+    const tags = peopleTags(await kernel.call("people.tagsOf", pub).catch(() => []));
+    const chats = tags.some((t) => !FOLLOW_TAGS.has(t)), asked = !before.length && pendingIncomingRows.some((x) => x.pub === pub);
+    if (chats && tid) await ensureChatLaws({ traceid: tid, pub });
+    if (chats && asked && tid) await greetAccepted(tid, pub);
+    await refreshPendingIncoming();
     tagCatCache = null;
-    repaint();
-  };
-  for (const b of main.querySelectorAll("[data-body-off]")) b.onclick = async () => {
-    const path = nodes[+b.dataset.bodyOff].node.path;
-    try { await kernel.call("people.setLaw", [path, tag, { row: "D", off: true }]); }
-    catch (e) { alert(String(e.message || e)); }
-    tagCatCache = null;
-    repaint();
-  };
-  for (const sel of main.querySelectorAll("select[data-body-mode]")) sel.onchange = async () => {
-    try { await setFriendTopicBodies(sel.value === "later"); }
-    catch (e) { alert(String(e.message || e)); }
-    repaint();
-  };
-  $("wt-tag-share").onchange = async (e) => {
-    try { await kernel.call("people.share", [tag, e.target.checked]); } catch (err) { alert(String(err.message || err)); paintAll(); }
-  };
-  for (const el of main.querySelectorAll(".wt-row[data-pub]")) {
-    el.onclick = () => {
-      const p = members.find((x) => x.pub === el.dataset.pub);
-      if (!p) return;
-      profilePeer = Object.assign(peerOf(p), { tags: p.tags });
-      screen = "profile";
-      paintAll();
-    };
-  }
-  const drop = $("wt-tag-drop");
-  if (drop) drop.onclick = async () => {
-    if (!confirm("Remove “" + m.label + "” from " + members.length + " people and stop what it syncs?")) return;
-    try {
-      for (const p of members) await setPeerTags(p.tid, p.pub, peopleTags(p.tags).filter((t) => t !== tag));
-      for (const l of row.laws) await kernel.call("people.setLaw", [l.path, tag, null]);
-      screen = tagBack === "tag" ? "tags" : tagBack;
-      paintAll();
-    } catch (e) { alert(String(e.message || e)); }
-  };
+    if (tags.length) { mainTab = "contacts"; profilePeer = Object.assign(peerOf({ pub, tid }), { tags }); screen = "profile"; }
+    paintAll();
+  } catch (e) { alert(String(e.message || e)); }
+}
+/** One circle, or all of them. */
+async function openTag(tag) {
+  try { await kernel.call("relation.open", tag ? { circle: tag } : {}); tagCatCache = null; paintAll(); } catch (e) { alert(String(e.message || e)); }
 }
 
 async function paintIntroduced() {
@@ -6924,24 +6499,12 @@ async function paintContacts() {
     await paintProfile();
     return;
   }
-  if (screen === "trust") {
-    await paintTrust();
-    return;
-  }
   if (screen === "perms") {
     await paintPerms();
     return;
   }
-  if (screen === "tags") {
-    await paintTags();
-    return;
-  }
   if (screen === "followers") {
     await paintFollowers();
-    return;
-  }
-  if (screen === "tag") {
-    await paintTag();
     return;
   }
   if (screen === "introduced") {
@@ -7042,7 +6605,7 @@ async function paintContacts() {
   const fg = $("wt-following-entry");
   if (fg) fg.onclick = () => openTag("follow", "list");
   const le = $("wt-labels-entry");
-  if (le) le.onclick = () => { screen = "tags"; paintAll(); };
+  if (le) le.onclick = () => openTag("");
   const ie = $("wt-intro-entry");
   if (ie) ie.onclick = () => { screen = "introduced"; paintAll(); };
   for (const el of main.querySelectorAll(".wt-row[data-pub]")) {
@@ -7154,7 +6717,7 @@ function paintAddHits(pack) {
         + `<span class="n">${s.vouch.length}/${s.size}</span></div>`;
     }).join("");
     const whoLine = circle && circle.vouchers && circle.vouchers.length
-      ? zhLabel(circle.vouchers.length + " of " + circle.people + " people you know vouch", "你認識的人裡有 " + circle.vouchers.length + "／" + circle.people + " 為對方背書", "你认识的人里有 " + circle.vouchers.length + "／" + circle.people + " 为对方背书")
+      ? zhF("{n} of {m} people you know vouch", { n: circle.vouchers.length, m: circle.people }, "你認識的人裡有 {n}／{m} 為對方背書", "你认识的人里有 {n}／{m} 为对方背书")
       : zhLabel("Nobody in your circle has vouched yet", "你的圈子尚未為對方背書", "你的圈子尚未为对方背书");
     const callThem = tally.length
       ? zhLabel("Usually called ", "大家多半叫對方 ", "大家多半叫对方 ") + tally.map(([t, n]) => tagMeta(t, cat).label + "×" + n).join(" · ")
@@ -8284,7 +7847,7 @@ async function paintLive() {
       "与朋友实时见面，再由朋友传开。观众互相转播，一部手机也能面向人群。"))}</small></div></button>
     <div class="lv-sec"><i></i>${esc(zhLabel("LIVE now", "正在直播", "正在直播"))}${scoped ? " · " + esc(LT.Place.text(scoped)) : ""} · ${on.length}</div>
     ${on.length ? `<div class="lv-grid">${on.map((c, i) => lvCardHtml(c, `data-lv-i="${i}"`)).join("")}</div>`
-      : scoped && allOn.length ? `<div class="lv-empty">${esc(zhLabel(allOn.length + " LIVE elsewhere or without a place.", allOn.length + " 個直播在別處或未標地點。", allOn.length + " 个直播在别处或未标地点。"))} <button type="button" class="wt-link" id="lv-any">${esc(zhLabel("Show anywhere", "顯示全部", "显示全部"))}</button></div>`
+      : scoped && allOn.length ? `<div class="lv-empty">${esc(zhF("{n} LIVE elsewhere or without a place.", { n: allOn.length }, "{n} 個直播在別處或未標地點。", "{n} 个直播在别处或未标地点。"))} <button type="button" class="wt-link" id="lv-any">${esc(zhLabel("Show anywhere", "顯示全部", "显示全部"))}</button></div>`
       : `<div class="lv-empty">${esc(zhLabel("No one is LIVE right now. Be the first — your friends see it here.", "暫時沒有人在直播。做第一個吧，朋友會在這裡看到。", "暂时没有人在直播。做第一个吧，朋友会在这里看到。"))}</div>`}
     ${past.length ? `<div class="lv-sec">${esc(zhLabel("Earlier — the talk carries on in Topic", "稍早 — 討論延續在話題", "稍早 — 讨论延续在话题"))}</div>
       <div class="lv-grid">${past.map((c, i) => lvCardHtml(c, `data-lv-past="${i}"`)).join("")}</div>` : ""}`;
@@ -8401,7 +7964,7 @@ function tpPaintFeed(view) {
   const feed = $("tp-feed");
   if (!feed) return;
   const empty = !view.items.length && view.at.length === 1 && view.place
-    ? `<div class="tp-empty">${esc(zhLabel("Nothing with a place in " + LT.Place.text(view.place) + " yet — widen the place, or post one here.", "「" + LT.Place.text(view.place) + "」暫時未有帶地點的內容 — 擴大範圍，或在此發一則。", "「" + LT.Place.text(view.place) + "」暂时未有带地点的内容 — 扩大范围，或在此发一则。"))}</div>`
+    ? `<div class="tp-empty">${esc(zhF("Nothing with a place in {place} yet — widen the place, or post one here.", { place: LT.Place.text(view.place) }, "「{place}」暫時未有帶地點的內容 — 擴大範圍，或在此發一則。", "「{place}」暂时未有带地点的内容 — 扩大范围，或在此发一则。"))}</div>`
     : !view.items.length && view.at.length === 1 && tp.scope !== "all"
     ? `<div class="tp-empty">${tp.scope === "mine" ? "You have not posted yet." : "Quiet here — widen to Everyone."}</div>` : "";
   const slot = view.at.length === 1 || !view.items.length
@@ -9567,7 +9130,7 @@ async function enhanceFaces() {
   if (!main) return;
   const rows = [...main.querySelectorAll(".wt-row[data-pub]")];
   const hdr = main.querySelector(".wt-profile-hd");
-  const peer = (screen === "profile" && profilePeer) || (screen === "trust" && trustPeer) || null;
+  const peer = (screen === "profile" && profilePeer) || null;
   const jobs = rows.map((row) => [row, row.dataset.pub, row.dataset.tid || ""]);
   if (hdr && peer && peer.pub) jobs.push([hdr, peer.pub, peer.traceid || peer.tid || ""]);
   for (const [el, pubRaw, tidRaw] of jobs) {

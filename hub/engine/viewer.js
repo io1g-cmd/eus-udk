@@ -5,6 +5,7 @@ LT.registerApp("engine/viewer", function (kernel, container, LT, target) {
 // fetched from peers right from this screen.
 if (!Array.isArray(target) || !target.length) { container.textContent = "viewer: no target path"; return; }
 const zh = (en, hant, hans) => {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? hans : en;

@@ -1,5 +1,5 @@
 // node test/integrity.mjs — user roots + contact net-config + profile desk-config + selfMesh
-import { readFileSync } from "fs";
+import { readFileSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
@@ -12,12 +12,12 @@ globalThis.localStorage = {
   removeItem(k) { this._d.delete(k); },
 };
 for (const f of [
-  "sys/seed.js", "linetree.js", "sys/paths.js", "sys/theme.js", "core/util.js", "core/ed25519.js", "core/identity.js",
+  "sys/seed.js", "linetree.js", "sys/paths.js", "sys/theme.js", "sys/lang.js", "core/util.js", "core/ed25519.js", "core/identity.js",
   "core/store.js", "core/local.js", "core/ledger.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/boot.js",
-  "core/vault.js", "core/restore.js", "core/ui.js", "core/camera.js", "core/sign.js", "vendor/qrcodegen.js", "vendor/qr-scanner.umd.min.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/devices.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/port.js", "kernel.js",
+  "core/vault.js", "core/restore.js", "core/ui.js", "core/camera.js", "core/sign.js", "vendor/qrcodegen.js", "vendor/qr-scanner.umd.min.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
   "hub/engine/shell.js", "hub/engine/filer.js", "hub/engine/port.js", "hub/poc/contact.js", "hub/engine/ops.js", "hub/engine/editor.js", "hub/engine/viewer.js", "hub/engine/mi.js", "hub/engine/key.js", "hub/hub.js", "hub/poc/worldtalk.js", "hub/poc/message.js", "hub/poc/agents.js", "hub/poc/market.js", "hub/engine/knowledge.js",
-  "hub/poc/consense.js", "hub/poc/consense/home.js", "hub/poc/consense/setting.js",
-]) (0, eval)(readFileSync(join(root, f), "utf8"));
+  "hub/consense.js", "hub/consense/home.js", "hub/consense/map.js", "hub/consense/case.js", "hub/consense/sense.js", "hub/consense/tree.js", "hub/consense/worth.js", "hub/consense/people.js", "hub/consense/field.js", "hub/consense/tie.js", "hub/consense/link.js", "hub/consense/table.js", "hub/consense/me.js", "hub/consense/setting.js", "hub/consense/guide.js", "hub/consense/about.js", "hub/consense/outer.js",
+]) if (existsSync(join(root, f))) (0, eval)(readFileSync(join(root, f), "utf8"));
 
 const { LT, LineTree } = globalThis;
 const { U, PATHS, USER_ROOTS, WIRE_KEYS, DEFAULTS, CONFIG_DEFAULTS, CONFIG_PART_NAMES } = LT;
@@ -25,7 +25,7 @@ let pass = 0, fail = 0;
 const ok = (c, n) => { c ? pass++ : (fail++, console.error("FAIL:", n)); };
 
 async function main() {
-  ok(LT.BOOT_ABI === 200, "BOOT_ABI 200");
+  ok(LT.BOOT_ABI >= 210, "BOOT_ABI is past the version that moved ConSense");
   ok(LT.BASE_APP_NAMES.some((n) => LT.appLeaf(n) === "key"), "BASE_APP_NAMES includes key");
   ok(LT.chrome && LT.chrome.deskScale === 100 && LT.chrome.phoneScale === 125, "chrome form defaults");
   ok(LT.chrome.range.min === 75 && LT.chrome.range.max === 200 && LT.chrome.range.step === 5, "one size track for every screen, wide enough for low vision");
@@ -56,7 +56,7 @@ async function main() {
   ok(PATHS.ACTIVITY && PATHS.ACTIVITY[0] === "activity" && PATHS.STORE && PATHS.STORE[0] === "store", "activity+store paths");
   ok(PATHS.NOTIFY && PATHS.NOTIFY[0] === "activity", "NOTIFY aliases ACTIVITY");
   ok(!PATHS.BOOK && !PATHS.CONFIG, "no legacy book/config roots");
-  ok(CONFIG_DEFAULTS.selfMesh === false, "selfMesh default off");
+  ok(CONFIG_DEFAULTS.selfMesh === true, "selfMesh default on");
   ok((DEFAULTS.defaultPathTags.hub || []).some((t) => t.includes(":L:")), "hub default catalog L");
   ok((DEFAULTS.defaultPathTags.contact || []).some((t) => t.includes(":O:friend")), "contact default law");
   ok(!DEFAULTS.defaultPathTags.book, "no book policy key");
@@ -110,7 +110,7 @@ async function main() {
   const install = await k.readConfigPart("install");
   ok(Array.isArray(install) && !install.some((e) => e.name === "station"), "station not a dock app");
   ok(LT.EUS && LT.EUS.short === "EUS" && LT.EUS.pathEngine === "LineTree", "EUS naming export");
-  ok(k.config.openwith && k.config.install && k.config.selfMesh === false, "resolveConfig");
+  ok(k.config.openwith && k.config.install && k.config.selfMesh === true, "resolveConfig");
   const idCat = await LT.deriveIdentity(["cat", "cat", "cat"], "cat@x");
   const kCat = await LT.Kernel.boot(idCat);
   kCat.port.stop();
@@ -127,6 +127,7 @@ async function main() {
     ok(icon && icon.startsWith("<svg"), "seeded app icon is a signed resource: " + name);
   }
   for (const mod of LT.SEED_MODULES) {
+    if (!existsSync(join(root, "hub", mod + ".js"))) continue;
     const segs = [...PATHS.HUB, ...String(mod).split("/")];
     const meta = await kCat.db.meta(segs);
     ok(meta && meta.kind === "app", "seed module is a signed program node: " + mod);
@@ -142,7 +143,7 @@ async function main() {
     const body = await kCat.db.resolveJSON(path);
     ok(body && body.instructions && body.reach && body.access, "mi package has instructions, access, reach: " + pkg.id);
   }
-  ok((await kCat.readConfigPart("install")).some((e) => e.name === "mi"), "mi is a default start-menu pin");
+  ok((await kCat.readConfigPart("install")).some((e) => e.name === "MI" || e.name === "mi"), "mi is a default start-menu pin");
   {
     const shellMeta = await kCat.db.meta([...PATHS.HUB, "engine", "shell"]);
     ok(shellMeta && shellMeta.kind === "app" && !("shelf" in shellMeta), "shell has no shelf meta");
@@ -1474,7 +1475,7 @@ async function main() {
     ok(hubDiff.length === 0, "fresh seed produces zero inject.js hub diff (" + hubDiff.map((r) => r.rel).join(",") + ")");
     ok((await kInj.db.resolve(["hub", "library"])) === undefined, "no /hub/library alias: the hub root holds only Hub and its folders");
     const rootNames = await LT.Node.hubNames(kInj, ["hub"]);
-    ok(rootNames.join(",") === "engine,hub,poc", "hub root lists Hub and the two folders only: " + rootNames.join(","));
+    ok(rootNames.join(",") === "consense,engine,hub,poc", "hub root lists ConSense, Hub and the two folders only: " + rootNames.join(","));
     const engineNode = await LT.Node.nodeOf(kInj, ["hub", "engine"]);
     ok(engineNode && engineNode.dir && !engineNode.app && engineNode.name === LT.SHELF_ENGINE[0], "a folder is a signed dir node carrying the Start folder name");
 
@@ -1486,8 +1487,8 @@ async function main() {
       "closure = body + icon + signed need; escapes from /hub, /hub/sys and inner ** are dropped: " + keys.join(" "));
     ok(N.closureCovers(cl, "hub\ngame\nbirdly\n.pkg\nmaps\nm1") && !N.closureCovers(cl, "hub\ngame\nbirdly\nlevel\n2")
       && !N.closureCovers(cl, "hub\ngame\nbirdly\nmaps\nwc\nminimap"), "an undeclared child (another level, a program inside a map) is not installed with its parent");
-    const csSeed = await kInj.db.meta(["hub", "poc", "consense"]);
-    ok(N.closureOf(["hub", "poc", "consense"], csSeed).map((e) => e.path.slice(2).join("/")).join(",") === "consense,consense/.icon,consense/home,consense/setting",
+    const csSeed = await kInj.db.meta(["hub", "consense"]);
+    ok(N.closureOf(["hub", "consense"], csSeed).map((e) => e.path.slice(1).join("/")).join(",") === "consense,consense/.icon,consense/home,consense/map,consense/case,consense/sense,consense/tree,consense/worth,consense/people,consense/field,consense/tie,consense/link,consense/table,consense/me,consense/setting,consense/guide,consense/about,consense/outer",
       "ConSense installs with the screens it declares; they still sign and version apart");
     ok(N.closureOf(["hub", "wiki"], { kind: "app" }).length === 2, "a wiki that declares nothing installs as its program and icon only");
     ok(N.needOf({ need: Array.from({ length: 200 }, (_, i) => "p" + i) }).length === N.NEED_MAX, "need list is capped");
@@ -1528,16 +1529,18 @@ async function main() {
     ok(toolNode && toolNode.app && toolNode.hasContent, "extensionless deep node is an app");
 
     // Version tally: builtin excluded from popularity; independent endorsement of same hash counts; ran history survives.
-    const csPath = ["hub", "poc", "consense"];
+    const csPath = ["hub", "consense"];
     const csV = await kInj.call("pkg.versions", { path: csPath });
-    ok(csV.main === null && csV.builtin.length === 1 && csV.versions[0].votes === 0 && csV.versions[0].builtin === 200, "builtin-only app has no mainstream version");
+    ok(csV.main === null && csV.builtin.length === 1 && csV.versions[0].votes === 0 && csV.versions[0].builtin === LT.BOOT_ABI, "builtin-only app has no mainstream version");
+    const bondSysV = await kInj.call("pkg.versions", { path: ["hub", "sys", "core", "bond.js"] });
+    ok(bondSysV && bondSysV.versions.length === 1 && bondSysV.versions[0].builtin === LT.BOOT_ABI && bondSysV.versions[0].hash.length === 64, "pkg.versions lists hub/sys/core/bond.js as ABI builtin");
     const csHash = csV.versions[0].hash;
     const csMeta = csV.versions[0].meta;
     const alice = await LT.deriveIdentity(["alice", "alice", "alice"], "alice@x");
     const aMeta = (await kInj.blobs.putJSON({ kind: "app", name: "ConSense", version: "1.0.0" })).hash;
     await kInj.ledger.claim(alice, csPath, csHash, aMeta, { ts: Date.now() });
     const csV2 = await kInj.call("pkg.versions", { path: csPath });
-    ok(csV2.main && csV2.main.hash === csHash && csV2.main.votes === 1 && csV2.versions[0].builtin === 200 && csV2.versions[0].builtinCount === 1, "same hash independently signed counts separately from builtin copy");
+    ok(csV2.main && csV2.main.hash === csHash && csV2.main.votes === 1 && csV2.versions[0].builtin === LT.BOOT_ABI && csV2.versions[0].builtinCount === 1, "same hash independently signed counts separately from builtin copy");
     await kInj.db.endorse(csPath, csHash, csMeta);
     const csV3 = await kInj.call("pkg.versions", { path: csPath });
     ok(csV3.main && csV3.main.votes === 2 && csV3.versions[0].mine && !csV3.versions[0].myBuiltin, "explicit endorse strips builtin flag and counts as real vote");

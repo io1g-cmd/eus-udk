@@ -14,6 +14,7 @@
   const STYLE_ID = "lt-place-style";
 
   function L(en, hant, hans) {
+    if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
     const nav = typeof navigator !== "undefined" ? navigator : {};
     const l = String((nav.languages && nav.languages[0]) || nav.language || "en").toLowerCase();
     if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;

@@ -65,14 +65,68 @@
 
   const clamp = (h) => { const a = h.slice(0, 32); a[0] &= 248; a[31] &= 127; a[31] |= 64; return a; };
 
+  // WebCrypto Ed25519 sign & verify fast-path (bit-for-bit RFC 8032), with pure-JS BigInt fallback.
+  const WC_CACHE_MAX = 512;
+  // RFC 8410 Ed25519 PKCS#8 prefix for a raw 32-byte seed: SEQUENCE { version 0, OID 1.3.101.112, OCTET STRING { OCTET STRING(32) } }
+  const PKCS8_PREFIX = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
+  let wcMode = 0; // 0 unknown, 1 supported, -1 unsupported
+  let wcSignMode = 0;
+  const wcPubKeys = new Map();
+  const wcPrivKeys = new Map();
+  function hexKey(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+    return s;
+  }
+  function lruSet(map, k, v) {
+    if (map.size >= WC_CACHE_MAX) map.delete(map.keys().next().value);
+    map.set(k, v);
+  }
+  async function wcPub(pub) {
+    if (wcMode < 0 || typeof crypto === "undefined" || !crypto.subtle) return null;
+    const k = hexKey(pub);
+    let key = wcPubKeys.get(k);
+    if (key) return key;
+    try {
+      key = await crypto.subtle.importKey("raw", pub, "Ed25519", false, ["verify"]);
+      wcMode = 1;
+      lruSet(wcPubKeys, k, key);
+      return key;
+    } catch {
+      if (wcMode === 0) wcMode = -1;
+      return null;
+    }
+  }
+  async function wcPriv(seed) {
+    if (wcSignMode < 0 || typeof crypto === "undefined" || !crypto.subtle) return null;
+    const k = hexKey(seed);
+    let key = wcPrivKeys.get(k);
+    if (key) return key;
+    try {
+      const pkcs8 = new Uint8Array(48);
+      pkcs8.set(PKCS8_PREFIX, 0);
+      pkcs8.set(seed, 16);
+      key = await crypto.subtle.importKey("pkcs8", pkcs8, "Ed25519", false, ["sign"]);
+      pkcs8.fill(0);
+      wcSignMode = 1;
+      lruSet(wcPrivKeys, k, key);
+      return key;
+    } catch {
+      if (wcSignMode === 0) wcSignMode = -1;
+      return null;
+    }
+  }
+
   async function keypairFromSeed(seed) {
+    seed = toU8(seed);
     const h = await sha512(seed);
     const a = fromLE(clamp(h));
     const pub = encode(mul(G, a));
-    return { seed: toU8(seed), pub };
+    if (seed.length === 32) wcPriv(seed).catch(() => {});
+    return { seed, pub };
   }
 
-  async function sign(seed, msg) {
+  async function signBigInt(seed, msg) {
     msg = toU8(msg);
     const h = await sha512(seed);
     const a = fromLE(clamp(h));
@@ -85,7 +139,19 @@
     return concat(R, toLE(s));
   }
 
-  async function verify(pub, msg, sig) {
+  async function sign(seed, msg) {
+    seed = toU8(seed);
+    msg = toU8(msg);
+    if (seed.length === 32) {
+      const sk = await wcPriv(seed);
+      if (sk) {
+        try { return new Uint8Array(await crypto.subtle.sign("Ed25519", sk, msg)); } catch {}
+      }
+    }
+    return signBigInt(seed, msg);
+  }
+
+  async function verifyBigInt(pub, msg, sig) {
     try {
       pub = toU8(pub); sig = toU8(sig); msg = toU8(msg);
       if (sig.length !== 64 || pub.length !== 32) return false;
@@ -102,6 +168,18 @@
     } catch { return false; }
   }
 
-  window.LT = Object.assign(window.LT || {}, { ed25519: { keypairFromSeed, sign, verify } });
+  async function verify(pub, msg, sig) {
+    try {
+      pub = toU8(pub); sig = toU8(sig); msg = toU8(msg);
+      if (sig.length !== 64 || pub.length !== 32) return false;
+      const pk = await wcPub(pub);
+      if (pk) {
+        try { return await crypto.subtle.verify("Ed25519", pk, sig, msg); } catch {}
+      }
+      return verifyBigInt(pub, msg, sig);
+    } catch { return false; }
+  }
+
+  window.LT = Object.assign(window.LT || {}, { ed25519: { keypairFromSeed, sign, signBigInt, verify, verifyBigInt } });
   if (window.LT && LT.registerSource) LT.registerSource("core/ed25519.js", __lt_core_ed25519);
 })();

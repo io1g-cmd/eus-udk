@@ -4,6 +4,7 @@
 LT.registerApp("engine/ops", function (kernel, container, LT, target) {
 const { U } = LT;
 const $ = (id) => container.querySelector("#" + id);
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
 const DEFAULT_BRIDGE = "ws://127.0.0.1:3794/ws";
 const REC_MAX = 10;
 const LOG_MAX = 80;
@@ -418,27 +419,27 @@ container.innerHTML = `
   </style>
   <div class="op" id="o-root">
     <div class="op-hud">
-      <b>OPS</b>
+      <b>${tr("Terminal", "終端機", "终端")}</b>
       <span id="o-port" class="dim">PORT —</span>
       <span id="o-st" class="dim">BRG off</span>
       <span id="o-nu" class="dim">N0</span>
       <span class="dim" id="o-hint"></span>
       <span style="flex:1"></span>
-      <button type="button" id="o-br">Bridge</button>
+      <button type="button" id="o-br">${tr("Bridge", "橋接", "桥接")}</button>
     </div>
     <div class="op-br" id="o-bridge">
       <p class="how" id="o-br-how"></p>
       <div class="row">
-        <button type="button" class="pri" id="o-dl">Download</button>
-        <button type="button" id="o-dl-js">.js only</button>
+        <button type="button" class="pri" id="o-dl">${tr("Download", "下載", "下载")}</button>
+        <button type="button" id="o-dl-js">${tr(".js only", "僅 .js", "仅 .js")}</button>
         <button type="button" id="o-dl-mcp">MCP</button>
       </div>
-      <label for="o-url">Ops joins this WebSocket (bridge must already be running)</label>
+      <label for="o-url">${tr("Ops joins this WebSocket (bridge must already be running)", "終端機加入此 WebSocket（橋接須已在執行）", "终端加入此 WebSocket（桥接须已在运行）")}</label>
       <input id="o-url" inputmode="url" autocapitalize="none" autocomplete="off">
       <div class="row">
-        <button type="button" class="pri" id="o-save">Save &amp; join</button>
-        <button type="button" id="o-re">Retry</button>
-        <button type="button" id="o-bx">Close</button>
+        <button type="button" class="pri" id="o-save">${tr("Save & join", "儲存並加入", "保存并加入")}</button>
+        <button type="button" id="o-re">${tr("Retry", "重試", "重试")}</button>
+        <button type="button" id="o-bx">${tr("Close", "關閉", "关闭")}</button>
       </div>
     </div>
     <div class="op-nt" id="o-nt"></div>

@@ -2,6 +2,7 @@ LT.registerApp("engine/port", function (kernel, container, LT, target) {
 // Live trust-pipe map. Data: kernel.call("net.snapshot") — no private Port fields.
 // Layout: self at origin, peers on a stable Vogel spiral (no physics). LOD by zoom + cap.
 const $ = (id) => container.querySelector("#" + id);
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
 const GOLD = 2.399963229728653;
 const MAX_PEERS = 180;
 const MAX_THREADS = 80;
@@ -52,59 +53,59 @@ container.innerHTML = `
 </style>
 <div class="pt">
   <div class="pt-bar">
-    <b>Port</b>
+    <b>${tr("Port", "Port", "Port")}</b>
     <button type="button" id="p-toggle"></button>
-    <button type="button" class="ghost" id="p-cfg">settings</button>
-    <button type="button" class="ghost" id="p-retry" style="display:none">Retry signal</button>
-    <button type="button" class="ghost" id="p-fit" title="Reset view">fit</button>
-    <button type="button" class="ghost" data-f="all">all</button>
-    <button type="button" class="ghost" data-f="live">live</button>
-    <button type="button" class="ghost" data-f="job">jobs</button>
-    <button type="button" class="ghost" data-f="need">need</button>
-    <input id="p-q" placeholder="find traceid / pub" autocomplete="off">
+    <button type="button" class="ghost" id="p-cfg">${tr("settings", "設定", "设置")}</button>
+    <button type="button" class="ghost" id="p-retry" style="display:none">${tr("Retry signal", "重試訊號", "重试信号")}</button>
+    <button type="button" class="ghost" id="p-fit" title="${tr("Reset view", "重設檢視", "重设视图")}">${tr("fit", "符合", "符合")}</button>
+    <button type="button" class="ghost" data-f="all">${tr("all", "全部", "全部")}</button>
+    <button type="button" class="ghost" data-f="live">${tr("live", "在線", "在线")}</button>
+    <button type="button" class="ghost" data-f="job">${tr("jobs", "工作", "工作")}</button>
+    <button type="button" class="ghost" data-f="need">${tr("need", "需求", "需求")}</button>
+    <input id="p-q" placeholder="${tr("find traceid / pub", "尋找 TraceID／公鑰", "寻找 TraceID／公钥")}" autocomplete="off">
     <span class="pt-stat" id="p-stat"></span>
     </div>
   <div class="pt-cfg" id="p-cfg-box">
     <div class="pt-dev" id="p-svc">
-      <div class="pt-dev-hd"><b>Services</b></div>
-      <div class="pt-dev-why">Signal servers, in the order this device tries them. Push is one Foundation service.</div>
+      <div class="pt-dev-hd"><b>${tr("Services", "服務", "服务")}</b></div>
+      <div class="pt-dev-why">${tr("Signal servers, in the order this device tries them. Push is one Foundation service.", "訊號伺服器，依此裝置嘗試的順序。推播是基金會的一項服務。", "信号服务器，依此设备尝试的顺序。推送是基金会的一项服务。")}</div>
       <div id="p-svc-list"></div>
       <div class="pt-dev-row">
         <input id="p-svc-url" placeholder="wss:// or ws://" spellcheck="false">
-        <button type="button" id="p-svc-add">Add</button>
+        <button type="button" id="p-svc-add">${tr("Add", "加入", "加入")}</button>
       </div>
-      <div class="pt-dev-h">Used by your contacts</div>
+      <div class="pt-dev-h">${tr("Used by your contacts", "聯絡人使用的", "联系人使用的")}</div>
       <div id="p-svc-sug"></div>
-      <div class="pt-dev-h">Push</div>
-      <div class="pt-dev-why">One push service. This list does not pick a push server.</div>
-      <div class="pt-dev-h">Installed</div>
-      <div class="pt-dev-why">Dashboards installed at /hub/engine/port. Each package adds its own.</div>
+      <div class="pt-dev-h">${tr("Push", "推播", "推送")}</div>
+      <div class="pt-dev-why">${tr("One push service. This list does not pick a push server.", "一個推播服務。此清單不挑選推播伺服器。", "一个推送服务。此清单不挑选推送服务器。")}</div>
+      <div class="pt-dev-h">${tr("Installed", "已安裝", "已安装")}</div>
+      <div class="pt-dev-why">${tr("Dashboards installed at /hub/engine/port. Each package adds its own.", "安裝在 /hub/engine/port 的面板。每個套件各自加入。", "安装在 /hub/engine/port 的面板。每个套件各自加入。")}</div>
       <div id="p-port-apps"></div>
-      <div class="pt-dev-h">IPFS gateways</div>
-      <div class="pt-dev-why">Public gateways raced when a need is due. A block of 1 MiB or less is fetched from the claim hash. No Foundation download host.</div>
+      <div class="pt-dev-h">${tr("IPFS gateways", "IPFS 閘道", "IPFS 网关")}</div>
+      <div class="pt-dev-why">${tr("Public gateways raced when a need is due. A block of 1 MiB or less is fetched from the claim hash. No Foundation download host.", "需求到期時競速公用閘道。1 MiB 以下的區塊依宣告雜湊取得。沒有基金會下載主機。", "需求到期时竞速公用网关。1 MiB 以下的区块依声明哈希取得。没有基金会下载主机。")}</div>
       <div id="p-gw-list"></div>
       <div class="pt-dev-row">
         <input id="p-gw-url" placeholder="https:// gateway" spellcheck="false">
-        <button type="button" id="p-gw-add">Add</button>
+        <button type="button" id="p-gw-add">${tr("Add", "加入", "加入")}</button>
       </div>
-      <div class="pt-dev-h">Route</div>
-      <label class="pt-dev-row">Prefer
+      <div class="pt-dev-h">${tr("Route", "路徑", "路径")}</div>
+      <label class="pt-dev-row">${tr("Prefer", "偏好", "偏好")}
         <select id="p-route">
-          <option value="auto">Auto — large public on IPFS, small or private on peers</option>
+          <option value="auto">${tr("Auto — large public on IPFS, small or private on peers", "自動 — 大型公開走 IPFS，小型或私人走同伴", "自动 — 大型公开走 IPFS，小型或私人走同伴")}</option>
           <option value="ipfs">IPFS</option>
-          <option value="peer">Peers</option>
+          <option value="peer">${tr("Peers", "同伴", "同伴")}</option>
         </select>
       </label>
-      <label class="pt-dev-row"><input type="checkbox" id="p-share"> Share public content I have downloaded</label>
-      <div class="pt-dev-why" id="p-share-why">Peers can fetch public /hub bytes this device already holds, inside the upload cap. Off on phones. Suggested on for desktop and servers.</div>
+      <label class="pt-dev-row"><input type="checkbox" id="p-share"> ${tr("Share public content I have downloaded", "分享我已下載的公開內容", "分享我已下载的公开内容")}</label>
+      <div class="pt-dev-why" id="p-share-why">${tr("Peers can fetch public /hub bytes this device already holds, inside the upload cap. Off on phones. Suggested on for desktop and servers.", "同伴可在上傳上限內取得此裝置已有的公開 /hub 位元組。手機預設關閉。建議桌機與伺服器開啟。", "同伴可在上传上限内取得此设备已有的公开 /hub 字节。手机默认关闭。建议台式机与服务器开启。")}</div>
     </div>
     <div class="pt-dev" id="p-dev">
-      <div class="pt-dev-hd"><b>Devices</b><button type="button" id="p-dev-scan">Scan</button></div>
-      <div class="pt-dev-why">Lend to apps: hub apps ask once. Port link: claims on this pipe, bodies by carrier.</div>
+      <div class="pt-dev-hd"><b>${tr("Devices", "裝置", "设备")}</b><button type="button" id="p-dev-scan">${tr("Scan", "掃描", "扫描")}</button></div>
+      <div class="pt-dev-why">${tr("Lend to apps: hub apps ask once. Port link: claims on this pipe, bodies by carrier.", "借給程式：Hub 程式詢問一次。Port 連線：宣告走此通道，內容走載體。", "借给程序：Hub 程序询问一次。Port 连线：声明走此通道，内容走载体。")}</div>
       <div class="pt-dev-msg" id="p-dev-msg"></div>
-      <div class="pt-dev-h">Found</div>
+      <div class="pt-dev-h">${tr("Found", "找到", "找到")}</div>
       <div id="p-dev-found"></div>
-      <div class="pt-dev-h">Registered</div>
+      <div class="pt-dev-h">${tr("Registered", "已登記", "已登记")}</div>
       <div id="p-dev-reg"></div>
     </div>
     <div id="p-cfg-set"></div>

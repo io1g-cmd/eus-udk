@@ -282,6 +282,8 @@
   const splitPath = (p) => (Array.isArray(p) ? p : String(p).split(SEP)).filter(Boolean);
   const joinPath = (segs) => segs.join(SEP);
   function parentKey(path) {
+    // Policy keys are already joined and clean: cutting at the last separator is the same answer.
+    if (typeof path === "string" && path[0] !== SEP && path[path.length - 1] !== SEP && !path.includes(SEP + SEP)) { const i = path.lastIndexOf(SEP); return i > 0 ? path.slice(0, i) : path ? "" : null; }
     const segs = splitPath(path);
     if (!segs.length) return null;
     segs.pop();
@@ -508,6 +510,47 @@
       // hops, and the clamp usually stops the walk long before this does. Kernel config owns it.
       this.trustDepth = 5;
       this._derivedBusy = false;
+      // System-derived tag providers (e.g. bond): survive people.set([]), never written to contact/<me>/to.
+      this._tagSources = new Map(); // name -> { fn, tags: Set }
+      this._systemTags = new Set();
+      this._deniedFilter = null;    // (pub) => bool; denied peers keep only system tags in policyFor/accessAt
+      this._vouchStore = null;      // incremental vouch index { bySrc, byTarget, seenSrc, at }
+    }
+
+    /** Register a system-derived people tag source: fn() -> iterable of [pub, { tags, traceid? }]. */
+    addTagSource(name, fn, sysTags = []) {
+      const n = String(name || "").trim();
+      if (!n || typeof fn !== "function") throw new Error("addTagSource(name, fn)");
+      const tags = new Set((sysTags || []).map(String).filter(Boolean));
+      this._tagSources.set(n, { fn, tags });
+      for (const t of tags) this._systemTags.add(t);
+      this.invalidateTagIndex();
+    }
+    removeTagSource(name) {
+      const rec = this._tagSources.get(String(name || "").trim());
+      if (!rec) return;
+      this._tagSources.delete(String(name || "").trim());
+      this._systemTags.clear();
+      for (const r of this._tagSources.values()) for (const t of r.tags) this._systemTags.add(t);
+      this.invalidateTagIndex();
+    }
+    isSystemTag(tag) { return this._systemTags.has(String(tag || "")); }
+    /** Fast sync check: does pub currently wear any (or a specific) system-derived tag? */
+    hasSystemTag(pubHex, wantTag) {
+      const pub = String(pubHex || "").toLowerCase();
+      if (!PUB_RE.test(pub)) return false;
+      for (const src of this._tagSources.values()) {
+        if (wantTag && !src.tags.has(wantTag)) continue;
+        try {
+          const map = src.fn();
+          if (!map) continue;
+          const ent = typeof map.get === "function" ? map.get(pub) : map[pub];
+          if (!ent) continue;
+          const list = Array.isArray(ent.tags) ? ent.tags : Array.isArray(ent) ? ent : [];
+          if (wantTag ? list.includes(wantTag) : list.length > 0) return true;
+        } catch {}
+      }
+      return false;
     }
 
     /**
@@ -527,9 +570,12 @@
      * one intent arriving as a dozen writes.
      * DO NOT drop the settle timer — burst edits must be one pushTerms wave.
      */
+    /** Many changes as one: every answer stays exact meanwhile, the telling happens once at the end. */
+    async asOne(fn) { this._held = (this._held | 0) + 1; try { return await fn(); } finally { if (!--this._held) this.bumpStance(); } }
     bumpStance() {
       this.stanceEpoch++;
       this._stance.clear();
+      if (this._held) return;
       if (this._stanceTimer || !this._stanceFns.size) return;
       this._stanceTimer = setTimeout(() => {
         this._stanceTimer = null;
@@ -614,24 +660,62 @@
       const pubToInfo = new Map(); // pub → {traceid, path, via, depth, at, cap}
       const to = window.LT.TO_SEG || "to";
       const box = [...this.home(), to];
-      for (const tid of await this.ledger.childrenOf(box)) {
-        for (const pub of await this.ledger.childrenOf([...box, tid])) {
-          if (!PUB_RE.test(pub)) continue;
-          const at = [...box, tid, pub];
-          const eff = this.myEffective(await this.ledger.at(at));
-          if (!eff) continue;
-          const info = (await this.blobs.getJSON(eff.hash).catch(() => null)) || {};
-          const tags = Array.isArray(info.tags) ? info.tags.map(String) : [];
+      const mine = this.id.pubHex;
+      // Single prefix pass over contact/<me>/to instead of O(N) childrenOf + at scans.
+      const latest = new Map();
+      await this.ledger.each(box, (c) => {
+        if (c.pub !== mine) return;
+        const segs = String(c.path || "").split(SEP);
+        if (segs.length !== box.length + 2 || segs[box.length - 1] !== to) return;
+        const tid = segs[box.length];
+        const pub = segs[box.length + 1];
+        if (!PUB_RE.test(pub)) return;
+        const k = tid + "\0" + pub;
+        const prev = latest.get(k);
+        if (!prev || c.ts > prev.ts) latest.set(k, { tid, pub, at: segs, hash: c.hash, ts: c.ts });
+      });
+      const blobMemo = new Map();
+      for (const eff of latest.values()) {
+        if (!eff.hash) continue;
+        let info = blobMemo.get(eff.hash);
+        if (info === undefined) {
+          info = (await this.blobs.getJSON(eff.hash).catch(() => null)) || {};
+          blobMemo.set(eff.hash, info);
+        }
+        const tags = Array.isArray(info.tags) ? info.tags.map(String) : [];
+        if (!tags.length) continue;
+        const via = String(info.via || "").toLowerCase();
+        pubToInfo.set(eff.pub, {
+          traceid: info.traceid || eff.tid, path: eff.at,
+          // No `via` = I said so myself. Everything else is inference held on someone's word.
+          via: PUB_RE.test(via) && via !== eff.pub ? via : "",
+          depth: Math.max(0, Math.min(64, Math.floor(Number(info.depth)) || 0)),
+          at: String(info.at || ""),
+          cap: parseCap(info.cap),
+        });
+        let pts = pubToTags.get(eff.pub);
+        if (!pts) { pts = new Set(); pubToTags.set(eff.pub, pts); }
+        for (const tag of tags) {
+          pts.add(tag);
+          let set = tagToPubs.get(tag);
+          if (!set) { set = new Set(); tagToPubs.set(tag, set); }
+          set.add(eff.pub);
+        }
+      }
+      // Merge system-derived tag sources (never wiped by people.set([]) or app hiding).
+      for (const src of this._tagSources.values()) {
+        let entries;
+        try { entries = src.fn(); } catch { continue; }
+        if (!entries) continue;
+        const iter = typeof entries.entries === "function" ? entries.entries() : Object.entries(entries);
+        for (const [rawPub, ent] of iter) {
+          const pub = String(rawPub || "").toLowerCase();
+          if (!PUB_RE.test(pub) || pub === mine) continue;
+          const tags = Array.isArray(ent && ent.tags) ? ent.tags.map(String).filter(Boolean) : [];
           if (!tags.length) continue;
-          const via = String(info.via || "").toLowerCase();
-          pubToInfo.set(pub, {
-            traceid: info.traceid || tid, path: at,
-            // No `via` = I said so myself. Everything else is inference held on someone's word.
-            via: PUB_RE.test(via) && via !== pub ? via : "",
-            depth: Math.max(0, Math.min(64, Math.floor(Number(info.depth)) || 0)),
-            at: String(info.at || ""),
-            cap: parseCap(info.cap),
-          });
+          if (!pubToInfo.has(pub) && ent && ent.traceid) {
+            pubToInfo.set(pub, { traceid: String(ent.traceid), path: null, via: "", depth: 0, at: "", cap: null });
+          }
           let pts = pubToTags.get(pub);
           if (!pts) { pts = new Set(); pubToTags.set(pub, pts); }
           for (const tag of tags) {
@@ -658,31 +742,88 @@
     /** The ceiling every law toward this peer is met with; null = my own word, no ceiling. */
     async capOf(pubHex) { return (await this.peerInfo(pubHex)).cap || null; }
 
+    /** O(k) incremental patch of _tagIdx when warm; falls back to full rebuild if dirty or multi-tid. */
+    _patchTagIndex(pub, tid, tags, info) {
+      if (this._tagIdxDirty || !this._tagIdx) { this.invalidateTagIndex(); return; }
+      const idx = this._tagIdx;
+      const prevInfo = idx.pubToInfo.get(pub);
+      if (prevInfo && prevInfo.path && info && info.path && joinPath(prevInfo.path) !== joinPath(info.path)) {
+        this.invalidateTagIndex(); return;
+      }
+      const oldTags = idx.pubToTags.get(pub);
+      if (oldTags) {
+        for (const t of oldTags) {
+          if (this._systemTags.has(t)) continue;
+          const set = idx.tagToPubs.get(t);
+          if (set) { set.delete(pub); if (!set.size) idx.tagToPubs.delete(t); }
+          oldTags.delete(t);
+        }
+      }
+      // Collect any system-derived tags for pub
+      const sys = [];
+      for (const src of this._tagSources.values()) {
+        try {
+          const map = src.fn();
+          const ent = map && (typeof map.get === "function" ? map.get(pub) : map[pub]);
+          if (ent && Array.isArray(ent.tags)) for (const t of ent.tags) if (t) sys.push(String(t));
+        } catch {}
+      }
+      const merged = [...new Set([...(tags || []), ...sys])];
+      if (!merged.length) {
+        idx.pubToTags.delete(pub);
+        idx.pubToInfo.delete(pub);
+      } else {
+        const pts = new Set(merged);
+        idx.pubToTags.set(pub, pts);
+        for (const t of pts) {
+          let set = idx.tagToPubs.get(t);
+          if (!set) { set = new Set(); idx.tagToPubs.set(t, set); }
+          set.add(pub);
+        }
+        if (info) idx.pubToInfo.set(pub, info);
+        else if (!idx.pubToInfo.has(pub) && tid) idx.pubToInfo.set(pub, { traceid: tid, path: null, via: "", depth: 0, at: "", cap: null });
+        else if (!tags.length && prevInfo && prevInfo.path) idx.pubToInfo.set(pub, { traceid: prevInfo.traceid || tid || "", path: null, via: "", depth: 0, at: "", cap: null });
+      }
+      this._tagVer = (this._tagVer || 0) + 1;
+      this.bumpStance();
+    }
+
+    async _ownClaim(path, hash) {
+      const key = joinPath(path), w = this._writing || (this._writing = new Set()); w.add(key);
+      try { return await this.ledger.claim(this.id, path, hash); } finally { w.delete(key); }
+    }
     async setPeer(traceid, pubHex, tags, extra = {}) {
-      this.invalidateTagIndex();
       const pub = assertPubHex(pubHex);
       const tid = assertTraceid(traceid);
       const system = !!extra._system;
       const skipLaws = extra.laws === false;
       const blobExtra = Object.assign({}, extra);
-      delete blobExtra._system;
+      const bulk = !!extra._bulk; // one of many: the caller settles what follows once, at the end
+      delete blobExtra._system; delete blobExtra._bulk;
       delete blobExtra.laws;
-      const list = [...new Set((tags || []).map(String).map((s) => s.trim()).filter(Boolean))];
+      const list = [...new Set((tags || []).map(String).map((s) => s.trim()).filter((s) => s && !this._systemTags.has(s)))];
       const path = this.peerPath(tid, pub);
       const chat = this.chatPath(tid, pub);
       const dyad = threadTag(pub);
       if (!list.length) {
         await this.clearPathTags(path).catch(() => {});
         await this.clearPathTags(chat).catch(() => {});
-        const gone = await this.ledger.claim(this.id, path, "");
-        this.invalidateTagIndex();
-        return gone;
+        // Patch index before ledger.claim so db.watch listeners immediately see the updated tags.
+        this._patchTagIndex(pub, tid, [], null);
+        return this._ownClaim(path, "");
       }
       const withDyad = (!skipLaws && dyad && pub !== this.id.pubHex && !list.includes(dyad)) ? list.concat([dyad]) : list;
       const h = await this.blobs.putJSON(Object.assign({}, blobExtra, { traceid: tid, tags: withDyad }));
-      const rec = await this.ledger.claim(this.id, path, h);
-      this.invalidateTagIndex();
-      if (!skipLaws && dyad && pub !== this.id.pubHex) {
+      const via = String(blobExtra.via || "").toLowerCase();
+      this._patchTagIndex(pub, tid, withDyad, {
+        traceid: tid, path,
+        via: PUB_RE.test(via) && via !== pub ? via : "",
+        depth: Math.max(0, Math.min(64, Math.floor(Number(blobExtra.depth)) || 0)),
+        at: String(blobExtra.at || ""),
+        cap: parseCap(blobExtra.cap),
+      });
+      const rec = await this._ownClaim(path, h);
+      if (!skipLaws && !bulk && dyad && pub !== this.id.pubHex) {
         try {
           const doc = await this.readPolicyDoc();
           if (!Object.prototype.hasOwnProperty.call(doc, joinPath(path))) await this.setPathTags(path, ["::::" + dyad]);
@@ -693,6 +834,7 @@
       // roster write is the moment to retire what he vouched for — not some later edit that
       // happens to touch a law. Re-issuing a derived relation runs inside reconcile already,
       // and that pass holds the lock, so this stays a no-op there instead of recursing.
+      if (bulk) return rec;
       await this.reconcileDerived();
       this._vouchSoon();
       return rec;
@@ -930,25 +1072,73 @@
         vouchers, scopes, tally, suggest, mutual,
       };
     }
-    /** target pub → [{ pub, tags }] over every contact's vouch doc. Rebuilt on stance change or 30 s. */
-    async _vouchIndex() {
+    /** Incremental vouch index: O(deg(src)) update on one peer's vouch change; avoids full rebuilds. */
+    updateVouch(srcPub, doc) {
+      if (!this._vouchStore) return;
+      const src = String(srcPub || "").toLowerCase();
+      if (!PUB_RE.test(src) || src === this.id.pubHex) return;
+      const { bySrc, byTarget, seenSrc } = this._vouchStore;
+      const prev = bySrc.get(src);
+      if (prev) {
+        for (const t of prev.keys()) {
+          const m = byTarget.get(t);
+          if (m) { m.delete(src); if (!m.size) byTarget.delete(t); }
+        }
+        bySrc.delete(src);
+      }
+      if (!doc || !doc.people || typeof doc.people !== "object") { seenSrc.delete(src); return; }
+      seenSrc.add(src);
+      const next = new Map();
+      for (const [target, e] of Object.entries(doc.people)) {
+        const t = String(target).toLowerCase();
+        if (!PUB_RE.test(t)) continue;
+        const tags = Array.isArray(e && e.tags) ? e.tags.map(String) : [];
+        next.set(t, tags);
+        let m = byTarget.get(t);
+        if (!m) { m = new Map(); byTarget.set(t, m); }
+        m.set(src, tags);
+      }
+      if (next.size) bySrc.set(src, next);
+      this._vIdx = null;
+    }
+    async _ensureVouchStore() {
       const now = Date.now();
-      const c = this._vIdx;
-      if (c && c.epoch === this.stanceEpoch && now - c.at < 30000) return c.map;
+      if (this._vouchStore && this._vouchStore.epoch === this.stanceEpoch && now - this._vouchStore.at < 30000) {
+        return this._vouchStore;
+      }
       const idx = await this._idx();
-      const map = new Map();
+      const bySrc = new Map(), byTarget = new Map(), seenSrc = new Set();
       for (const [pub, info] of idx.pubToInfo) {
         if (pub === this.id.pubHex || !info.traceid) continue;
         const doc = await this._authorJSON(["contact", info.traceid, pub, VOUCH_NAME]);
         if (!doc || !doc.people || typeof doc.people !== "object") continue;
+        seenSrc.add(pub);
+        const out = new Map();
         for (const [target, e] of Object.entries(doc.people)) {
           const t = String(target).toLowerCase();
           if (!PUB_RE.test(t)) continue;
-          if (!map.has(t)) map.set(t, []);
-          map.get(t).push({ pub, tags: Array.isArray(e && e.tags) ? e.tags.map(String) : [] });
+          const tags = Array.isArray(e && e.tags) ? e.tags.map(String) : [];
+          out.set(t, tags);
+          let m = byTarget.get(t);
+          if (!m) { m = new Map(); byTarget.set(t, m); }
+          m.set(pub, tags);
         }
+        if (out.size) bySrc.set(pub, out);
       }
-      this._vIdx = { at: now, epoch: this.stanceEpoch, map };
+      this._vouchStore = { at: now, epoch: this.stanceEpoch, bySrc, byTarget, seenSrc };
+      return this._vouchStore;
+    }
+    /** target pub → [{ pub, tags }] over every contact's vouch doc. Rebuilt on stance change or 30 s. */
+    async _vouchIndex() {
+      const st = await this._ensureVouchStore();
+      if (this._vIdx && this._vIdx.store === st) return this._vIdx.map;
+      const map = new Map();
+      for (const [t, m] of st.byTarget) {
+        const arr = [];
+        for (const [pub, tags] of m) arr.push({ pub, tags });
+        map.set(t, arr);
+      }
+      this._vIdx = { store: st, map };
       return map;
     }
     /**
@@ -987,18 +1177,21 @@
         }
       }
       const presets = window.LT.TAG_PRESETS || [];
+      const presetMap = new Map();
+      const rankMap = new Map();
+      presets.forEach((p, i) => { presetMap.set(p.tag, p); rankMap.set(p.tag, i); });
       const names = new Set(presets.map((p) => p.tag));
       for (const t of idx.tagToPubs.keys()) if (!isThreadTag(t)) names.add(t);
       for (const t of laws.keys()) names.add(t);
-      const rank = (t) => { const i = presets.findIndex((p) => p.tag === t); return i < 0 ? presets.length : i; };
+      const defRank = presets.length;
       return [...names].map((tag) => {
-        const p = presets.find((x) => x.tag === tag);
+        const p = presetMap.get(tag);
         return {
           tag, members: (idx.tagToPubs.get(tag) || new Set()).size, shared: share.has(tag),
           preset: p ? { label: p.label, hint: p.hint } : null,
           laws: (laws.get(tag) || []).sort((a, b) => a.path.length - b.path.length || joinPath(a.path).localeCompare(joinPath(b.path))),
         };
-      }).sort((a, b) => rank(a.tag) - rank(b.tag) || b.members - a.members || a.tag.localeCompare(b.tag));
+      }).sort((a, b) => (rankMap.has(a.tag) ? rankMap.get(a.tag) : defRank) - (rankMap.has(b.tag) ? rankMap.get(b.tag) : defRank) || b.members - a.members || a.tag.localeCompare(b.tag));
     }
     /**
      * One tag's law at one path: patch {freq, mode, xfer, audit} edits or adds it, null removes
@@ -1192,6 +1385,12 @@
 
       const index = await this._localTrustIndex();
       const cap = await this.capOf(peerPub);
+      const deniedOnlySys = !!(this._deniedFilter && this._deniedFilter(peerPub));
+      const tagOk = async (tag) => {
+        if (!tag) return false;
+        if (deniedOnlySys) return this._systemTags.has(tag) && await this.peerInTag(tag, peerPub);
+        return await this.peerInTag(tag, peerPub);
+      };
       const segs = splitPath(path);
       const rootLen = splitPath(jobRoot).length;
       const memo = new Map();
@@ -1208,7 +1407,7 @@
           const t = node.tags[n];
           const law = (t.tag && laws.find((x) => x.tag === t.tag)) || laws[n];
           const tag = (law && law.tag) || t.tag;
-          if (!tag || !(await this.peerInTag(tag, peerPub))) continue;
+          if (!(await tagOk(tag))) continue;
           sawMember = true;
           const eff = clampLaw(law || t, cap);
           const mode = eff && eff.mode;
@@ -1232,7 +1431,7 @@
               const t = dnode.tags[m];
               const law = (t.tag && dlaws.find((x) => x.tag === t.tag)) || dlaws[m];
               const tag = (law && law.tag) || t.tag;
-              if (!tag || !(await this.peerInTag(tag, peerPub))) continue;
+              if (!(await tagOk(tag))) continue;
               dSaw = true;
               const eff = clampLaw(law || t, cap);
               const mode = eff && eff.mode;
@@ -1286,21 +1485,30 @@
           })),
         };
       }
-      const tagged = await this.tagsOf(peerPub);
+      const deniedOnlySys = !!(this._deniedFilter && this._deniedFilter(peerPub));
+      const allTagged = await this.tagsOf(peerPub);
+      const tagged = deniedOnlySys ? allTagged.filter((t) => this._systemTags.has(t)) : allTagged;
       const tagSet = new Set(tagged);
       const cap = await this.capOf(peerPub);
       const index = await this._localTrustIndex();
       const all = await this.allPathTags();
-      const peerHits = (t) => isEveryone(t.tag) || tagSet.has(t.tag);
-      const relevant = new Set();
+      const peerHits = (t) => (!deniedOnlySys && isEveryone(t.tag)) || tagSet.has(t.tag);
+      const directHit = new Set();
       for (const s of all) {
-        if ((s.tags || []).some(peerHits)) relevant.add(s.path);
+        if ((s.tags || []).some(peerHits)) directHit.add(s.path);
+      }
+      // O(L * depth) ancestor + descendant closure instead of O(L^2) pairwise prefix scan.
+      const relevant = new Set(directHit);
+      for (const r of directHit) {
+        let p = parentKey(r);
+        while (p != null) { relevant.add(p); p = p === "" ? null : parentKey(p); }
       }
       for (const s of all) {
-        for (const r of relevant) {
-          if (s.path === r || s.path.startsWith(r + SEP) || r.startsWith(s.path + SEP)) {
-            relevant.add(s.path); break;
-          }
+        if (relevant.has(s.path)) continue;
+        let p = parentKey(s.path);
+        while (p != null) {
+          if (directHit.has(p)) { relevant.add(s.path); break; }
+          p = p === "" ? null : parentKey(p);
         }
       }
       const paths = [];
@@ -1723,7 +1931,7 @@
       if (dir === "req") {
         const cover = advertisedAt(theirPolicy, path);
         if (cover && cover.ok === false) return cover;
-      } else if (opts.scopeTag && !isEveryone(opts.scopeTag)) {
+      } else if (opts.scopeTag && !isEveryone(opts.scopeTag) && peerPub !== this.id.pubHex) {
         if (!(await this.peerInTag(opts.scopeTag, peerPub)))
           return { ok: false, reason: "scope-fence", at: path, tag: opts.scopeTag };
       }

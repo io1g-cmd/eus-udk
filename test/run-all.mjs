@@ -46,7 +46,7 @@ function run(file) {
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });
     child.on("close", (code) => {
-      const failed = /(^|\n)\s*(✖|not ok)\b/.test(out) || (/failed/.test(out) && !/0 failed/.test(out));
+      const failed = /(^|\n)\s*(✖|not ok)\b/.test(out) || (/failed/.test(out) && !/\b0 failed|"failed":0\b/.test(out));
       if (code === 0 && !failed) return resolve({ file, kind: "PASS" });
       const why = OPTIONAL.find((re) => re.test(out));
       if (why) return resolve({ file, kind: "SKIP", why: why.source });

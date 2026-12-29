@@ -23,6 +23,9 @@
 // t = post · gone · heart · touch · ready (a body that was missing has arrived).
 (function __lt_core_topic(){
   const ROOT = ["topic"];
+  const TALK = ".talk";
+  const PRIVATE_ROOTS = new Set(["contact", "key", "activity"]);
+  const BAD_SEG = new Set(["__proto__", "constructor", "prototype", ".", ".."]);
   const POST_RE = /^\d{14}-[0-9a-f]{12}-[0-9a-z]{4}$/;
   const PUB_RE = /^[0-9a-f]{64}$/;
   const MEDIA = ".m";
@@ -61,8 +64,31 @@
   function subjectSeg(title) {
     return String(title || "").replace(/[\n/\\]/g, " ").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 60);
   }
-  function inTopic(segs) { return segs.length >= 2 && segs[0] === ROOT[0] && !segs.includes(MEDIA) && !segs.includes(TOUCH); }
-  function isPostPath(segs) { return inTopic(segs) && segs.length >= 3 && isPost(segs[segs.length - 1]); }
+  function hasBadSeg(segs) { return segs.some((s) => !s || BAD_SEG.has(s) || s.includes("\0") || s.length > 120); }
+  function isPrivate(segs) { return segs.length > 0 && PRIVATE_ROOTS.has(segs[0]); }
+  function homeOf(segs) {
+    if (!Array.isArray(segs) || segs.length < 2 || hasBadSeg(segs)) return null;
+    if (segs.includes(MEDIA) || segs.includes(TOUCH)) return null;
+    if (segs[0] === ROOT[0]) {
+      if (segs.includes(TALK)) return null;
+      return { square: true, len: 2, root: segs.slice(0, 2), subject: segs[1], about: null };
+    }
+    if (isPrivate(segs)) return null;
+    const ti = segs.indexOf(TALK);
+    if (ti < 1 || segs.indexOf(TALK, ti + 1) !== -1) return null;
+    return { square: false, len: ti + 1, root: segs.slice(0, ti + 1), subject: segs[ti - 1], about: segs.slice(0, ti) };
+  }
+  function talkRootOf(about) {
+    const segs = toSegs(about);
+    if (!segs.length || hasBadSeg(segs)) throw new Error("invalid about path");
+    if (isPrivate(segs)) throw new Error("talk is not allowed on private paths");
+    if (segs[0] === ROOT[0] || segs.includes(TALK) || segs.includes(MEDIA) || segs.includes(TOUCH)) {
+      throw new Error("invalid about path");
+    }
+    return [...segs, TALK];
+  }
+  function inTopic(segs) { return !!homeOf(segs); }
+  function isPostPath(segs) { const h = homeOf(segs); return !!h && segs.length > h.len && isPost(segs[segs.length - 1]); }
   function geoOf(v) {
     const g = obj(v);
     const lat = Number(g.lat), lng = Number(g.lng);
@@ -170,10 +196,29 @@
         needs: new Map(), kids: new Map(), stat: new Map(), card: new Map(), stir: new Map(),
         leaders: new Map(), snap: new Map(), roots: null, live: [], scan: null,
         queue: new Map(), flushT: 0, waiting: new Map(), waitT: 0, waitBusy: false,
+        off: null,
       };
       S.set(k, s);
     }
     return s;
+  }
+  /** Local view filter from app state (apps.topic.<pub>=false); never mutates tags, deny, or bonds. */
+  async function hiddenSet(k) {
+    const s = st(k);
+    if (s.off) return s.off;
+    const set = new Set();
+    const p = typeof k.appStatePath === "function" ? k.appStatePath("worldtalk") : null;
+    const j = p && k.db ? await k.db.resolveJSON(p).catch(() => null) : null;
+    const m = j && j.apps && j.apps.topic;
+    if (m && typeof m === "object" && !Array.isArray(m)) {
+      const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+      for (const [pub, v] of Object.entries(m)) {
+        const x = String(pub || "").toLowerCase();
+        if (v === false && x && x !== me) set.add(x);
+      }
+    }
+    s.off = set;
+    return set;
   }
   /** Fetch what the user is looking at, then forget the request. */
   function needSoon(k, segs) {
@@ -225,36 +270,40 @@
     s.stat.delete(key);
     s.card.delete(key);
   }
-  /** Every claim under /topic passes here once, the moment it is stored. */
+  /** Every claim under /topic or <path>/.talk passes here once, the moment it is stored. */
   function onClaim(k, path, pub, rec) {
     const s = st(k);
     const segs = String(path || "").split("\n");
-    if (segs[0] !== ROOT[0]) return;
-    if (segs.length === 2) { if (s.roots) s.roots.add(segs[1]); return; }
+    const isSq = segs[0] === ROOT[0];
+    if (isSq && segs.length === 2) { if (s.roots) s.roots.add(segs[1]); return; }
     const m = segs.indexOf(MEDIA);
     if (m >= 0) return;
     const r = segs.indexOf(TOUCH);
     if (r >= 0) {
       const post = segs.slice(0, r);
+      if (!isPostPath(post)) return;
       forget(s, post);
       emit(k, "touch", post);
       return;
     }
-    if (!isPostPath(segs)) return;
+    const h = homeOf(segs);
+    if (!h || segs.length <= h.len || !isPost(segs[segs.length - 1])) return;
     const seg = segs[segs.length - 1];
     const parent = segs.slice(0, -1);
     forget(s, segs);
-    s.scan = null;
+    if (h.square) s.scan = null;
     if (!String(pub || "").toLowerCase().startsWith(authorPrefix(seg))) { emit(k, "heart", segs); return; }
-    if (s.roots) s.roots.add(segs[1]);
+    if (h.square && s.roots) s.roots.add(segs[1]);
     const ids = s.kids.get(keyOf(parent));
     if (ids) { const i = lowerBound(ids, seg); if (ids[i] !== seg) ids.splice(i, 0, seg); }
     forget(s, parent);
     if (!rec || !rec.hash) { emit(k, "gone", segs); return; }
     const now = Date.now();
-    for (let i = 2; i < segs.length; i++) s.stir.set(keyOf(segs.slice(0, i)), now);
-    s.live.push(segs.slice());
-    if (s.live.length > 600) s.live.splice(0, s.live.length - 600);
+    for (let i = h.len; i < segs.length; i++) s.stir.set(keyOf(segs.slice(0, i)), now);
+    if (h.square) {
+      s.live.push(segs.slice());
+      if (s.live.length > 600) s.live.splice(0, s.live.length - 600);
+    }
     emit(k, "post", segs);
   }
   /** A body we could not show yet: tell the app the moment its bytes are here. */
@@ -385,15 +434,20 @@
   async function glimpse(k, segs) {
     const c = await claimsAt(k, segs);
     if (!c) return null;
+    const h = homeOf(segs);
     const b = obj(await k.blobs.getJSON(c.own.hash).catch(() => null));
     if (!Object.keys(b).length) needSoon(k, segs);
     const m = (Array.isArray(b.media) ? b.media : []).find((x) => x && x.thumb);
-    return {
-      path: segs.slice(), seg: segs[segs.length - 1], subjectSeg: segs[1], depth: segs.length - 2,
+    const out = {
+      path: segs.slice(), seg: segs[segs.length - 1],
+      subjectSeg: h ? (h.about ? h.about.join("/") : segs[1]) : segs[1],
+      depth: h ? segs.length - h.len : segs.length - 2,
       author: { pub: c.own.pub, tid: str(b.from, 80) }, kind: kindOf(b),
       text: str(b.text, 240), subject: str(b.subject, 80), hearts: c.hearts.length,
       thumb: m ? mediaPreview(m).thumb || "" : "",
     };
+    if (h && h.about) out.about = h.about.slice();
+    return out;
   }
   /** The body-side of a card: cached until a claim at the post (or under .r) changes it. */
   async function cardBase(k, segs) {
@@ -403,6 +457,7 @@
     if (hit && Date.now() - hit.at < CARD_MS) return hit.v;
     const x = await statOf(k, segs);
     if (!x) return null;
+    const h = homeOf(segs);
     const body = await k.blobs.getJSON(x.hash).catch(() => null);
     if (!body) { needSoon(k, segs); waitFor(k, segs, x.hash); }
     const b = obj(body);
@@ -410,7 +465,7 @@
     const ids = await kidsOf(k, segs);
     const lastKid = ids.length ? idTs(ids[ids.length - 1]) : 0;
     const out = {
-      path: segs.slice(), seg: x.seg, depth: segs.length - 2, kind,
+      path: segs.slice(), seg: x.seg, depth: h ? segs.length - h.len : segs.length - 2, kind,
       author: { pub: x.pub, tid: str(b.from, 80) },
       ts: Number(b.ts) || x.ts,
       pending: !body,
@@ -450,6 +505,7 @@
     }
     if (isPost(b.follows)) out.follows = (await glimpse(k, [...segs.slice(0, -1), b.follows])) || null;
     if (kind === "question" && out.touch.accepted) out.answer = await glimpse(k, [...segs, out.touch.accepted]);
+    if (h && h.about) out.about = h.about.slice();
     if (body) s.card.set(key, { at: Date.now(), v: out });
     return out;
   }
@@ -487,6 +543,7 @@
   }
   async function level(k, segs, o) {
     const s = st(k);
+    const off = await hiddenSet(k);
     const ids = await kidsOf(k, segs);
     const total = ids.length;
     const cur = cursorOf(o.after);
@@ -501,7 +558,7 @@
         for (const x of stats) {
           i--;
           scanned++;
-          if (x && inScope(o.scope, imps[x.pub])) picked.push(x);
+          if (x && !off.has(x.pub) && inScope(o.scope, imps[x.pub])) picked.push(x);
           if (picked.length >= o.limit) break;
         }
       }
@@ -516,7 +573,7 @@
       for (const id of cand) { const x = await statOf(k, [...segs, id]); if (x) stats.push(x); }
       const imps = await impsOf(k, stats);
       const now = Date.now();
-      const ranked = stats.filter((x) => inScope(o.scope, imps[x.pub]))
+      const ranked = stats.filter((x) => !off.has(x.pub) && inScope(o.scope, imps[x.pub]))
         .map((x) => ({ x, sc: scoreOf(x, imps, now)[o.sort] }))
         .sort((a, b) => b.sc - a.sc).map((r) => r.x);
       s.leaders.set(sk, ranked.slice(0, LEADERS).map((x) => x.seg));
@@ -536,6 +593,8 @@
   /** Subjects: counted from the index, bodies read only for the rows on this page. */
   async function subjects(k, o) {
     const s = st(k);
+    const off = await hiddenSet(k);
+    const offPre = off.size ? new Set([...off].map((p) => p.slice(0, 12))) : null;
     const now = Date.now();
     const pre = k.id.pubHex.slice(0, 12);
     const rows = [];
@@ -549,7 +608,15 @@
         const stats = [];
         for (const id of ids.slice(-24)) stats.push(await statOf(k, [...segs, id]));
         const imps = await impsOf(k, stats);
-        posts = stats.filter((x) => x && inScope(o.scope, imps[x.pub])).length;
+        posts = stats.filter((x) => x && !off.has(x.pub) && inScope(o.scope, imps[x.pub])).length;
+      } else if (offPre) {
+        let vis = 0;
+        for (const id of ids) {
+          if (!offPre.has(authorPrefix(id))) { vis++; continue; }
+          const x = await statOf(k, [...segs, id]);
+          if (x && !off.has(x.pub)) vis++;
+        }
+        posts = vis;
       }
       if (!posts) continue;
       rows.push({ segs, name, posts, last: Math.max(idTs(ids[ids.length - 1]), stirOf(s, segs)) });
@@ -560,7 +627,7 @@
     for (const r of rows.slice(at, at + o.limit)) {
       const ids = await kidsOf(k, r.segs);
       const stats = [];
-      for (const id of ids.slice(-8).reverse()) { const x = await statOf(k, [...r.segs, id]); if (x) stats.push(x); }
+      for (const id of ids.slice(-8).reverse()) { const x = await statOf(k, [...r.segs, id]); if (x && !off.has(x.pub)) stats.push(x); }
       const top = await cards(k, stats);
       const kinds = {};
       for (const c of top) kinds[c.kind] = (kinds[c.kind] || 0) + 1;
@@ -606,9 +673,10 @@
     for (const p of s.live.slice(-200)) add(p);
     const stats = [];
     for (const segs of cand.values()) { const x = await statOf(k, segs); if (x) stats.push(x); }
+    const off = await hiddenSet(k);
     const imps = await impsOf(k, stats);
     const now = Date.now();
-    const pool = stats.filter((x) => inScope(o.scope, imps[x.pub]))
+    const pool = stats.filter((x) => !off.has(x.pub) && inScope(o.scope, imps[x.pub]))
       .map((x) => ({ x, sc: scoreOf(x, imps, now)[o.sort] })).sort((a, b) => b.sc - a.sc).map((r) => r.x);
     const out = [];
     const per = new Map();
@@ -642,8 +710,9 @@
 
   function opts(p) {
     const o = obj(p);
+    const path = o.path ? toSegs(o.path) : (o.about ? talkRootOf(o.about) : ROOT);
     return {
-      path: toSegs(o.path || ROOT),
+      path,
       scope: SCOPES.has(o.scope) ? o.scope : "all",
       sort: SORTS.has(o.sort) ? o.sort : "smart",
       limit: Math.max(1, Math.min(100, Number(o.limit) || PAGE)),
@@ -669,18 +738,37 @@
   }
 
   function mount(k) {
-    if (k.db && k.db.watch) k.db.watch(ROOT, (path, pub, rec) => onClaim(k, path, pub, rec));
+    if (k.db && k.db.watch) {
+      k.db.watch("", (path, pub, rec) => {
+        if (!path) return;
+        const ps = String(path);
+        if (ps !== ROOT[0] && !ps.startsWith(ROOT[0] + "\n") && !ps.includes("\n" + TALK + "\n") && !ps.endsWith("\n" + TALK)) return;
+        onClaim(k, ps, pub, rec);
+      });
+      k.db.watch(["profile"], (path) => {
+        const wp = typeof k.appStatePath === "function" ? k.appStatePath("worldtalk").join("\n") : "";
+        if (!wp || String(path) !== wp) return;
+        const s = st(k);
+        s.off = null;
+        s.snap.clear();
+        s.scan = null;
+        emit(k, "filter", ROOT);
+      });
+    }
     if (k.on) k.on("identity", () => S.delete(k));
     const api = {
       list: (p) => {
         const o = opts(p);
-        if (o.path.length < 1 || o.path[0] !== ROOT[0]) throw new Error("topic.list needs a /topic path");
-        return o.path.length === 1 ? subjects(k, o) : level(k, o.path, o);
+        if (o.path.length === 1 && o.path[0] === ROOT[0]) return subjects(k, o);
+        if (isPrivate(o.path)) throw new Error("talk is not allowed on private paths");
+        if (!inTopic(o.path)) throw new Error("topic.list needs a /topic or /.talk path");
+        return level(k, o.path, o);
       },
       scan: (p) => scan(k, Object.assign(opts(p), { limit: Math.max(1, Math.min(80, Number(obj(p).limit) || 40)) })),
       kinds: () => ({ kinds: Object.keys(KINDS), emoji: EMOJI.slice(), rsvp: RSVP.slice() }),
       async get(p) {
         const segs = toSegs(obj(p).path || p);
+        if (isPrivate(segs)) throw new Error("talk is not allowed on private paths");
         if (!isPostPath(segs)) throw new Error("not a post");
         return card(k, segs);
       },
@@ -697,23 +785,28 @@
       },
       thread(p) {
         const o = opts(p);
-        if (!inTopic(o.path)) throw new Error("topic.thread needs a /topic path");
+        if (isPrivate(o.path)) throw new Error("talk is not allowed on private paths");
+        if (!inTopic(o.path)) throw new Error("topic.thread needs a /topic or /.talk path");
         return thread(k, o.path, o, o.depth);
       },
       /** Ancestors of a post, nearest last; `limit` keeps only the nearest (a branch can be deep). */
       async trail(p) {
         const segs = toSegs(obj(p).path || p);
-        if (!inTopic(segs)) throw new Error("not under /topic");
+        if (isPrivate(segs)) throw new Error("talk is not allowed on private paths");
+        const h = homeOf(segs);
+        if (!h) throw new Error("not under /topic or /.talk");
         const lim = Math.max(1, Math.min(500, Number(obj(p).limit) || 500));
         const out = [];
-        for (let i = Math.max(3, segs.length - lim); i < segs.length; i++) {
+        for (let i = Math.max(h.len + 1, segs.length - lim); i < segs.length; i++) {
           const g = await glimpse(k, segs.slice(0, i));
           if (g) out.push(g);
         }
-        return { subject: segs[1], depth: segs.length - 2, posts: out };
+        const res = { subject: h.about ? h.about.join("/") : segs[1], depth: segs.length - h.len, posts: out };
+        if (h.about) res.about = h.about.slice();
+        return res;
       },
       /**
-       * { kind, subject | parent, follows, text, link {url,title,desc,image,site},
+       * { kind, subject | about | parent, follows, text, link {url,title,desc,image,site},
        *   media [{mime,bytes,dur,name,thumb,w,h,peaks}], + kind fields }
        * follows = a sibling post this one carries on from (same parent, same level).
        */
@@ -734,19 +827,25 @@
         const extra = KINDS[kind].in(Object.assign({}, o, { text, link }), media);
         let parent = o.parent ? toSegs(o.parent) : null;
         let subject = "";
-        if (!parent || parent.length < 2) {
+        if (parent && parent.length) {
+          if (isPrivate(parent)) throw new Error("talk is not allowed on private paths");
+          if (o.subject) subject = str(o.subject, 80);
+        } else if (o.about) {
+          parent = talkRootOf(o.about);
+          if (o.subject) subject = str(o.subject, 80);
+        } else {
           subject = str(o.subject, 80);
           const seg = subjectSeg(subject);
           if (!seg) throw new Error("a new topic needs a subject");
           parent = [...ROOT, seg];
         }
-        if (!inTopic(parent)) throw new Error("parent must be under /topic");
+        if (!inTopic(parent)) throw new Error("parent must be under /topic or /.talk");
         let follows = "";
         if (o.follows) {
           follows = String(o.follows);
           if (!isPost(follows) || !(await kidsOf(k, parent)).includes(follows)) throw new Error("follows must be a post at the same level");
         }
-        const id = String(Date.now()).padStart(14, "0") + "-" + k.id.pubHex.slice(0, 12) + "-" + Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+        const id = String(window.LT.U.tick()).padStart(14, "0") + "-" + k.id.pubHex.slice(0, 12) + "-" + Math.random().toString(36).slice(2, 6).padEnd(4, "0");
         const path = [...parent, id];
         const storeRoot = (window.LT.PATHS && window.LT.PATHS.STORE) || ["store"];
         const storeHome = [...storeRoot, k.id.traceid, k.id.pubHex, "topic", id];
@@ -923,17 +1022,50 @@
         }
         const stats = [];
         for (const segs of found) stats.push(await statOf(k, segs));
+        const off = await hiddenSet(k);
         const scope = SCOPES.has(o.scope) ? o.scope : "all";
-        return { subjects: subjectsHit, posts: (await cards(k, stats.filter(Boolean))).filter((c) => inScope(scope, c.imp)) };
+        return { subjects: subjectsHit, posts: (await cards(k, stats.filter(Boolean))).filter((c) => !off.has(c.author.pub) && inScope(scope, c.imp)) };
       },
-      /** Who sees my Topics: friends (default) or anyone who asks (public, passive). */
-      async audience() {
-        const scope = await k.trust.pathTagsFor(ROOT);
+      /** Who sees my Topics (or a node's .talk): friends/inherited (default) or anyone who asks (public, passive). */
+      async audience(p) {
+        const o = obj(p);
+        const target = o.about ? talkRootOf(o.about) : ROOT;
+        const scope = await k.trust.pathTagsFor(target);
         return { public: !!(scope && !scope.cut && scope.tags.some((t) => t.tag === "everyone")) };
       },
       async setAudience(p) {
-        const on = !!obj(p).public;
+        const o = obj(p);
+        const target = o.about ? talkRootOf(o.about) : ROOT;
+        const on = !!o.public;
         const law = on ? { mode: "S", freq: 86400, xfer: "L", audit: "O" } : null;
+        if (o.about) {
+          const about = target.slice(0, -1);
+          const key = keyOf(target);
+          const rawStrs = (sc) => (sc && !sc.cut && Array.isArray(sc.raw)
+            ? sc.raw.map((t) => (typeof t === "string" ? t : t && t.raw)).filter(Boolean) : []);
+          const doc = await k.trust.readPolicyDoc().catch(() => ({}));
+          if (on && !Object.prototype.hasOwnProperty.call(doc, key)) {
+            const parentScope = await k.trust.pathTagsFor(about).catch(() => null);
+            const inherited = rawStrs(parentScope);
+            if (inherited.length) {
+              doc[key] = inherited;
+              await k.trust.writePolicyDoc(doc);
+            }
+          }
+          await k.trust.setTagLaw(target, "everyone", law);
+          if (!on) {
+            const curDoc = await k.trust.readPolicyDoc().catch(() => ({}));
+            const parentScope = await k.trust.pathTagsFor(about).catch(() => null);
+            const curList = Array.isArray(curDoc[key]) ? curDoc[key].slice().sort().join("\0") : null;
+            const parList = rawStrs(parentScope).sort().join("\0");
+            if (curList !== null && curList === parList) {
+              delete curDoc[key];
+              await k.trust.writePolicyDoc(curDoc);
+              await k.trust.reconcileDerived();
+            }
+          }
+          return api.audience({ about: o.about });
+        }
         await k.trust.setTagLaw(ROOT, "everyone", law);
         // Overflow words and heavy media live under /store — same audience as the posts they finish.
         const storeRoot = (window.LT.PATHS && window.LT.PATHS.STORE) || ["store"];
@@ -950,7 +1082,7 @@
       many: { hint: "several cards {paths}", sig: "<json>", readOnly: true },
       thread: { hint: "subtree as a list {path, depth, scope, sort}", sig: "<json>", readOnly: true },
       trail: { hint: "ancestors of a post {path, limit}", sig: "<json>", readOnly: true },
-      post: { hint: "{kind, subject|parent, follows, text, link, media, poll|event|place|echo|portal}", sig: "<json>" },
+      post: { hint: "{kind, subject|about|parent, follows, text, link, media, poll|event|place|echo|portal}", sig: "<json>" },
       heart: { hint: "heart / unheart {path, on}", sig: "<json>" },
       touch: { hint: "vote · rsvp · emoji · accept {path, …}", sig: "<json>" },
       remove: { hint: "delete my post {path}", sig: "<json>" },
@@ -958,8 +1090,8 @@
       word: { hint: "full text of a post whose words overflowed to /store {path}", sig: "<json>", readOnly: true },
       person: { hint: "everything known about one person {pub, tid}", sig: "<json>", readOnly: true },
       search: { hint: "subjects and posts {q, scope}", sig: "<json>", readOnly: true },
-      audience: { hint: "are my topics public?", sig: "", readOnly: true },
-      setAudience: { hint: "friends or public {public}", sig: "<json>" },
+      audience: { hint: "are my topics (or {about} node's .talk) public?", sig: "<json>", readOnly: true },
+      setAudience: { hint: "friends or public {public, about?}", sig: "<json>" },
     });
     return ensureLaw(k);
   }
@@ -971,6 +1103,6 @@
     if (doc[ROOT[0]].length) await k.trust.writePolicyDoc(doc);
   }
 
-  window.LT = Object.assign(window.LT || {}, { Topic: { mount, isPost, subjectSeg, KINDS: Object.keys(KINDS) } });
+  window.LT = Object.assign(window.LT || {}, { Topic: { mount, isPost, isPostPath, inTopic, homeOf, talkRootOf, isPrivate, TALK, subjectSeg, KINDS: Object.keys(KINDS) } });
   if (window.LT && LT.registerSource) LT.registerSource("core/topic.js", __lt_core_topic);
 })();

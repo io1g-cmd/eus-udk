@@ -15,7 +15,8 @@
         const home = this.trust.home();
         const mine = segs.length > home.length && home.every((s, i) => segs[i] === s);
         if (mine) {
-          if (segs[home.length] === (window.LT.TO_SEG || "to")) this.trust.invalidateTagIndex();
+          // What setPeer is writing right now is already in the index; only news from elsewhere empties it.
+          if (segs[home.length] === (window.LT.TO_SEG || "to")) { if (!(this.trust._writing && this.trust._writing.has(segs.join("\n")))) this.trust.invalidateTagIndex(); }
           else if (segs.length === home.length + 1 && segs[home.length] === "tag") this.trust.invalidatePolicy();
         }
         for (const w of this._watchers) if (path === w.path || path.startsWith(w.path + "\n") || w.path === "") {

@@ -12,6 +12,7 @@ const clip = (s, n) => { const t = String(s == null ? "" : s); return t.length >
 function esc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 }
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
 
 if (tgt.agent) return runAgent(String(tgt.agent));
 if (tgt.service) return;
@@ -464,8 +465,8 @@ container.innerHTML = `
     bd.className = "mi-bd";
     if (view === "agent") return paintAgent();
     if (view === "new") return paintNew();
-    hd.innerHTML = `<b>MI</b><span class="sub">Agents that live in EUS</span>`;
-    paintNav([["agents", "Agents"], ["endpoints", "Endpoints"]], view, (k) => show(k));
+    hd.innerHTML = `<b>MI</b><span class="sub">${esc(tr("Agents that live in EUS", "住在 EUS 裡的代理", "住在 EUS 里的代理"))}</span>`;
+    paintNav([["agents", tr("Agents", "代理", "代理")], ["endpoints", tr("Endpoints", "端點", "端点")]], view, (k) => show(k));
     if (view === "endpoints") return paintEndpoints();
     return paintAgents();
   }

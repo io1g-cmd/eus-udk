@@ -549,10 +549,29 @@
         kids: new Map(), touch: new Map(), dup: new Map(), rep: new Map(), waiting: new Map(), needs: new Map(),
         assoc: new Map(), assocT: 0, queue: new Map(), flushT: 0, waitT: 0, waitBusy: false, sweepT: 0, ready: null, focus: null,
         duty: null, here: null, skip: null, autoAt: 0, loaded: false, menuT: 0, pend: new Map(), actLater: new Map(), byOf: new Map(),
+        off: null,
       };
       S.set(k, s);
     }
     return s;
+  }
+  /** Local view filter from app state (apps.market.<pub>=false); never mutates tags, deny, or bonds. */
+  async function hiddenSet(k) {
+    const s = st(k);
+    if (s.off) return s.off;
+    const set = new Set();
+    const p = typeof k.appStatePath === "function" ? k.appStatePath("worldtalk") : null;
+    const j = p && k.db ? await k.db.resolveJSON(p).catch(() => null) : null;
+    const m = j && j.apps && j.apps.market;
+    if (m && typeof m === "object" && !Array.isArray(m)) {
+      const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+      for (const [pub, v] of Object.entries(m)) {
+        const x = String(pub || "").toLowerCase();
+        if (v === false && x && x !== me) set.add(x);
+      }
+    }
+    s.off = set;
+    return set;
   }
   async function notice(k, id, e, title, body) {
     const nsvc = k._svc && k._svc.get("notify");
@@ -1074,6 +1093,7 @@
    */
   async function matchFor(k, q, o) {
     const s = st(k);
+    const off = await hiddenSet(k);
     const now = Date.now();
     const want = q.body.side === "ask" ? "offer" : "ask";
     const qv = expand(s, q.tf);
@@ -1087,6 +1107,7 @@
     for (const key of cand) {
       const e = s.idx.get(key);
       if (!e || !live(e, now) || e.body.side !== want || e.key === q.key) continue;
+      if (e.pub !== k.id.pubHex && off.has(e.pub)) continue;
       if (e.pub === k.id.pubHex && !o.mine) continue;
       const x = fitOne(s, q, qv, e);
       if (x) pre.push(x);
@@ -1672,6 +1693,7 @@
   /** Requests for quote I could answer: goods asks naming one of my offers, or fitting my goods. */
   async function rfq(k) {
     const s = st(k);
+    const off = await hiddenSet(k);
     const me = k.id.pubHex;
     const now = Date.now();
     const mine = [...(s.byAuthor.get(me) || [])].map((x) => s.idx.get(x))
@@ -1679,7 +1701,7 @@
     const keys = new Set(mine.map((e) => e.key));
     const hits = new Map();
     for (const e of s.idx.values()) {
-      if (!e.parent && e.pub !== me && e.body.side === "ask" && e.body.kind === "goods" && live(e, now) && e.body.re && keys.has(keyOf(e.body.re))) hits.set(e.key, e);
+      if (!e.parent && e.pub !== me && !off.has(e.pub) && e.body.side === "ask" && e.body.kind === "goods" && live(e, now) && e.body.re && keys.has(keyOf(e.body.re))) hits.set(e.key, e);
     }
     for (const o of mine.slice(0, 10)) {
       for (const h of await matchFor(k, o, { limit: 30 })) {
@@ -2403,6 +2425,7 @@
   /** Where the asks are around me, by role and by spot — local demand off this device's own copy of the square. */
   async function heat(k, p) {
     const s = st(k);
+    const off = await hiddenSet(k);
     const o = obj(p);
     const at = geoOf(o.at, false) || s.here;
     const lim = num(o.km, 0.5, 500) || 10;
@@ -2410,7 +2433,7 @@
     const roles = new Map(), spots = new Map();
     let total = 0, remote = 0;
     for (const e of s.idx.values()) {
-      if (!live(e, now) || e.body.side !== "ask" || !isWork(e.body) || e.pub === k.id.pubHex || dealOf(s, e)) continue;
+      if (!live(e, now) || e.body.side !== "ask" || !isWork(e.body) || e.pub === k.id.pubHex || off.has(e.pub) || dealOf(s, e)) continue;
       const g = pickupOf(e.body);
       if (!g) remote++;
       else if (at && km(at, g) > lim) continue;
@@ -2615,6 +2638,7 @@
   async function feed(k, p) {
     const o = obj(p);
     const s = st(k);
+    const hidden = await hiddenSet(k);
     const now = Date.now();
     const near = geoOf(o.near, false);
     const radiusKm = num(o.km, 0.5, 20000) || 25;
@@ -2624,6 +2648,7 @@
     const pool = [];
     for (const e of s.idx.values()) {
       if (!live(e, now)) continue;
+      if (e.pub !== k.id.pubHex && hidden.has(e.pub)) continue;
       if (o.side && e.body.side !== o.side) continue;
       if (o.role && e.body.role !== o.role && !(e.body.roles || []).some((r) => r.role === o.role)) continue;
       if ((o.kind && e.body.kind !== o.kind) || (o.by && e.pub !== o.by) || (o.cond && e.body.cond !== o.cond)) continue;
@@ -2670,9 +2695,10 @@
    * What people on the square call places — a pin's own name ("火星東城"), a duty area, the city a
    * device put on its pin — with where each sits, how spread out it is and how often it is used.
    */
-  function places(k, p) {
+  async function places(k, p) {
     const o = obj(p);
     const s = st(k);
+    const off = await hiddenSet(k);
     const at = geoOf(o.at, false);
     const lim = num(o.km, 1, 20000) || 1000;
     const now = Date.now();
@@ -2688,6 +2714,7 @@
     };
     for (const e of s.idx.values()) {
       if (!live(e, now)) continue;
+      if (e.pub !== k.id.pubHex && off.has(e.pub)) continue;
       for (const g of [e.body.at, e.body.route && e.body.route.a, e.body.route && e.body.route.b]) {
         if (!g) continue;
         if (g.label) add(g, g.label, "place", e.pub);
@@ -2838,6 +2865,12 @@
     if (k.db && k.db.watch) {
       k.db.watch(ROOT, (path, pub, rec) => onClaim(k, path, pub, rec));
       k.db.watch(["profile"], (path, pub, rec) => {
+        const wp = typeof k.appStatePath === "function" ? k.appStatePath("worldtalk").join("\n") : "";
+        if (wp && String(path) === wp) {
+          st(k).off = null;
+          emit(k, "filter", wp);
+          return;
+        }
         const segs = String(path).split("\n");
         const at = segs.indexOf(DEAL);
         if (at === 6 && segs.length >= 8) {

@@ -57,6 +57,9 @@ Everything that touches data, peers or devices is **async**. Results are plain d
 |---|---|
 | `kernel.id` · `kernel.app` · `kernel.config` · `kernel.env` | Snapshots, kept fresh by the OS. `app = { path, name, hash }`. `env = { kb, native, phone, gpu }` · `gpu = { webgl2, webgpu }` |
 | `kernel.call(ref, params)` | Any published service (`people.*`, `net.*`, `shell.*`, `notify.*`, other apps …) |
+| `kernel.call("relation.open", { who?, circle?, at?, title? })` | The system's own panel for people, circles and what they may exchange — like a file picker, for relations. `who` = `{ tid, pub }` or a list, `at` = the realms your app is about. The person signs or closes it; you get `{ changed, batch }` |
+| `kernel.call("relation.pick", { title?, many?, circle? })` | The system's list of people → `[{ tid, pub, name }]` or `null`. Your app sees only who was chosen |
+| `relation.circle` · `relation.preview` · `relation.apply` · `relation.undo` | The same acts without a screen (ops, MI, any helper). An app that is not part of the system asks for *People & circles* once |
 | `kernel.db.*` | `resolve*`, `write*`, `remove`, `list`, `meta`, `inspect`, … · `db.watch(path, cb)` → `off()` |
 | `kernel.on(ev, cb)` → `off()` | `post` (`{ claim, msg, notify, from }`), `identity`, `install`, `bg`, `svc`, `config`, `geo.pos`, `keyboard` (`{ kb }`) |
 | `kernel.svc(name, api, docs)` | Publish **one** namespace = your app name (`hub/foo` → `foo`). Others reach it with `kernel.call("foo.x")` |

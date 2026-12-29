@@ -7,6 +7,7 @@ const PROFILE = (LT.PATHS && LT.PATHS.PROFILE) || ["profile"];
 const ME = kernel.id.pubHex;
 const $ = (sel) => container.querySelector(sel);
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
 const TABS = [["keys", "Keys"], ["mesh", "Mesh"], ["device", "Devices"], ["inbox", "Inbox"], ["agents", "Agents"], ["people", "Others"], ["kinds", "Kinds"]];
 const KIND_INFO = {
   notify: ["Inbox", "Notices for you. Always on."],
@@ -165,7 +166,7 @@ container.innerHTML = `<style>
 </style>
 <div class="ac">
   <div class="ac-hd"><b>Key &amp; Activity</b><small id="ac-dev"></small><span class="sp"></span><button type="button" class="ac-btn" id="ac-now" aria-label="refresh">↻</button></div>
-  <div class="ac-tabs" id="ac-tabs">${TABS.map(([k, l]) => `<button type="button" data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>
+  <div class="ac-tabs" id="ac-tabs">${TABS.map(([k, l]) => `<button type="button" data-tab="${k}" class="${k === tab ? "on" : ""}">${tr(l, ({ Keys: "鑰匙", Mesh: "網格", Devices: "裝置", Inbox: "收件匣", Agents: "代理", Others: "其他人", Kinds: "種類" })[l] || l, ({ Keys: "钥匙", Mesh: "网格", Devices: "设备", Inbox: "收件箱", Agents: "代理", Others: "其他人", Kinds: "种类" })[l] || l)}</button>`).join("")}</div>
   <div class="ac-bd" id="ac-bd"></div>
 </div>`;
 const root = $(".ac");

@@ -122,11 +122,16 @@ class MemBackend {
     if (!this._sorted) this._sorted = [...this._m.keys()].sort();
     return this._sorted;
   }
+  _lower(ks, lo) {
+    let l = 0, r = ks.length;
+    while (l < r) { const m = (l + r) >>> 1; if (ks[m] < lo) l = m + 1; else r = m; }
+    return l;
+  }
   _range(lo, hi) {
     const ks = this._keys();
     if (lo == null) return ks;
     const out = [];
-    for (const k of ks) if (k >= lo && k <= hi) out.push(k);
+    for (let i = this._lower(ks, lo); i < ks.length && ks[i] <= hi; i++) out.push(ks[i]);
     return out;
   }
   async get(key) {
@@ -136,9 +141,10 @@ class MemBackend {
     return this._m.has(key);
   }
   async firstKey(lo, hi) {
-    if (lo == null) return this._keys()[0];
-    for (const k of this._keys()) if (k >= lo && k <= hi) return k;
-    return undefined;
+    const ks = this._keys();
+    if (lo == null) return ks[0];
+    const i = this._lower(ks, lo);
+    return i < ks.length && ks[i] <= hi ? ks[i] : undefined;
   }
   async putMany(entries) {
     // Compute projected size first so a single oversized batch fails atomically.

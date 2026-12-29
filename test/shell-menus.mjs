@@ -1,10 +1,12 @@
 // node test/shell-menus.mjs — Start move picker, reorder, desktop menu, login footer, create busy state.
+import { fileURLToPath } from "url";
 import { readFileSync, mkdirSync, statSync } from "fs";
 import { createServer } from "http";
 import { join, extname } from "path";
 import { chromium } from "../tools/node_modules/playwright/index.mjs";
 
 const root = new URL("..", import.meta.url);
+const rootDir = fileURLToPath(root);
 const src = readFileSync(new URL("../hub/engine/shell.js", import.meta.url), "utf8");
 const body = src.slice(src.indexOf("{") + 1, src.lastIndexOf("}"));
 const uiSrc = readFileSync(new URL("../core/ui.js", import.meta.url), "utf8");
@@ -297,8 +299,8 @@ try {
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   const u = decodeURIComponent((req.url || "/").split("?")[0]);
-  const p = join(root.pathname, u === "/" ? "index.html" : u.replace(/^\//, ""));
-  if (!p.startsWith(root.pathname)) { res.writeHead(403); res.end(); return; }
+  const p = join(rootDir, u === "/" ? "index.html" : u.replace(/^\//, ""));
+  if (!p.startsWith(rootDir)) { res.writeHead(403); res.end(); return; }
   try {
     if (statSync(p).isDirectory()) { res.writeHead(403); res.end(); return; }
     res.writeHead(200, { "content-type": types[extname(p)] || "application/octet-stream" });
@@ -309,24 +311,26 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = "http://127.0.0.1:" + server.address().port + "/";
 const gate = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US" });
 const gerr = [];
-gate.on("pageerror", (e) => gerr.push(e.message));
+// hub/glass.js is a link file; where links are not kept it is only a path, and says so once.
+gate.on("pageerror", (e) => { if (!/regular expression flags/.test(e.message)) gerr.push(e.message); });
 try {
   await gate.goto(origin, { waitUntil: "domcontentloaded" });
   await gate.waitForSelector("#g-build");
   await gate.waitForFunction(() => /ABI\s+\d+/.test(document.getElementById("g-build").textContent || ""));
   const line = await gate.locator("#g-build").innerText();
-  ok(/Electronic United System · PoC 2 · build web · ABI \d+/.test(line), "login footer: " + line);
+  ok(/Electronic United System · PoC 2\.1 · build web · ABI \d+/.test(line), "login footer: " + line);
   const pe = await gate.evaluate(() => getComputedStyle(document.getElementById("g-build")).pointerEvents);
   ok(pe === "none", "login footer is not interactive");
   for (const [w, h] of SIZES) {
     await gate.setViewportSize({ width: w, height: h });
     await gate.waitForTimeout(30);
     const box = await gate.evaluate(() => {
+      document.getElementById("go").scrollIntoView({ block: "nearest" });
       const f = document.getElementById("g-build").getBoundingClientRect();
-      const c = document.getElementById("gate").getBoundingClientRect();
-      return { fy: f.bottom, cy: c.top, fx: f.left, fw: f.width, cw: c.width };
+      const c = document.getElementById("go").getBoundingClientRect();
+      return { fy: f.top, cy: c.bottom, fx: f.left, fw: f.width, cw: c.width };
     });
-    ok(box.fy <= box.cy + 1, w + " footer sits above the card");
+    ok(box.fy >= box.cy - 1, w + " the version line never covers the button");
     await gate.screenshot({ path: shot + "/login-footer-" + w + ".png" });
   }
   await gate.setViewportSize({ width: 390, height: 844 });

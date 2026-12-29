@@ -1,7 +1,7 @@
 // node test/foundation-boundary.mjs — core stays free of foundation code; voters switch a procedure version.
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { dirname, join, isAbsolute } from "path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 globalThis.window = globalThis;
@@ -36,7 +36,7 @@ ok(!/foundation/i.test(readFileSync(join(root, "core/gate.js"), "utf8")), "the g
 function walk(dir, out) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
+    if (statSync(p).isDirectory()) { if (name !== "lang") walk(p, out); } // sys/lang holds words, not code
     else if (/\.(js|html|mjs)$/.test(name)) out.push(p);
   }
 }
@@ -69,10 +69,16 @@ function residue(text) {
     .replace(/_foundationHome/g, "")
     .replace(/UK_FOUNDATION/g, "")
     .replace(/from\.foundation/g, "")
-    .replace(/legal foundation/gi, "");
+    .replace(/legal foundation/gi, "")
+    // Entrance presets name which foundation a new identity starts with: a field and its label, no host code.
+    .replace(/\b[dp]\.foundation\b/g, "")
+    .replace(/\bfoundation: (?:f|null)\b/g, "")
+    .replace(/data-ta?="Foundation"/g, "")
+    .replace(/"Foundation": \["基金會", "基金会"\]/g, "")
+    .replace(/^\/\/.*$/gm, "");
 }
 for (const rel of coreFiles) {
-  const file = rel.startsWith("/") ? rel : join(root, rel);
+  const file = isAbsolute(rel) ? rel : join(root, rel);
   const left = residue(readFileSync(file, "utf8"));
   ok(!/foundation/i.test(left), "core stays clear of foundation: " + file.slice(root.length + 1));
 }

@@ -50,10 +50,21 @@
       // traceid lives on identity (+ vault); contact/<tid>/<pub> is the trust-profile home.
 
       k.p2p = new window.LT.P2P(identity, signalOpts(k.config));
-      k.p2p.onFrame = (peer, h, payload) => k.frames.dispatch(peer, h, payload);
+      k.trust._deniedFilter = (pub) => !!(k.p2p && k.p2p._denyDirect && k.p2p._denyDirect.has(pub));
+      k.p2p._tagAllowed = (pub) => k.trust.hasSystemTag(pub);
+      k.p2p.onFrame = (peer, h, payload) => {
+        // A denied peer wearing a system tag (e.g. bond) may only reach that tag's fast channel
+        // or Port sync (whose policyFor/accessAt is narrowed strictly to system tags + audit veto).
+        const pfx = String((h && h.t) || "").split(".")[0];
+        if (peer && peer.pub && k.p2p._denyDirect && k.p2p._denyDirect.has(peer.pub)) {
+          if (pfx !== "port" && !(pfx === "bond" && k.trust.hasSystemTag(peer.pub, "bond"))) return;
+        }
+        k.frames.dispatch(peer, h, payload);
+      };
       k.frames.on("post", (peer, h, payload) => k._onPostFrame(peer, h, payload));
       k._bindPush(k.p2p);
 
+      k._bus = new Map();
       k.port = new window.LT.Port(k);
       // Reading a /hub body that is not here yet is how it gets fetched (core/node.js).
       k.db.onMiss = (segs, hash) => {
@@ -61,13 +72,16 @@
       };
       k.greet = new window.LT.Greet(k);
       k.p2p.onPeer = (peer) => {
+        if (peer && peer.pub && k.p2p._denyDirect && k.p2p._denyDirect.has(peer.pub)) {
+          if (k.trust.hasSystemTag(peer.pub, "bond") && window.LT.Bond && window.LT.Bond.onPeer) window.LT.Bond.onPeer(k, peer);
+          return;
+        }
         try { k.greet.onAuthed(peer); } catch {}
         k.emit("peer", peer);
       };
       k._svc = new Map();
       k._docs = new Map(); // ns → { _hint?, method → { hint, sig } }
       k._hosts = new Map();
-      k._bus = new Map();
       k._sessionRoot = null;
       k._bgNative = new Map(); // pathKey → { path, name, on, lock, menu, native }
       k._appShelf = new Map(); // pathKey → { metaHash, shelf: string[] }
@@ -91,6 +105,16 @@
       if (window.LT.Trend) window.LT.Trend.mount(k);
       if (window.LT.Market) await window.LT.Market.mount(k);
       if (window.LT.Key) await window.LT.Key.mount(k);
+      if (window.LT.Bond) await window.LT.Bond.mount(k);
+      if (window.LT.Outer) window.LT.Outer.mount(k);
+      if (window.LT.OuterNet) await window.LT.OuterNet.mount(k);
+      if (window.LT.Matter) await window.LT.Matter.mount(k);
+      if (window.LT.Round) await window.LT.Round.mount(k);
+      if (window.LT.Layer) await window.LT.Layer.mount(k);
+      if (window.LT.Relation) window.LT.Relation.mount(k);
+      if (window.LT.Sense) window.LT.Sense.mount(k);
+      if (window.LT.About) window.LT.About.mount(k);
+      if (window.LT.Like) await window.LT.Like.mount(k);
       k._bindSignal(k.p2p);
       await k.startBg();
       if (k.config.portAutoStart) k.port.start();
@@ -98,9 +122,13 @@
       k._mountCarry();
       k._mountMarks();
       if (window.LT.Devices) window.LT.Devices.mount(k);
+      if (window.LT.Mine) await window.LT.Mine.mount(k);
+      if (window.LT.Lang && LT.Lang.mount) await LT.Lang.mount(k);
+      k._watchSyncedConfig();
       k._gcTimer = setInterval(() => {
         k.db.purge({ keepMs: k.config.gcKeepUnclaimedMs }).catch((e) => console.error("gc", e));
       }, 5 * 60 * 1000);
+      if (k._gcTimer && typeof k._gcTimer.unref === "function") k._gcTimer.unref();
       return k;
     }
 
@@ -377,8 +405,8 @@
         retry: () => this.retrySignal(),
         refresh: () => port.refreshJobs(),
         readCaps: (pub) => port.readCaps(pub),
-        deny: (...a) => ({ denyDirect: p2p.deny(a.length === 1 && Array.isArray(a[0]) ? a[0] : a) }),
-        allow: (...a) => ({ denyDirect: p2p.allow(a.length === 1 && Array.isArray(a[0]) ? a[0] : a) }),
+        deny: (...a) => { const d = p2p.deny(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); this.trust.bumpStance(); return { denyDirect: d }; },
+        allow: (...a) => { const d = p2p.allow(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); this.trust.bumpStance(); return { denyDirect: d }; },
         denied: () => p2p.denied(),
         noteNeed: async (hash, pub, path) => { await port.noteNeed(hash, path, pub); return true; },
         policyOf: (pub) => port.policyOf(pub),
@@ -670,7 +698,32 @@
         for (const [root, tags] of Object.entries(defaults)) doc[root] = tags;
         await this.trust.writePolicyDoc(doc, seedOpts);
       }
+      await this._followMoves().catch((e) => console.warn("moves", e));
       await this._seedFoundation();
+    }
+    /** Programs that moved keep their place in this person's menu; what I signed at the old path goes. */
+    async _followMoves() {
+      const LT = window.LT, from = LT._seededFrom || 0; LT._seededFrom = 0;
+      const list = await this.readConfigPart("install");
+      if (!Array.isArray(list)) return;
+      let touched = false;
+      const seen = new Set(), out = [];
+      for (const e of list) {
+        const row = this._normInstall(e), to = toSegs(LT.movedPath(row.path));
+        if (to.join("\n") !== row.path.join("\n")) { row.path = to; delete row.shelf; touched = true; }
+        // Once, when the system itself grew past the version that changed the shelves.
+        const base = to[0] === "hub" ? to.slice(1).join("/") : "";
+        if (from && from < 210 && ["engine/knowledge", "engine/mi", "engine/key"].includes(base) && (!row.shelf || row.shelf.join() === LT.BASE_APP_SHELF.join())) { row.shelf = LT.appShelf(base); touched = true; }
+        const key = row.path.join("\n");
+        if (seen.has(key)) { touched = true; continue; }
+        seen.add(key); out.push(row);
+      }
+      if (touched) await this.writeConfigPart("install", out);
+      for (const [old] of LT.MOVED) {
+        const mine = [];
+        await this.ledger.each(old.join("\n"), (c) => { if (c.hash && c.pub === this.id.pubHex) mine.push(String(c.path).split("\n")); });
+        for (const p of mine) if (old.every((x, i) => p[i] === x)) await this.db.remove(p).catch(() => {});
+      }
     }
 
     _foundationContactKey() { return ["os", "foundation-contact"]; }
@@ -854,7 +907,76 @@
         value = doc;
       }
       if (OVERRIDE_PARTS.has(name)) value = this._overrides(name, value);
+      if (name === "selfMesh") return this.db.writeJSON(this.trust.configPartPath(name), !!value, { explicit: true });
       return this.db.writeJSON(this.trust.configPartPath(name), value);
+    }
+
+    /** Existing identities seeded under the old false default follow the new true default; explicit false stays false. */
+    async _resolveSelfMesh(raw) {
+      if (raw === undefined || raw === null) return CONFIG_DEFAULTS.selfMesh !== false;
+      if (raw !== false) return !!raw;
+      const sm = await this.trust.bestOwn(this.trust.configPartPath("selfMesh")).catch(() => null);
+      if (!sm) return CONFIG_DEFAULTS.selfMesh !== false;
+      if (sm.meta) {
+        const meta = await this.blobs.getJSON(sm.meta).catch(() => null);
+        if (meta && meta.explicit === true) return false;
+      }
+      if (sm.ts <= U.now() - 30 * 86400000) {
+        const refs = [
+          this.trust.policyPath(),
+          this.trust.configPartPath("openwith"),
+          this.trust.configPartPath("menuFolders"),
+          this.trust.configPartPath("prefs"),
+          this.trust.configPartPath("carry"),
+          [...PATHS.SYS_CODE, "boot.abi"],
+        ];
+        for (const p of refs) {
+          const c = await this.trust.bestOwn(p).catch(() => null);
+          if (c && Math.abs((c.ts || 0) - (sm.ts || 0)) <= 5000) return true;
+        }
+      }
+      return false;
+    }
+
+    /** Refresh runtime config when another own device syncs a newer signed config part. Local wire & secrets stay untouched. */
+    _watchSyncedConfig() {
+      const waitHashes = new Set();
+      let timer = 0;
+      const refresh = () => {
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = 0;
+          if (!this.id) return;
+          const prev = this.config ? U.canon(this.config) : "";
+          this.resolveConfig().then((next) => {
+            if (!this.id) return;
+            const changed = U.canon(next) !== prev;
+            this.config = next;
+            this._applyConfigToCore();
+            if (changed) this.emit("config", this.config);
+          }).catch(() => {});
+        }, 60);
+        if (timer && typeof timer.unref === "function") timer.unref();
+      };
+      const onCfg = (path, pub, rec) => {
+        if (!this.id || pub !== this.id.pubHex || !rec || !rec.hash) return;
+        if (!this.trust.isConfigPath(path)) return;
+        this.blobs.has(rec.hash).then((has) => {
+          if (has) refresh();
+          else waitHashes.add(rec.hash);
+        }).catch(() => {});
+      };
+      this._cfgWatchOffs = [
+        this.db.watch([...this.trust.home(), "config"], onCfg),
+        this.db.watch([...this.trust.profileHome(), "config"], onCfg),
+      ];
+      if (this.blobs && this.blobs.onStored) {
+        this._cfgWatchOffs.push(this.blobs.onStored((hash) => {
+          if (!waitHashes.has(hash)) return;
+          waitHashes.delete(hash);
+          refresh();
+        }));
+      }
     }
 
     /**
@@ -975,7 +1097,8 @@
         if (v === undefined) throw new Error("unsigned config missing: " + name);
         return v;
       };
-      const selfMesh = await need("selfMesh");
+      const rawSelfMesh = await this.readConfigPart("selfMesh").catch(() => undefined);
+      const selfMesh = await this._resolveSelfMesh(rawSelfMesh);
       const signedSignal = await need("signal");
       const signal = this._pickPart("signal", signedSignal);
       // A tree that only pinned signalUrl keeps that one server. signals is opt-in.
@@ -1004,7 +1127,7 @@
         if (k === "menuFolders") v = (v || []).map((s) => this._normMenuFolder(s)).filter((s) => s.length);
         desk[k] = v;
       }
-      const local = window.LT.Wire.load(this.id.pubHex);
+      const local = this._localWire ? Object.assign({}, this._localWire) : window.LT.Wire.load(this.id.pubHex);
       if (!DEVICE_PRESETS[local.device]) throw new Error("unknown device: " + local.device);
       return Object.assign({}, DEVICE_PRESETS[local.device], local, port, signal, prefs, {
         selfMesh: !!selfMesh,
@@ -1214,6 +1337,10 @@
       try { if (this._pushRosterT) clearTimeout(this._pushRosterT); } catch {}
       try { if (this._gcTimer) clearInterval(this._gcTimer); } catch {}
       this._gcTimer = 0;
+      try { if (this._cfgWatchOffs) for (const off of this._cfgWatchOffs) off(); } catch {}
+      this._cfgWatchOffs = null;
+      try { if (window.LT.Activity && LT.Activity.stop) LT.Activity.stop(this); } catch {}
+      try { if (this.port && this.port.live) this.port.live.stop(); } catch {}
       try { if (this.port && this.port.running) this.port.stop(); } catch {}
       try { if (this.p2p && this.p2p._helloTimer) clearInterval(this.p2p._helloTimer); } catch {}
       try { if (this.p2p && this.p2p.signal) this.p2p.signal.close(); } catch {}
@@ -1391,7 +1518,8 @@
       const out = [];
       for (const e of rows) {
         const shelf = Array.isArray(e.shelf) ? e.shelf.slice() : await this._appShelfSegs(e.path);
-        out.push(Object.assign({}, e, { shelf }));
+        const name = window.LT.appLabel ? LT.appLabel(e.name, e.path) : e.name;
+        out.push(Object.assign({}, e, { shelf, name }));
       }
       return out;
     }
@@ -2010,8 +2138,19 @@
       try { if (this.p2p && this.p2p._helloTimer) clearInterval(this.p2p._helloTimer); } catch {}
       this.p2p = new window.LT.P2P(this.id, signalOpts(this.config));
       this._bindPush(this.p2p);
-      this.p2p.onFrame = (peer, h, payload) => this.frames.dispatch(peer, h, payload);
+      this.p2p._tagAllowed = (pub) => this.trust.hasSystemTag(pub);
+      this.p2p.onFrame = (peer, h, payload) => {
+        const pfx = String((h && h.t) || "").split(".")[0];
+        if (peer && peer.pub && this.p2p._denyDirect && this.p2p._denyDirect.has(peer.pub)) {
+          if (pfx !== "port" && !(pfx === "bond" && this.trust.hasSystemTag(peer.pub, "bond"))) return;
+        }
+        this.frames.dispatch(peer, h, payload);
+      };
       this.p2p.onPeer = (peer) => {
+        if (peer && peer.pub && this.p2p._denyDirect && this.p2p._denyDirect.has(peer.pub)) {
+          if (this.trust.hasSystemTag(peer.pub, "bond") && window.LT.Bond && window.LT.Bond.onPeer) window.LT.Bond.onPeer(this, peer);
+          return;
+        }
         try { this.greet && this.greet.onAuthed(peer); } catch {}
         this.emit("peer", peer);
       };
@@ -2381,6 +2520,7 @@
     // every other program runs sandboxed (LT.Sandbox) and reaches the kernel through LT.Gate.
     // An agent path (/hub/mi/<id>) runs the /hub/mi program under the agent's own identity.
     async run(programPath, container, target) {
+      programPath = window.LT.movedPath(programPath);
       programPath = toSegs(programPath);
       if (!(await this.canRun(programPath))) throw new Error("only runnable /hub programs may run");
       if (window.LT.Pkg && this.local) window.LT.Pkg.noteRun(this, programPath).catch(() => {});

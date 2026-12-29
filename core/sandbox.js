@@ -5,7 +5,7 @@
 (function __lt_core_sandbox(){
   // Pure libraries a guest may use locally (no stores, no network, no key).
   const GUEST_MODULES = [
-    "linetree.js", "sys/paths.js", "core/util.js", "core/trust.js", "core/carry.js",
+    "linetree.js", "sys/paths.js", "sys/lang.js", "core/util.js", "core/trust.js", "core/carry.js",
     "core/pathdb.js", "core/node.js", "core/wire.js", "core/ui.js", "core/qr.js", "core/sign.js", "core/mapkit.js", "core/place.js",
   ];
   const SANDBOX = "allow-scripts allow-forms allow-modals allow-downloads";
@@ -28,6 +28,7 @@
         for (const rel of GUEST_MODULES) {
           let src = await k.db.resolveText([...sys, ...rel.split("/")]).catch(() => undefined);
           if (!src && LT.SOURCES) src = LT.SOURCES[rel];
+          if (!src && LT.fetchLocal) src = await LT.fetchLocal(rel);
           if (!src) throw new Error("guest module missing: " + rel);
           out.push(src);
         }
@@ -411,6 +412,7 @@
       target: packTarget(g, spec.target),
       id: { pubHex: k.id.pubHex, traceid: k.id.traceid },
       config: k.config, env: env(spec.container), ops: LT.Gate.opNames(),
+      lang: LT.Lang && LT.Lang.snapshot ? LT.Lang.snapshot() : null,
     };
     const ready = new Promise((resolve, reject) => { g.onReady = resolve; g.onFail = reject; });
     const timer = setTimeout(() => g.onFail(new Error(app.name + " did not start")), BOOT_TIMEOUT_MS);
@@ -616,6 +618,7 @@
       for (const src of m.modules || []) {
         try { (0, eval)(src); } catch (e) { console.error("guest module", e); }
       }
+      if (window.LT.Lang && LT.Lang.adopt && m.lang) LT.Lang.adopt(m.lang);
       if (window.LT.QR) delete window.LT.QR.svg;
       K = makeKernel(m);
       const container = document.getElementById("lt-app");

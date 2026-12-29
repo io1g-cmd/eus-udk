@@ -806,9 +806,18 @@
   function mount(k) {
     const s = st(k);
     if (k.db && k.db.watch) k.db.watch(ROOT, (path, pub, rec) => { onClaim(k, path, pub, rec).catch(() => {}); });
+    if (k.blobs && k.blobs.onStored) {
+      s.unblob = k.blobs.onStored(() => {
+        if (s.wait.size) sweep(k).catch(() => {});
+      });
+    }
     if (k.db) k.db.lens = (segs, v) => lens(k, segs, v);
     if (k.on) {
-      k.on("identity", () => S.delete(k));
+      k.on("identity", () => {
+        clearTimeout(s.tagT); clearTimeout(s.expT); clearInterval(s.sweepT);
+        if (s.unblob) s.unblob();
+        S.delete(k);
+      });
       k.on("peer", (peer) => { askPeer(k, peer).catch(() => {}); });
     }
     if (k.frames) k.frames.on("key", (peer, h) => { onFrame(k, peer, h).catch(() => {}); });

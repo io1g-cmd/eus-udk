@@ -3,6 +3,8 @@ LT.registerApp("engine/shell", function (kernel, container, LT, target) {
 // SHELL_DOCS is the shell.* brief; svc() merges docs on re-register (stub → full UI).
 if (LT.theme && LT.theme.apply) LT.theme.apply();
 const { U, DEFAULTS } = LT;
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
+const shown = (name, path) => (LT.appLabel ? LT.appLabel(name, path) : (name || (path && path[path.length - 1]) || "app"));
 const FILER = (DEFAULTS && DEFAULTS.filerPath) || ["hub", "engine", "filer"];
 const SHELL_PATH = (DEFAULTS && DEFAULTS.shellPath) || ["hub", "engine", "shell"];
 const PORT_PATH = (DEFAULTS && DEFAULTS.portPath) || ["hub", "engine", "port"];
@@ -788,37 +790,37 @@ container.innerHTML = `
 <div class="sh-ctx" id="sh-ctx"></div>
 `;
 
-const TAB_MENU = `
-  <button type="button" data-a="float" title="Float">▢ <span>Float</span></button>
-  <button type="button" data-a="fill" title="Full screen">⛶ <span>Full screen</span></button>
-  <button type="button" data-a="min" title="Minimize"><span class="ico-min" aria-hidden="true"></span> <span>Minimize</span></button>
-  <button type="button" data-a="down" title="Hide"><span class="ico-min" aria-hidden="true"></span> <span>Hide</span></button>
-  <button type="button" data-a="x" title="Close">✕ <span>Close</span></button>
+const TAB_MENU = () => `
+  <button type="button" data-a="float" title="${tr("Float", "浮動", "浮动")}">▢ <span>${tr("Float", "浮動", "浮动")}</span></button>
+  <button type="button" data-a="fill" title="${tr("Full screen", "全螢幕", "全屏")}">⛶ <span>${tr("Full screen", "全螢幕", "全屏")}</span></button>
+  <button type="button" data-a="min" title="${tr("Minimize", "縮到最小", "缩到最小")}"><span class="ico-min" aria-hidden="true"></span> <span>${tr("Minimize", "縮到最小", "缩到最小")}</span></button>
+  <button type="button" data-a="down" title="${tr("Hide", "隱藏", "隐藏")}"><span class="ico-min" aria-hidden="true"></span> <span>${tr("Hide", "隱藏", "隐藏")}</span></button>
+  <button type="button" data-a="x" title="${tr("Close", "關閉", "关闭")}">✕ <span>${tr("Close", "關閉", "关闭")}</span></button>
 `;
-const MENU_APP_CTX = `
-  <button type="button" data-a="float" title="Float">▢ <span>Float</span></button>
-  <button type="button" data-a="access" title="Access and records">⚙ <span>Access & records</span></button>
-  <button type="button" data-a="move" title="Move to folder">↗ <span>Move to folder…</span></button>
-  <button type="button" data-a="unpin" title="Uninstall">✕ <span>Uninstall</span></button>
-  <button type="button" data-a="unpin-del" title="Uninstall and delete hub">⌫ <span>Uninstall + delete</span></button>
+const MENU_APP_CTX = () => `
+  <button type="button" data-a="float" title="${tr("Float", "浮動", "浮动")}">▢ <span>${tr("Float", "浮動", "浮动")}</span></button>
+  <button type="button" data-a="access" title="${tr("Access and records", "權限與記錄", "权限与记录")}">⚙ <span>${tr("Access & records", "權限與記錄", "权限与记录")}</span></button>
+  <button type="button" data-a="move" title="${tr("Move to folder", "移到資料夾", "移到文件夹")}">↗ <span>${tr("Move to folder…", "移到資料夾…", "移到文件夹…")}</span></button>
+  <button type="button" data-a="unpin" title="${tr("Uninstall", "解除安裝", "卸载")}">✕ <span>${tr("Uninstall", "解除安裝", "卸载")}</span></button>
+  <button type="button" data-a="unpin-del" title="${tr("Uninstall and delete hub", "解除安裝並刪除", "卸载并删除")}">⌫ <span>${tr("Uninstall + delete", "解除安裝並刪除", "卸载并删除")}</span></button>
 `;
-const MENU_SHELF_CTX = `
-  <button type="button" data-a="mkdir" title="New folder">＋ <span>New folder</span></button>
-  <button type="button" data-a="rename" title="Rename">✎ <span>Rename</span></button>
-  <button type="button" data-a="rmdir" title="Remove folder">⌫ <span>Remove folder</span></button>
+const MENU_SHELF_CTX = () => `
+  <button type="button" data-a="mkdir" title="${tr("New folder", "新資料夾", "新文件夹")}">＋ <span>${tr("New folder", "新資料夾", "新文件夹")}</span></button>
+  <button type="button" data-a="rename" title="${tr("Rename", "重新命名", "重命名")}">✎ <span>${tr("Rename", "重新命名", "重命名")}</span></button>
+  <button type="button" data-a="rmdir" title="${tr("Remove folder", "移除資料夾", "移除文件夹")}">⌫ <span>${tr("Remove folder", "移除資料夾", "移除文件夹")}</span></button>
 `;
-const MENU_ROOT_CTX = `
-  <button type="button" data-a="mkdir" title="New folder">＋ <span>New folder</span></button>
+const MENU_ROOT_CTX = () => `
+  <button type="button" data-a="mkdir" title="${tr("New folder", "新資料夾", "新文件夹")}">＋ <span>${tr("New folder", "新資料夾", "新文件夹")}</span></button>
 `;
-const DESK_CTX = `
-  <button type="button" data-a="settings" title="Settings">⚙ <span>Settings</span></button>
-  <button type="button" data-a="reload" title="Reload shell">↻ <span>Reload shell</span></button>
+const DESK_CTX = () => `
+  <button type="button" data-a="settings" title="${tr("Settings", "設定", "设置")}">⚙ <span>${tr("Settings", "設定", "设置")}</span></button>
+  <button type="button" data-a="reload" title="${tr("Reload shell", "重新載入介面", "重新载入界面")}">↻ <span>${tr("Reload shell", "重新載入介面", "重新载入界面")}</span></button>
 `;
-const FLOAT_CTX = `
-  <button type="button" data-a="dock" title="Dock">− <span>Dock</span></button>
-  <button type="button" data-a="big" title="Large">□ <span>Large</span></button>
-  <button type="button" data-a="fill" title="Full screen">⛶ <span>Full screen</span></button>
-  <button type="button" data-a="x" title="Close">✕ <span>Close</span></button>
+const FLOAT_CTX = () => `
+  <button type="button" data-a="dock" title="${tr("Dock", "停駐", "停驻")}">− <span>${tr("Dock", "停駐", "停驻")}</span></button>
+  <button type="button" data-a="big" title="${tr("Large", "放大", "放大")}">□ <span>${tr("Large", "放大", "放大")}</span></button>
+  <button type="button" data-a="fill" title="${tr("Full screen", "全螢幕", "全屏")}">⛶ <span>${tr("Full screen", "全螢幕", "全屏")}</span></button>
+  <button type="button" data-a="x" title="${tr("Close", "關閉", "关闭")}">✕ <span>${tr("Close", "關閉", "关闭")}</span></button>
 `;
 
 const root = container.querySelector("#sh-root");
@@ -843,7 +845,7 @@ const ntWave = container.querySelector("#sh-nt-w");
 const bgBadge = container.querySelector("#sh-bg-n");
 const scrim = container.querySelector("#sh-scrim");
 const grab = container.querySelector("#sh-grab");
-ctx.innerHTML = TAB_MENU;
+ctx.innerHTML = TAB_MENU();
 const coarse = () => (typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches)
   || (navigator.maxTouchPoints || 0) > 0;
 function menuBgCtx(x, y, t) {
@@ -1451,18 +1453,18 @@ function showCtx(x, y, opts) {
 function showTabMenu(el, x, y) {
   ctxMode = "tab";
   ctxTarget = null;
-  ctx.innerHTML = TAB_MENU;
+  ctx.innerHTML = TAB_MENU();
   showCtx(x, y, { oy: -8, up: el.getBoundingClientRect().top });
 }
 function openMenuCtx(mode, target, x, y) {
   ctxMode = mode;
   ctxTarget = target;
   let html = "";
-  if (mode === "menu-app") html = MENU_APP_CTX;
-  else if (mode === "menu-shelf") html = MENU_SHELF_CTX;
-  else if (mode === "menu-root") html = MENU_ROOT_CTX;
-  else if (mode === "desk") html = DESK_CTX;
-  else if (mode === "tab") html = TAB_MENU;
+  if (mode === "menu-app") html = MENU_APP_CTX();
+  else if (mode === "menu-shelf") html = MENU_SHELF_CTX();
+  else if (mode === "menu-root") html = MENU_ROOT_CTX();
+  else if (mode === "desk") html = DESK_CTX();
+  else if (mode === "tab") html = TAB_MENU();
   ctx.innerHTML = html;
   showCtx(x, y);
 }
@@ -1748,7 +1750,7 @@ function raiseFloat(s) {
 function syncFloatChrome(s) {
   if (!s || !s.bar) return;
   const nm = s.bar.querySelector(".nm");
-  if (nm) nm.textContent = s.title || (s.path && s.path[s.path.length - 1]) || "app";
+  if (nm) nm.textContent = shown(s.title, s.path);
   const big = s.bar.querySelector("[data-a=big]");
   if (big) {
     big.textContent = s.big ? "❐" : "□";
@@ -1815,9 +1817,9 @@ function ensureChrome(s) {
     if (s.id !== activeId) focusSession(s.id);
     ctxMode = "float";
     ctxTarget = { id: s.id };
-    ctx.innerHTML = FLOAT_CTX;
+    ctx.innerHTML = FLOAT_CTX();
     const lab = ctx.querySelector("[data-a=big] span");
-    if (lab) lab.textContent = s.big ? "Normal" : "Large";
+    if (lab) lab.textContent = s.big ? tr("Normal", "一般", "一般") : tr("Large", "放大", "放大");
     showCtx(ev.clientX, ev.clientY);
   });
 }
@@ -2026,6 +2028,7 @@ function openSettings(opts = {}) {
 }
 
 async function openSession(path, opts = {}) {
+  if (LT.movedPath) path = LT.movedPath(path);
   path = Array.isArray(path) ? path.filter(Boolean) : String(path || "").split("/").filter(Boolean);
   if (!path.length || isShellPath(path)) return null;
   const fromId = activeId;
@@ -2432,7 +2435,7 @@ function pickMove(moving) {
           el.dataset.group = r.placing ? g : (r.kind === "shelf" ? "folder" : name);
           el.dataset.oid = rowId(r);
           if (r.kind === "shelf") el.dataset.shelf = r.shelfPath.join("\n");
-          const full = r.name || (r.path && r.path[r.path.length - 1]) || "app";
+          const full = r.kind === "shelf" ? (r.name || "folder") : shown(r.name, r.path);
           el.innerHTML = r.kind === "shelf"
             ? `<span class="sh-shelf-ico" aria-hidden="true">›</span><span class="lab">${clipName(full, 22)}</span>`
             : `${icoHtml(!!r.running, r.path)}<span class="lab">${clipName(full, 22)}</span>`;
@@ -2599,7 +2602,7 @@ function renderAppRow(r, prefix) {
   const row = document.createElement("button");
   row.type = "button";
   row.className = "row";
-  const full = r.name || (r.path && r.path[r.path.length - 1]) || "app";
+  const full = shown(r.name, r.path);
   let act = "";
   if (r.running && r.sess && !r.sess.docked) {
     act = `<span class="act" data-a="kill" title="Quit">×</span>`;
@@ -3428,8 +3431,9 @@ function renderLook(wrap) {
   const box = document.createElement("div");
   box.className = "sh-lk";
   const L = {
-    system: "System", light: "Light", dark: "Dark", normal: "Normal", more: "More", full: "Full", reduce: "Reduce",
-    off: "Off", on: "On", auto: "Auto",
+    system: tr("System", "系統", "系统"), light: tr("Light", "淺色", "浅色"), dark: tr("Dark", "深色", "深色"),
+    normal: tr("Normal", "一般", "一般"), more: tr("More", "較高", "较高"), full: tr("Full", "完整", "完整"),
+    reduce: tr("Reduce", "減少", "减少"), off: tr("Off", "關", "关"), on: tr("On", "開", "开"), auto: tr("Auto", "自動", "自动"),
   };
   const seg = (k, list) => `<span class="seg" data-k="${k}">${list.map((v) => `<button type="button" data-v="${v}" class="${g[k] === v ? "on" : ""}">${L[v] || v}</button>`).join("")}</span>`;
   const item = (title, sub, ctl) => `<div class="it"><div class="t"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}</div>${ctl}</div>`;
@@ -3437,28 +3441,28 @@ function renderLook(wrap) {
   const sysBits = [s.bold && "Bold Text", s.textScale && s.textScale !== 1 && "Larger Text " + Math.round(s.textScale * 100) + "%", s.reduceMotion && "Reduce Motion", s.contrast && "Increase Contrast", s.buttonShapes && "Button Shapes", s.voiceOver && "VoiceOver"].filter(Boolean);
   const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
   box.innerHTML = `
-    <h4>Size</h4>
-    <div class="card"><div class="size"><span aria-hidden="true">A</span><input type="range" min="${chrome.range.min}" max="${chrome.range.max}" step="${chrome.range.step}" value="${g.scale}" aria-label="Size"><span aria-hidden="true" style="font-size:20px">A</span><b data-v>${g.scale}%</b></div>
-      <div class="prev">The quick brown fox jumps over the lazy dog. <a href="#" onclick="return false">A link</a><br><button type="button">A button</button></div>
-      ${item("Default for this screen", (g.phone ? "Phone" : "Computer") + " starts at " + g.defaultScale + "%", `<span class="seg"><button type="button" data-reset-size>Use ${g.defaultScale}%</button></span>`)}</div>
-    <h4>Look</h4>
-    <div class="card">${item("Theme", "System follows light / dark of the device", seg("theme", chrome.choices.theme))}
-      ${item("Contrast", "Darker text and borders", seg("contrast", chrome.choices.contrast))}
-      ${item("Bold text", "", seg("bold", chrome.choices.bold))}</div>
-    <h4>Accessibility</h4>
-    <div class="card">${item("Motion", "Reduce turns animations off", seg("motion", chrome.choices.motion))}
-      ${item("Larger touch targets", "Buttons at least 44 points", seg("targets", chrome.choices.targets))}
-      ${item("Underline links, outline buttons", "So they do not rely on colour", seg("links", chrome.choices.links))}
-      ${item("Focus ring", "Auto shows it for keyboard and controller", seg("focus", chrome.choices.focus))}
-      ${sysBits.length ? `<div class="sys">Following the device: ${sysBits.join(" · ")}</div>` : ""}</div>
-    <h4>Keyboard, touchpad, controller</h4>
+    <h4>${tr("Size", "大小", "大小")}</h4>
+    <div class="card"><div class="size"><span aria-hidden="true">A</span><input type="range" min="${chrome.range.min}" max="${chrome.range.max}" step="${chrome.range.step}" value="${g.scale}" aria-label="${tr("Size", "大小", "大小")}"><span aria-hidden="true" style="font-size:20px">A</span><b data-v>${g.scale}%</b></div>
+      <div class="prev">${tr("The quick brown fox jumps over the lazy dog.", "敏捷的狐狸跳過懶狗。", "敏捷的狐狸跳过懒狗。")} <a href="#" onclick="return false">${tr("A link", "連結", "链接")}</a><br><button type="button">${tr("A button", "按鈕", "按钮")}</button></div>
+      ${item(tr("Default for this screen", "此畫面的預設", "此画面的默认"), (g.phone ? tr("Phone", "手機", "手机") : tr("Computer", "電腦", "电脑")) + " " + tr("starts at", "起始為", "起始为") + " " + g.defaultScale + "%", `<span class="seg"><button type="button" data-reset-size>${tr("Use", "使用", "使用")} ${g.defaultScale}%</button></span>`)}</div>
+    <h4>${tr("Look", "外觀", "外观")}</h4>
+    <div class="card">${item(tr("Theme", "主題", "主题"), tr("System follows light / dark of the device", "跟隨裝置的淺色／深色", "跟随设备的浅色／深色"), seg("theme", chrome.choices.theme))}
+      ${item(tr("Contrast", "對比", "对比"), tr("Darker text and borders", "較深的文字與邊框", "较深的文字与边框"), seg("contrast", chrome.choices.contrast))}
+      ${item(tr("Bold text", "粗體字", "粗体字"), "", seg("bold", chrome.choices.bold))}</div>
+    <h4>${tr("Accessibility", "輔助使用", "辅助功能")}</h4>
+    <div class="card">${item(tr("Motion", "動態", "动态"), tr("Reduce turns animations off", "減少會關閉動畫", "减少会关闭动画"), seg("motion", chrome.choices.motion))}
+      ${item(tr("Larger touch targets", "較大的觸控目標", "较大的触控目标"), tr("Buttons at least 44 points", "按鈕至少 44 點", "按钮至少 44 点"), seg("targets", chrome.choices.targets))}
+      ${item(tr("Underline links, outline buttons", "連結加底線、按鈕加框", "链接加底线、按钮加框"), tr("So they do not rely on colour", "不只靠顏色分辨", "不只靠颜色分辨"), seg("links", chrome.choices.links))}
+      ${item(tr("Focus ring", "焦點框", "焦点框"), tr("Auto shows it for keyboard and controller", "自動在鍵盤與控制器時顯示", "自动在键盘与控制器时显示"), seg("focus", chrome.choices.focus))}
+      ${sysBits.length ? `<div class="sys">${tr("Following the device:", "跟隨裝置：", "跟随设备：")} ${sysBits.join(" · ")}</div>` : ""}</div>
+    <h4>${tr("Keyboard, touchpad, controller", "鍵盤、觸控板、控制器", "键盘、触控板、控制器")}</h4>
     <div class="card"><div class="keys">
       <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd> Start · <kbd>1</kbd>–<kbd>9</kbd> go to app · <kbd>Ctrl</kbd> <kbd>Tab</kbd> next app · <kbd>⇧</kbd> <kbd>F</kbd> full screen<br>
       Full screen holds the keyboard where the browser allows it: <kbd>⌘</kbd> <kbd>W</kbd> closes the app, not the tab. <kbd>Esc</kbd> ×5 always leaves.<br>
       Touchpad: two fingers sideways move between layers and pages; pinch zooms images.<br>
       Controller${pads.length ? " (" + pads.length + " connected)" : ""}: stick / D-pad move · <kbd>A</kbd> choose · <kbd>B</kbd> back · <kbd>X</kbd> menu · <kbd>Y</kbd> Start · <kbd>LB</kbd>/<kbd>RB</kbd> switch app · <kbd>LT</kbd>/<kbd>RT</kbd> page · <kbd>Select</kbd> full screen
     </div></div>
-    <button type="button" class="reset" data-reset-all>Reset appearance</button>`;
+    <button type="button" class="reset" data-reset-all>${tr("Reset appearance", "重設外觀", "重设外观")}</button>`;
   wrap.appendChild(box);
   const range = box.querySelector("input[type=range]");
   const val = box.querySelector("[data-v]");
@@ -4151,4 +4155,7 @@ LT.shellRemote = {
     return { x, y, el: document.elementFromPoint(x, y) };
   },
 };
+window.addEventListener("lt-lang", () => {
+  for (const s of sessions) if (!s.suspended) mountApp(s).catch(() => {});
+});
 });

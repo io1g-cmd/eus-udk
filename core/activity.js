@@ -23,13 +23,30 @@
   const PUB_RE = /^[0-9a-f]{64}$/;
   const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 
+  const unref = (t) => { if (t && typeof t.unref === "function") t.unref(); return t; };
+
   function prefKey(pub) { return "lt-activity:" + String(pub || "").slice(0, 32); }
-  function deviceId() {
+  function deviceId(k) {
+    if (k && k._deviceId) return k._deviceId;
     try {
       let d = localStorage.getItem("lt-device-id");
       if (!d) { d = "d" + Math.random().toString(36).slice(2, 10); localStorage.setItem("lt-device-id", d); }
       return d;
     } catch { return "d0"; }
+  }
+  async function ensureDeviceId(k) {
+    if (!k) return deviceId();
+    if (k._deviceId) return k._deviceId;
+    let d = "";
+    if (k.local) {
+      try { d = String((await k.local.get(["os", "device-id"])) || "").trim(); } catch {}
+    }
+    if (!d) {
+      d = "d" + Math.random().toString(36).slice(2, 10);
+      if (k.local) await k.local.set(["os", "device-id"], d).catch(() => {});
+    }
+    k._deviceId = d;
+    return d;
   }
   function loadPrefs(pub) {
     let raw = {};
@@ -67,7 +84,8 @@
       if (model || platform) hostLabel = model || platform;
     }).catch(() => {});
   }
-  function deviceLabel() {
+  function deviceLabel(k) {
+    if (k && k._deviceLabel) return k._deviceLabel;
     askHostLabel();
     return hostLabel || uaLabel();
   }
@@ -78,7 +96,7 @@
     if (!s) { s = { timers: [], last: new Map(), apps: [], transfers: [] }; S.set(k, s); }
     return s;
   }
-  function kindPath(k, kind, dev) { return [...k.trust.activityHome(), kind, dev || deviceId()]; }
+  function kindPath(k, kind, dev) { return [...k.trust.activityHome(), kind, dev || deviceId(k)]; }
 
   /**
    * A meshed kind is signed into activity/<me> (my devices sync it; whoever I share it with can
@@ -87,13 +105,14 @@
    */
   async function put(k, kind, body) {
     const s = st(k);
+    const dev = await ensureDeviceId(k);
     const meshed = loadPrefs(k.id.pubHex)[kind];
     const sig = (meshed ? "m" : "l") + JSON.stringify(body);
     const prev = s.last.get(kind);
     if (prev && prev.sig === sig && Date.now() - prev.at < REFRESH_MS) return false;
-    const doc = Object.assign({ ts: Date.now(), device: deviceId(), label: deviceLabel() }, body);
-    if (meshed) await k.db.writeJSON(kindPath(k, kind), doc);
-    else if (k.local) await k.local.set(["activity", kind, deviceId()], doc);
+    const doc = Object.assign({ ts: Date.now(), device: dev, label: deviceLabel(k) }, body);
+    if (meshed) await k.db.writeJSON(kindPath(k, kind, dev), doc);
+    else if (k.local) await k.local.set(["activity", kind, dev], doc);
     s.last.set(kind, { sig, at: Date.now() });
     return true;
   }
@@ -109,15 +128,27 @@
       };
     } catch { return null; }
   }
+  async function holdsSummary(k) {
+    try {
+      const stL = k.ledger && k.ledger.stats ? await k.ledger.stats() : null;
+      const bytes = k.blobs && k.blobs.totalBytes ? await k.blobs.totalBytes() : 0;
+      return {
+        holds: { claims: stL ? stL.claims : 0, bytes: bytes | 0 },
+        roots: stL ? stL.roots : undefined,
+      };
+    } catch { return { holds: { claims: 0, bytes: 0 } }; }
+  }
   async function tick(k, kind) {
     const s = st(k);
+    if (!k.id) return;
     if (kind === "live") {
       const port = portSummary(k);
-      await put(k, "live", {
+      const h = await holdsSummary(k);
+      await put(k, "live", Object.assign({
         apps: s.apps.slice(0, 24),
         link: port ? { online: port.loggedIn && !port.paused, peers: port.authed, presence: port.presence } : null,
         visible: typeof document === "undefined" ? true : document.visibilityState !== "hidden",
-      });
+      }, h));
     } else if (kind === "port") {
       const port = portSummary(k);
       if (port) await put(k, "port", port);
@@ -133,6 +164,12 @@
       await put(k, "transfer", { recent: s.transfers.slice() });
     }
   }
+  function stop(k) {
+    const s = S.get(k);
+    if (!s) return;
+    for (const t of s.timers) { clearInterval(t); clearTimeout(t); }
+    s.timers = [];
+  }
   function schedule(k) {
     const s = st(k);
     for (const t of s.timers) { clearInterval(t); clearTimeout(t); }
@@ -140,8 +177,8 @@
     for (const kind of KINDS) {
       if (!kind.everyMs) continue;
       const run = () => tick(k, kind.id).catch((e) => console.warn("activity", kind.id, e && e.message));
-      s.timers.push(setInterval(run, kind.everyMs));
-      s.timers.push(setTimeout(run, 4000));
+      s.timers.push(unref(setInterval(run, kind.everyMs)));
+      s.timers.push(unref(setTimeout(() => { if (!s.last.has(kind.id)) run(); }, 4000)));
     }
   }
 
@@ -175,11 +212,12 @@
       }
       // My own off-mesh kinds: this device's copy, never signed.
       if (out.me && !prefs[kind] && k.local) {
-        const j = await k.local.get(["activity", kind, deviceId()]).catch(() => null);
+        const dev = deviceId(k);
+        const j = await k.local.get(["activity", kind, dev]).catch(() => null);
         if (j && typeof j === "object") {
-          const at = devs.findIndex((d) => d.device === deviceId());
+          const at = devs.findIndex((d) => d.device === dev);
           if (at >= 0) devs.splice(at, 1);
-          devs.push(Object.assign({ device: deviceId(), meshed: false }, j));
+          devs.push(Object.assign({ device: dev, meshed: false }, j));
         }
       }
       if (devs.length) out.kinds[kind] = devs.sort((a, b) => (b.ts || 0) - (a.ts || 0));
@@ -210,11 +248,12 @@
   }
 
   function mount(k) {
+    ensureDeviceId(k).catch(() => {});
     const api = {
       kinds() { return KINDS.map((x) => ({ id: x.id, fixed: !!x.fixed, heavy: !!x.heavy, everyMs: x.everyMs || 0 })); },
       prefs() { return loadPrefs(k.id.pubHex); },
       setPrefs(patch) { const r = savePrefs(k.id.pubHex, patch); schedule(k); return r; },
-      device() { return { id: deviceId(), label: deviceLabel() }; },
+      device() { return { id: deviceId(k), label: deviceLabel(k) }; },
       /** The shell tells Activity what is open; it never reads app contents. */
       report(p) {
         const apps = (Array.isArray(obj(p).apps) ? p.apps : []).slice(0, 24).map((a) => ({
@@ -245,9 +284,10 @@
       share: { hint: "open/close one kind to a tag {kind, tag, on}", sig: "<json>" },
       now: { hint: "sign fresh snapshots now", sig: "" },
     });
+    if (k.on) k.on("identity", () => stop(k));
     schedule(k);
   }
 
-  window.LT = Object.assign(window.LT || {}, { Activity: { mount, KINDS: KINDS.map((x) => x.id), deviceId, deviceLabel } });
+  window.LT = Object.assign(window.LT || {}, { Activity: { mount, stop, KINDS: KINDS.map((x) => x.id), deviceId, deviceLabel, ensureDeviceId } });
   if (window.LT && LT.registerSource) LT.registerSource("core/activity.js", __lt_core_activity);
 })();

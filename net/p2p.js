@@ -297,6 +297,28 @@
         .filter(([, v]) => t - v.ts < 15000)
         .map(([sid, v]) => ({ sid, ...v }));
     }
+    /** Every authenticated peer link, including multiple own devices sharing the same pub. */
+    authedPeers() {
+      const seen = new Set();
+      const out = [];
+      for (const p of this.peers.values()) {
+        if (p && p.authed && p.pub && !seen.has(p)) { seen.add(p); out.push(p); }
+      }
+      for (const p of this.byPub.values()) {
+        if (p && p.authed && p.pub && !seen.has(p)) { seen.add(p); out.push(p); }
+      }
+      return out;
+    }
+    /** All authenticated peer links for one pub (e.g. multiple own devices). */
+    peersFor(pubHex) {
+      const want = String(pubHex || "").toLowerCase();
+      if (!want) return [];
+      return this.authedPeers().filter((p) => String(p.pub || "").toLowerCase() === want);
+    }
+    /** Denied peers stay blocked unless a system-derived tag keeps its path laws/channel reachable. */
+    _isBlocked(pub) {
+      return !!(pub && this._denyDirect && this._denyDirect.has(pub) && !(this._tagAllowed && this._tagAllowed(pub)));
+    }
     denied() { return [...(this._denyDirect || [])]; }
     deny(pubs) {
       if (!this._denyDirect) this._denyDirect = new Set();
@@ -481,7 +503,7 @@
       const peer = this._peer(m.from);
       if (m.type === "offer") {
         const fromPub = (this.presence.get(m.from) || {}).pub;
-        if (fromPub && this._denyDirect && this._denyDirect.has(fromPub)) return;
+        if (this._isBlocked(fromPub)) return;
         // "Stop when better appears": a bridged session stays biddable by RTC, so
         // being bridged is no reason to ignore an offer — only a live RTC session is.
         if ((peer.authed && peer._via !== "bridge") || (peer.pc && peer._connecting)) return;
@@ -562,6 +584,13 @@
 
     _armBridge(peer, asInitiator) {
       if (peer.authed) return;
+      // A live native pipe outranks the GPRS relay: a bridge_ok that lands during the
+      // native auth window must not downgrade a full-bandwidth socket to a 3 KB/s bridge.
+      // Free the relay we didn't ask to need; if native later dies, _failOver re-opens it.
+      if (peer._via === "native" && peer.dc && peer.dc.readyState === "open") {
+        if (this.signal.euss) { try { this._sendSig(peer, { type: "bridge_close", to: peer.sid }); } catch {} }
+        return;
+      }
       peer._via = "bridge";
       peer.reach = "bridge";
       // The RTC attempt stays alive: the bridge is a stopgap, not a destination.
@@ -814,7 +843,7 @@
       if (this.signal.euss) {
         const info = this.presence.get(sid);
         if (info && info.pub) {
-          if (this._denyDirect && this._denyDirect.has(info.pub)) return null;
+          if (this._isBlocked(info.pub)) return null;
           const ok = await this._ensurePaired(info.traceid || this.id.traceid, info.pub, Math.min(8000, timeoutMs));
           if (!ok) return null;
         }
@@ -1041,7 +1070,12 @@
       clearInterval(peer._rtcRetry);
       peer._rtcRetry = null;
       this.peers.delete(peer.sid);
-      if (peer.pub && this.byPub.get(peer.pub) === peer) this.byPub.delete(peer.pub);
+      if (peer.pub && this.byPub.get(peer.pub) === peer) {
+        this.byPub.delete(peer.pub);
+        for (const alt of this.peers.values()) {
+          if (alt && alt.authed && alt.pub === peer.pub) { this.byPub.set(peer.pub, alt); break; }
+        }
+      }
       peer.close();
       this.onGone && this.onGone(peer);
     }

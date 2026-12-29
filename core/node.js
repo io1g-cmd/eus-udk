@@ -49,7 +49,7 @@
     const sk = shellPath().join("\n");
     const names = await k.ledger.childrenOf(segs).catch(() => []);
     return names
-      .filter((n) => n && !String(n).startsWith(".") && !(top && n === sysTop()) && [...segs, n].join("\n") !== sk)
+      .filter((n) => n && !String(n).startsWith(".") && !(top && n === sysTop()) && [...segs, n].join("\n") !== sk && !(window.LT.movedPath && window.LT.MOVED.some(([from]) => from.join("\n") === [...segs, n].join("\n"))))
       .sort((a, b) => a.localeCompare(b));
   }
 

@@ -4,15 +4,54 @@
   const { U } = window.LT;
 
   class BlobStore {
-    constructor(tree) { this.tree = tree; }
+    constructor(tree) {
+      this.tree = tree;
+      this._sizes = new Map();
+      this._bytes = 0;
+      this._sized = false;
+      this._putFns = new Set();
+    }
     static async open(name = "lt-blobs") {
       return new BlobStore(await LineTree.open({ name, store: "blobs" }));
+    }
+    onStored(fn) {
+      if (typeof fn !== "function") return () => {};
+      this._putFns.add(fn);
+      return () => this._putFns.delete(fn);
+    }
+    _notePut(hash, size) {
+      const n = Math.max(0, size | 0);
+      if (this._sizes.has(hash)) this._bytes -= this._sizes.get(hash);
+      this._sizes.set(hash, n);
+      this._bytes += n;
+      for (const fn of this._putFns) { try { fn(hash, n); } catch {} }
+    }
+    _noteDel(hash) {
+      if (!this._sizes.has(hash)) return;
+      this._bytes -= this._sizes.get(hash);
+      this._sizes.delete(hash);
+    }
+    async totalBytes() {
+      if (!this._sized) {
+        this._sizes.clear();
+        this._bytes = 0;
+        for (const h of await this.allHashes()) {
+          const v = await this.tree.get(["blob", h]);
+          if (v === undefined) continue;
+          const n = v.byteLength != null ? v.byteLength : U.toU8(v).length;
+          this._sizes.set(h, n);
+          this._bytes += n;
+        }
+        this._sized = true;
+      }
+      return this._bytes;
     }
     async put(bytes) {
       bytes = U.toU8(bytes);
       const h = U.hex(await U.sha256(bytes));
       await this.tree.set(["blob", h], bytes);
       await this.clearPartial(h);
+      this._notePut(h, bytes.length);
       return h;
     }
 
@@ -51,8 +90,10 @@
         }
         const parts = [];
         for (let i = 0; i < seq; i++) parts.push(U.toU8(await this.tree.get(["partial", temp, String(i)])));
-        await this.tree.set(["blob", hash], U.concat(...parts));
+        const all = U.concat(...parts);
+        await this.tree.set(["blob", hash], all);
         await this.clearPartial(temp);
+        this._notePut(hash, all.length);
         return { hash, size: total };
       } catch {
         await this.clearPartial(temp);
@@ -69,7 +110,7 @@
       return b;
     }
     async has(hash) { return hash ? this.tree.has(["blob", hash]) : false; }
-    async del(hash) { await this.tree.clearData(["blob", hash]); await this.clearPartial(hash); }
+    async del(hash) { await this.tree.clearData(["blob", hash]); await this.clearPartial(hash); this._noteDel(hash); }
     async putJSON(obj) { return this.put(U.utf8(U.canon(obj))); }
     async getJSON(hash) { const b = await this.get(hash); return b === undefined ? undefined : JSON.parse(U.text(b)); }
     async allHashes() { return (await this.tree.children(["blob"])); }
@@ -123,6 +164,7 @@
       if (U.hex(await U.sha256(bytes)) !== hash) { await this.clearPartial(hash); return null; }
       await this.tree.set(["blob", hash], bytes);
       await this.clearPartial(hash);
+      this._notePut(hash, bytes.length);
       return hash;
     }
     async clearPartial(hash) {

@@ -8,6 +8,7 @@ const $ = (id) => container.querySelector("#" + id);
 function esc(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 }
+const tr = (en, hant, hans) => (LT.Lang && LT.Lang.t ? LT.Lang.t(en, hant, hans) : en);
 function statePath() { return kernel.appStatePath("message"); }
 
 const DEFAULT_STATE = { read: {} };
@@ -64,8 +65,8 @@ function dayLabel(ts) {
   const sameDay = d.toDateString() === now.toDateString();
   const y = new Date(now);
   y.setDate(y.getDate() - 1);
-  if (sameDay) return "Today";
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (sameDay) return tr("Today", "今天", "今天");
+  if (d.toDateString() === y.toDateString()) return tr("Yesterday", "昨天", "昨天");
   return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined });
 }
 
@@ -158,12 +159,12 @@ container.innerHTML = `
         <div class="ms-sub" id="ms-thread-sub"></div>
         <div class="ms-msgs" id="ms-msgs"></div>
         <div class="ms-compose">
-          <textarea id="ms-in" rows="1" placeholder="Message" aria-label="Message"></textarea>
-          <button type="button" id="ms-send" class="pri">Send</button>
+          <textarea id="ms-in" rows="1" placeholder="${tr("Message", "訊息", "消息")}" aria-label="${tr("Message", "訊息", "消息")}"></textarea>
+          <button type="button" id="ms-send" class="pri">${tr("Send", "送出", "发送")}</button>
         </div>
       </div>
       <div class="ms-new" id="ms-new-pane" style="display:none;flex:1;min-height:0;flex-direction:column">
-        <div class="ms-search"><input id="ms-q" placeholder="Search contacts" aria-label="Search contacts"></div>
+        <div class="ms-search"><input id="ms-q" placeholder="${tr("Search contacts", "搜尋聯絡人", "搜索联系人")}" aria-label="${tr("Search contacts", "搜尋聯絡人", "搜索联系人")}"></div>
         <div class="ms-scroll" id="ms-pick"></div>
       </div>
     </div>
@@ -172,17 +173,17 @@ container.innerHTML = `
 function paintHeader() {
   const hd = $("ms-hd");
   if (screen === "list") {
-    hd.innerHTML = `<h1>Messages</h1><button type="button" class="pri" id="ms-go-new">New</button>`;
+    hd.innerHTML = `<h1>${tr("Messages", "訊息", "消息")}</h1><button type="button" class="pri" id="ms-go-new">${tr("New", "新增", "新建")}</button>`;
     $("ms-go-new").onclick = () => { screen = "new"; paintAll(); };
     return;
   }
   if (screen === "new") {
-    hd.innerHTML = `<button type="button" id="ms-back">Back</button><h1>New message</h1>`;
+    hd.innerHTML = `<button type="button" id="ms-back">${tr("Back", "返回", "返回")}</button><h1>${tr("New message", "新訊息", "新消息")}</h1>`;
     $("ms-back").onclick = () => { screen = "list"; paintAll(); };
     return;
   }
-  const name = cur ? (cur.traceid || cur.pub.slice(0, 10) + "…") : "Chat";
-  hd.innerHTML = `<button type="button" id="ms-back">Back</button><h1 id="ms-title">${esc(name)}</h1>`;
+  const name = cur ? (cur.traceid || cur.pub.slice(0, 10) + "…") : tr("Chat", "聊天", "聊天");
+  hd.innerHTML = `<button type="button" id="ms-back">${tr("Back", "返回", "返回")}</button><h1 id="ms-title">${esc(name)}</h1>`;
   $("ms-back").onclick = async () => {
     await patchSuppress({ openPub: null });
     cur = null;
@@ -290,7 +291,7 @@ async function paintNewPicker() {
       (p.traceid && p.traceid.toLowerCase().includes(q)) || p.pub.includes(q));
   }
   if (!people.length) {
-    box.innerHTML = `<div class="ms-empty">${q ? "No matches." : "Add contacts in Contacts first."}</div>`;
+    box.innerHTML = `<div class="ms-empty">${q ? tr("No matches.", "沒有符合的項目。", "没有匹配的项目。") : tr("Add contacts in Contacts first.", "請先在通訊錄加入聯絡人。", "请先在通讯录加入联系人。")}</div>`;
     return;
   }
   box.innerHTML = people.map((p) => {
@@ -408,8 +409,8 @@ async function doSend() {
     ta.style.height = "";
     // Honest status: signed locally always; live push only means a connection existed at send time.
     lastSendHint = r.delivered
-      ? "Saved on your profile · also tried live delivery"
-      : "Saved on your profile · they can read it when they sync";
+      ? tr("Saved on your profile · also tried live delivery", "已存在你的個人檔 · 也試過即時送達", "已存在你的个人档 · 也试过即时送达")
+      : tr("Saved on your profile · they can read it when they sync", "已存在你的個人檔 · 對方同步後即可讀取", "已存在你的个人档 · 对方同步后即可读取");
     await paintThread();
     if (screen === "list") await paintList();
   } catch (e) {

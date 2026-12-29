@@ -55,7 +55,9 @@ function serve(opts) {
   const done = () => { if (++readyN === 2) readyOk(); };
   unix.once("error", readyNo);
   tcp.once("error", readyNo);
-  unix.listen(sockPath, () => { try { fs.chmodSync(sockPath, 0o600); } catch (_) {} done(); });
+  // Windows cannot bind a filesystem socket; ask() falls back to the TCP port.
+  if (process.platform === "win32") done();
+  else unix.listen(sockPath, () => { try { fs.chmodSync(sockPath, 0o600); } catch (_) {} done(); });
   tcp.listen(0, "127.0.0.1", () => {
     const addr = tcp.address();
     fs.writeFileSync(portPath, String(addr.port) + "\n", { mode: 0o600 });

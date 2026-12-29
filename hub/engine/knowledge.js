@@ -45,6 +45,7 @@ function i18n(v) {
   return String(v.en || v["zh-Hant"] || v["zh-Hans"] || "");
 }
 const zh = (en, hant, hans) => {
+  if (LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
   const l = String((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
   if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
   return l.startsWith("zh") ? hans : en;
@@ -820,8 +821,9 @@ function editionsIn(all, workPath) {
 function countLine(list) {
   const langs = new Set(list.map((e) => e.meta.lang || (e.body && e.body.lang)).filter(Boolean));
   const bytes = list.reduce((n, e) => n + sizeOf(e), 0);
-  const ed = list.length + " " + zh(list.length === 1 ? "edition" : "editions", "個版本", "个版本");
-  const lg = langs.size + " " + zh(langs.size === 1 ? "language" : "languages", "種語言", "种语言");
+  const f = (en, vars, hant, hans) => (LT.Lang && LT.Lang.f ? LT.Lang.f(en, vars, hant, hans) : zh(en, hant, hans).replace(/\{(\w+)\}/g, (_, k) => vars[k]));
+  const ed = list.length === 1 ? f("{n} edition", { n: list.length }, "{n} 個版本", "{n} 个版本") : f("{n} editions", { n: list.length }, "{n} 個版本", "{n} 个版本");
+  const lg = langs.size === 1 ? f("{n} language", { n: langs.size }, "{n} 種語言", "{n} 种语言") : f("{n} languages", { n: langs.size }, "{n} 種語言", "{n} 种语言");
   return ed + " · " + lg + " · " + fmt(bytes);
 }
 function coverHtml(row, list, big) {
@@ -1163,7 +1165,7 @@ function readerHeader(title, sub) {
     <button type="button" class="lb-ic" id="lb-marks" aria-label="${esc(zh("Bookmarks", "書籤", "书签"))}">${svg("mark")}</button>`);
   container.querySelector("#lb-back").onclick = () => { saveStateSoon(); showWork(R.work.path); };
   container.querySelector("#lb-toc").onclick = tocSheet;
-  container.querySelector("#lb-vers").onclick = () => showWork(R.work.path);
+  container.querySelector("#lb-vers").onclick = editionsSheet;
   container.querySelector("#lb-order").onclick = orderSheet;
   container.querySelector("#lb-find").onclick = searchSheet;
   container.querySelector("#lb-aa").onclick = aaPop;
@@ -1516,7 +1518,11 @@ async function renderPage() {
   if (seq !== renderSeq) return;
   const leaf = t.byId.get(R.pid);
   const title = leafTitle(leaf);
-  readerHeader(title, (R.work.doc.title || "") + " · " + R.vers.map((v) => v.meta.abbrev || v.id).join(" + "));
+  const seqLeaves = await navLeaves(t);
+  const at = seqLeaves.findIndex((l) => l.id === R.pid);
+  const curSeq = at >= 0 ? seqLeaves[at] : null;
+  const era = curSeq && typeof curSeq.ts === "number" ? " · " + formatEraTs(curSeq.ts) : "";
+  readerHeader(title, (R.work.doc.title || "") + era + " · " + R.vers.map((v) => v.meta.abbrev || v.id).join(" + "));
   const n = R.vers.length;
   const lines = useLines();
   laid = lines;
@@ -1552,8 +1558,6 @@ async function renderPage() {
   }).join("");
   const srcs = res.cols.flatMap((col) => col.pages.filter((p) => p.src).map((p) => `<a data-url="${esc(p.src)}">${esc(p.t || p.src)}</a> (${esc(col.ver.meta.abbrev || col.ver.id)})`));
   const lic = res.cols.map((col) => creditLine(col.ver.meta)).filter(Boolean).join("<br>");
-  const seqLeaves = await navLeaves(t);
-  const at = seqLeaves.findIndex((l) => l.id === R.pid);
   const prev = at > 0 ? seqLeaves[at - 1] : null;
   const next = at >= 0 ? seqLeaves[at + 1] : null;
   const article = R.work.doc.shape === "article" && n < 2;
@@ -1691,11 +1695,69 @@ async function setMark(k, r, label, patch) {
   try { await saveMarks(); } catch (e) { toast(errText(e)); }
 }
 
+function formatEraTs(ts) {
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return "";
+  const y = new Date(ts * 1000).getUTCFullYear();
+  if (y <= 0) return zh(`c. ${1 - y} BCE`, `約公元前 ${1 - y} 年`, `约公元前 ${1 - y} 年`);
+  return zh(`c. ${y} CE`, `約公元 ${y} 年`, `约公元 ${y} 年`);
+}
+async function editionsSheet() {
+  if (!R || !R.work) return;
+  const all = R.work.vers || [];
+  let picked = R.vers.map((v) => v.id);
+  const layers = R.work.doc.layers || [];
+  const el = sheet(zh("Compare editions & layers", "版本對照與研究層", "版本对照与研究层"),
+    `<div class="lb-f"><input class="lb-in" id="lb-eq" placeholder="${esc(zh("Filter editions (e.g. KJV, 和合本, WLC, Greek)", "篩選版本（如 和合本、KJV、WLC、希臘文）", "筛选版本（如 和合本、KJV、WLC、希腊文）"))}" autocomplete="off"></div>
+    <div id="lb-elist" class="lb-list" style="max-height:46vh;overflow:auto"></div>
+    ${layers.length ? `<div class="lb-sec" style="margin-top:12px">${esc(zh("Study layers", "研究層", "研究层"))}</div><div id="lb-ely">${layers.map((l) => `<label class="lb-mk" style="align-items:center;cursor:pointer"><input type="checkbox" data-ly="${esc(l.id)}" ${layerOn(l.id, l.kind || "") ? "checked" : ""} style="width:18px;height:18px"><span><b>${esc(textOf(l.title) || l.id)}</b></span></label>`).join("")}</div>` : ""}`,
+    `<button type="button" class="lb-btn" id="lb-eall">${esc(zh("Work page", "著作頁", "著作页"))}</button><button type="button" class="lb-btn pri" id="lb-eapply">${esc(zh("Apply", "套用", "应用"))}</button>`);
+  const paint = () => {
+    const qq = fold(el.querySelector("#lb-eq").value.trim());
+    const shown = all.filter((v) => !qq || fold([v.id, v.meta.abbrev, v.meta.title, v.meta.lang, v.meta.langName].join(" ")).includes(qq));
+    const box = el.querySelector("#lb-elist");
+    box.innerHTML = shown.map((v) => {
+      const idx = picked.indexOf(v.id);
+      const on = idx >= 0;
+      return `<button type="button" data-vid="${esc(v.id)}" class="${on ? "cur" : ""}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;${on ? "background:var(--lt-accent-soft,#e8f0fe);border-radius:8px;padding:9px 8px" : ""}">
+        <span><b>${esc(v.meta.abbrev || v.id)}</b> · ${esc(v.meta.title || "")} <small style="color:var(--lt-muted)">${esc(v.meta.langName || v.meta.lang || "")}</small></span>
+        <span class="lb-chip">${on ? "#" + (idx + 1) : "+"}</span></button>`;
+    }).join("") || `<div class="lb-empty">${esc(zh("Nothing matches.", "沒有符合的版本。", "没有符合的版本。"))}</div>`;
+    for (const b of box.querySelectorAll("[data-vid]")) b.onclick = () => {
+      const id = b.dataset.vid;
+      if (picked.includes(id)) { if (picked.length > 1) picked = picked.filter((x) => x !== id); }
+      else picked = [...picked, id];
+      paint();
+    };
+  };
+  el.querySelector("#lb-eq").oninput = paint;
+  el.querySelector("#lb-eall").onclick = () => { el.close(); showWork(R.work.path); };
+  el.querySelector("#lb-eapply").onclick = () => {
+    for (const box of el.querySelectorAll("[data-ly]")) {
+      prefs.layers = Object.assign({}, prefs.layers, { [box.dataset.ly]: box.checked });
+    }
+    savePrefs();
+    const vers = picked.map((id) => all.find((v) => v.id === id)).filter(Boolean);
+    if (vers.length) R.vers = vers;
+    el.close();
+    renderPage();
+  };
+  paint();
+}
 async function tocSheet() {
   const others = R.vers.length > 1;
   const el = sheet("Contents", `${others ? `<div class="lb-f"><select class="lb-in" id="lb-tv">${R.vers.map((v, i) => `<option value="${i}">${esc(v.meta.abbrev || v.id)} — ${esc(v.meta.title || "")}</option>`).join("")}</select></div>` : ""}
-    <div class="lb-f"><input class="lb-in" id="lb-tq" placeholder="Filter titles" autocomplete="off"></div><div class="lb-toc" id="lb-tt"></div>`);
+    <div class="lb-f"><input class="lb-in" id="lb-tq" placeholder="${esc(zh("Filter or jump (e.g. Gen 1:1, John 3)", "篩選或跳轉（如 Gen 1:1、創 1:1）", "筛选或跳转（如 Gen 1:1、创 1:1）"))}" autocomplete="off"></div><div class="lb-toc" id="lb-tt"></div>`);
   let vi = 0;
+  const parseRef = (raw, t) => {
+    const m = String(raw || "").trim().match(/^(.+?)\s*[.\s]\s*(\d+)(?:\s*[:.]\s*(\d+))?$/);
+    if (!m) return null;
+    const bookQ = fold(m[1]), ch = m[2], vs = m[3] || "";
+    const hit = t.leaves.find((l) => {
+      const id = String(l.id || "");
+      return (id.endsWith("." + ch) && (fold(pre(id)).startsWith(bookQ) || fold(l.trail.map((x) => x.t).join(" ")).includes(bookQ)));
+    });
+    return hit ? { pid: hit.id, focus: vs ? hit.id + "." + vs : "" } : null;
+  };
   const paint = async () => {
     const box = el.querySelector("#lb-tt");
     const v = R.vers[vi];
@@ -1730,7 +1792,20 @@ async function tocSheet() {
   };
   if (others) el.querySelector("#lb-tv").onchange = (e) => { vi = Number(e.target.value) || 0; paint(); };
   let qt = 0;
-  el.querySelector("#lb-tq").oninput = () => { clearTimeout(qt); qt = setTimeout(paint, 150); };
+  const tq = el.querySelector("#lb-tq");
+  tq.oninput = () => { clearTimeout(qt); qt = setTimeout(paint, 150); };
+  tq.onkeydown = async (e) => {
+    if (e.key !== "Enter") return;
+    const t = await toc(R.vers[vi]).catch(() => null);
+    const jump = t && parseRef(tq.value, t);
+    if (jump) {
+      el.close();
+      if (vi) R.vers = [R.vers[vi], ...R.vers.filter((_, i) => i !== vi)];
+      R.pid = jump.pid;
+      R.focus = jump.focus;
+      renderPage();
+    }
+  };
   paint();
 }
 function searchSheet() {
