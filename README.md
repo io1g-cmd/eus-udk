@@ -1,7 +1,5 @@
 # EUS — UDK (United Development Kit)
 
-
-
 <img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/69f5f17c-fe77-4679-8dcc-2dcb36c348bb" />
 <img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/eb3b5352-9278-4986-99cd-f8a08969890a" />
 
@@ -10,15 +8,12 @@ lacks peer-to-peer (P2P) transfer capabilities. You can access it via a web brow
 
 It is recommended to use an Agent or manually deploy a local version with full communication capabilities to enable normal high-speed communication.
 
-##
-##
-##
+---
 
 **EUS (Electronic United System)** is a system that starts from people, not from servers.
 Your identity is made from what you remember and lives only on your devices. Every program,
 book and rule is **signed text at a path**, and the same body runs in a browser, a native
 shell, Node, and later on small boards. No centre has to approve anything.
-
 
 ## How trust works here
 
@@ -145,6 +140,35 @@ not download with the parent unless asked. A read on a missing body schedules an
 on-demand fetch; keeping a whole subtree is an explicit, size-disclosed action.
 Prefetch is governed by a device-aware storage/network budget, so a phone never
 pulls a multi-gigabyte wiki it did not ask for.
+
+## How to publish and share UDK works
+
+Anything built with UDK — an app, a book, a dataset, or media — is published through
+the consensus tree as a **signed claim at a path**, not uploaded to a central store.
+
+1. **Keep large bodies out of the repo.** Store large files (e.g. multi-megabyte book
+   packs, media, CAR archives) on any content-addressed or static host you control:
+   - **IPFS pinning**: Pinata, Filebase (S3-compatible IPFS, supported natively via `s3ipfs`),
+     Storacha, or your own node (`ipfs://CID`).
+   - **HTTPS static hosting**: GitHub Releases / Pages, Cloudflare R2 / Pages, or any HTTPS server
+     (`https://…`).
+   `core/carry.js` verifies every downloaded byte against the claim's **SHA-256 hash**, so the
+   host is only a carrier, never a trust root.
+
+2. **Register the source in a signed claim.** Attach the `ipfs://CID` or `https://…` source
+   via `carry.addSource` (or publish through Hub). The link travels inside the signed `meta`
+   along with the content hash and size.
+
+3. **When does it actually download? (No background flood.)**
+   - `/hub` (including Knowledge / books) defaults to **`L` (catalog / claims only)**, not `D`
+     (full bodies) — even across your own devices.
+   - Syncing a claim only exchanges a few hundred bytes of metadata and source pointers.
+   - **Bodies are fetched strictly on demand** when a user opens that app, book, or chapter
+     (via `db.resolve` / `port.need`), racing P2P peers and configured IPFS/HTTPS gateways.
+
+4. **Share through consensus.** Once signed, anyone whose circle syncs that path sees the
+   catalog entry, can discuss, rate, or back a version, and fetches the content only when
+   they choose to open it.
 
 ## Deploy a service node
 
