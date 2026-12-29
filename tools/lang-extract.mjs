@@ -32,7 +32,7 @@ const files = walk(root).map((p) => relative(root, p).replace(/\\/g, "/"))
 
 const keys = new Map(); // key -> { files:Set, hant, hans }
 function add(key, file, hant, hans) {
-  if (key == null || key === "") return;
+  if (key == null || key === "" || key === "en") return; // a language code is not a word
   const k = String(key);
   let row = keys.get(k);
   if (!row) { row = { key: k, files: new Set(), hant: hant || "", hans: hans || "" }; keys.set(k, row); }
@@ -204,6 +204,7 @@ for (const f of files) {
   const src = readFileSync(join(root, f), "utf8");
   scanHelpers(f, src);
   scanAny(f, src);
+  if (f.endsWith("consense/guide.js")) { const w = new Function("return " + src.match(/const WORDS = (\{[\s\S]*?\n  \});/)[1])(); w.en.forEach((r, i) => r.forEach((x, j) => add(x, f, w.tw[i][j], w.cn[i][j]))); }
   if (f.endsWith(".html")) scanHtml(f, src);
   scanBare(f, src);
 }

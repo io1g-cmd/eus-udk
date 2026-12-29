@@ -38,7 +38,7 @@ LT.registerApp("consense/guide", function (kernel, LT, target) {
     title: "Guide",
     render(host, ctx) {
       const { esc, zh } = ctx;
-      host.innerHTML = `<dl style="margin:0 0 20px;display:grid;grid-template-columns:minmax(64px,auto) 1fr;gap:12px 18px">${WORDS[zh("en", "tw", "cn")].map(([k, v]) => `<dt style="font-weight:650">${esc(k)}</dt><dd style="margin:0;max-width:62ch">${esc(v)}</dd>`).join("")}</dl>`;
+      host.innerHTML = `<dl style="margin:0 0 20px;display:grid;grid-template-columns:minmax(64px,auto) 1fr;gap:12px 18px">${WORDS.en.map((w, i) => w.map((x, j) => zh(x, WORDS.tw[i][j], WORDS.cn[i][j]))).map(([k, v]) => `<dt style="font-weight:650">${esc(k)}</dt><dd style="margin:0;max-width:62ch">${esc(v)}</dd>`).join("")}</dl>`;
     },
   };
 });

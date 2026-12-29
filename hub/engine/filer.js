@@ -1587,7 +1587,7 @@ async function paintProps() {
     ${r && sigs.length ? `<section><h5>${esc(zh("Signers", "簽署者", "签署者"))} · ${sigs.length}${r.s.cons && r.s.cons.votes ? " · " + r.s.cons.votes + "/" + (r.s.cons.total || sigs.length) + " ✓" : ""}</h5>
       ${sigs.map(({ c, tid }) => `<div class="fx-sig"><span class="${c.hash && c.hash === win ? "win" : ""}">${c.hash && c.hash === win ? "✓" : c.hash ? "·" : "✕"}</span><b>${esc(c.pub === kernel.id.pubHex ? zh("You", "你", "你") : tid || c.pub.slice(0, 10) + "…")}</b>
         <code>${esc(c.hash ? c.hash.slice(0, 10) : zh("revoked", "已撤回", "已撤回"))} · ${esc(fmtTime(c.ts))}</code></div>`).join("")}</section>` : ""}
-    <section><h5>${esc(zh("Path law", "路徑法條", "路径法条"))}</h5>
+    <section><h5>${esc(zh("Path rule", "路徑規則", "路径规则"))}</h5>
       <div class="fx-kv"><span>${esc(zh("In force", "生效", "生效"))}</span><code>${esc(law || zh("none", "無", "无"))}</code>
         ${scope && !lawHere ? `<span>${esc(zh("From", "來自", "来自"))}</span><code>/${esc(String(scope.at || "").split("\n").join("/"))}</code>` : ""}</div>
       <div class="fx-law"><input id="fx-law" placeholder="E:3600:L:O:friend" value="${esc(lawHere ? law.replace(" (cut)", "") : "")}" spellcheck="false"><button type="button" class="fx-btn pri" data-law="set">${esc(zh("Set", "設定", "设置"))}</button></div>
@@ -1604,7 +1604,7 @@ async function paintProps() {
       else {
         const tags = $("fx-law").value.split(",").map((x) => x.trim()).filter(Boolean);
         const bad = tags.filter((x) => !LT.parsePathTag(x));
-        if (bad.length) throw new Error(zh("Not a path law: ", "不是有效法條：", "不是有效法条：") + bad.join("; ") + "\nmode:freq:xfer:audit:tag");
+        if (bad.length) throw new Error(zh("Not a path rule: ", "不是有效的規則：", "不是有效的规则：") + bad.join("; ") + "\nmode:freq:xfer:audit:tag");
         await kernel.trust.setPathTags(segs, tags);
       }
       paintProps();

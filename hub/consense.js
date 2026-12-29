@@ -49,14 +49,16 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
     const v = (Number(u) || 0) / 1e6, a = Math.abs(v), n = d != null ? d : a >= 10000 ? 0 : a >= 100 ? 1 : 2;
     return v.toLocaleString("en-US", { minimumFractionDigits: n, maximumFractionDigits: n });
   };
-  const big = (n) => { const L = zh("en", "zh-Hant", "zh-Hans"); return n < 10000 ? Number(n).toLocaleString("en-US") : new Intl.NumberFormat(L, { notation: "compact", maximumFractionDigits: 1 }).format(n); };
+  // The language itself, never a word to be looked up: a code goes in no word list.
+  const lang = () => String((LT.Lang && LT.Lang.code && LT.Lang.code()) || navigator.language || "en");
+  const big = (n) => { const L = lang(); return n < 10000 ? Number(n).toLocaleString("en-US") : new Intl.NumberFormat(L, { notation: "compact", maximumFractionDigits: 1 }).format(n); };
   /** Words a program signed: plain, or one per language. */
   // Fixed words the engines use for roots, circles and states: said in the reader's language.
   const SAID = { Programs: ["程式", "程序"], Contacts: ["聯絡人", "联系人"], Profile: ["個人資料", "个人资料"], Activity: ["活動", "活动"], Store: ["儲存", "存储"], Topics: ["言論", "言论"], Keys: ["鑰匙", "钥匙"], Friends: ["朋友", "朋友"], Family: ["家人", "家人"], Following: ["關注", "关注"], Work: ["工作", "工作"], "Hub provider": ["Hub 提供者", "Hub 提供者"], Everyone: ["所有人", "所有人"], Bonds: ["羈絆", "羁绊"], "More circles": ["更多圈子", "更多圈子"], "Direct contacts": ["直接認識", "直接认识"], Unvouched: ["未有人認識", "未有人认识"], "40+ days": ["40 天以上", "40 天以上"], "Growing (<40d)": ["成長中（未滿 40 天）", "成长中（未满 40 天）"], Paused: ["休息中", "休息中"], Faded: ["褪色", "褪色"], chat: ["對話", "对话"],
     "tags in path laws have 0 members": ["個圈子有權限但沒有人", "个圈子有权限但没有人"], "paths are open to everyone": ["個領域對所有人開放", "个领域对所有人开放"] };
   const PART = [[/^have reach with no recorded contact for (\d+) days$/, "have reach with no recorded contact for {n} days", "人仍有權限，但 {n} 天沒有往來", "人仍有权限，但 {n} 天没有往来"], [/^grants expire within (\d+) days$/, "grants expire within {n} days", "項授權在 {n} 天內到期", "项授权在 {n} 天内到期"]];
-  const said = (s) => { const w = SAID[s]; if (w) return zh(s, w[0], w[1]); for (const [re, en, tw, cn] of PART) { const m = re.exec(s); if (m) return zh(en, tw, cn).replace("{n}", m[1]); } return s; };
-  const tx = (v) => { if (v == null || typeof v !== "object" || Array.isArray(v)) return v == null ? "" : said(String(v)); const k = zh("en", "zh-tw", "zh-cn"); return String(v[k] || (k !== "en" && (v["zh-tw"] || v["zh-cn"])) || v.en || Object.values(v)[0] || ""); };
+  const said = (s) => { const w = SAID[s]; if (w) return zh(s, w[0], w[1]); for (const [re, en, tw, cn] of PART) { const m = re.exec(s); if (m) return zh(en, tw, cn).replace("{n}", m[1]); } return LT.Lang ? LT.Lang.t(s, s, s) : s; };
+  const tx = (v) => { if (v == null || typeof v !== "object" || Array.isArray(v)) return v == null ? "" : said(String(v)); const k = lang().toLowerCase(), z = k.startsWith("zh"); return String(v[k] || v[lang()] || v[k.split("-")[0]] || (z && (v["zh-tw"] || v["zh-cn"])) || (v.en && said(String(v.en))) || Object.values(v)[0] || ""); };
   const ago = (ts) => { const m = Math.max(0, Date.now() - ts); return m < 6e4 ? zh("now", "剛剛", "刚刚") : m < 36e5 ? Math.round(m / 6e4) + "m" : m < DAY ? Math.round(m / 36e5) + "h" : Math.round(m / DAY) + "d"; };
   /** A face: the ring is the first 40 days, the dot is "here now", the crack is a faded key. */
   function face(p, size) {
