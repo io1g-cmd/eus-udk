@@ -23,7 +23,7 @@ try {
   await p.waitForTimeout(350);
   await p.waitForSelector(".pp-row");
   const name = await p.evaluate(() => window.__S.link.people[5].name), total = await p.evaluate(() => window.__S.link.people.length);
-  ok(!(await p.locator(".pp-rows").innerText()).includes(name) && (await p.locator(".cs-chip").first().innerText()).includes(String(total - 1)), "someone hidden is out of the list and its count");
+  ok(!(await p.locator(".pp-rows").innerText()).includes(name) && (await p.locator(".cs-chip[data-c]").first().innerText()).includes(String(total - 1)), "someone hidden is out of the list and its count");
   await p.fill("[data-e=find]", name); await p.waitForTimeout(200);
   ok((await p.locator(".pp-rows").innerText()).includes(name), "and still found by name");
   await p.fill("[data-e=find]", ""); await p.waitForTimeout(200);

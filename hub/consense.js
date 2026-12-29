@@ -213,7 +213,7 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
     unmountActive();
     active = next;
     if (opts && "pick" in opts) state.pick = opts.pick;
-    for (const b of navEl.querySelectorAll("[data-tab]")) { if (b.dataset.tab === ({ setting: "me", worth: "me", about: "home", outer: "me" }[next] || next)) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const b of navEl.querySelectorAll("[data-tab]")) { if (b.dataset.tab === ({ setting: "me", worth: "me", about: state.from || "home", outer: "me" }[next] || next)) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
     slotEl.innerHTML = "";
     slotEl.scrollTop = 0;
     try {

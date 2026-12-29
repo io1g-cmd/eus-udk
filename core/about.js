@@ -229,6 +229,26 @@
     s.settleCache.set(key, rule);
     return rule;
   }
+  /** My word on how a version of this settles. Like anything else here, the one most people back is the one in force. */
+  async function settle(k, p) {
+    const o = obj(p), segs = checkNodePath(o.path, false); if (isSysPath(segs)) throw new Error("system code keeps its own way");
+    const at = [...segs, SETTLE];
+    if (o.rule === null) await k.db.remove(at);
+    else {
+      const doc = normSettle(Object.assign({ v: SETTLE_V }, obj(o.rule).pass !== undefined ? { rule: { pass: o.rule.pass }, min: o.rule.min, days: o.rule.days } : {}));
+      if (!doc || obj(o.rule).pass === undefined) throw new Error("say how it settles: {pass, min, days}");
+      await k.db.writeJSON(at, doc);
+    }
+    invalidate(st(k), keyOf(segs), "settle");
+    return settleOf(k, segs);
+  }
+  /** The rule in force, how many stand behind it, and my own word on it. */
+  async function settleOf(k, segs) {
+    const [rule, claims, best] = await Promise.all([readSettle(k, segs), k.ledger.at([...segs, SETTLE]).catch(() => []), k.trust.best([...segs, SETTLE]).catch(() => null)]), me = lc(k.id.pubHex), last = new Map();
+    for (const c of claims) { const x = last.get(lc(c.pub)); if (!x || c.ts > x.ts) last.set(lc(c.pub), c); }
+    const live = [...last.values()].filter((c) => c.hash), own = last.get(me);
+    return { path: segs, rule, by: best ? live.filter((c) => c.hash === best.hash).length : 0, of: live.length, mine: own && own.hash ? normSettle(await k.blobs.getJSON(own.hash).catch(() => null)) : null };
+  }
   function passesRule(settle, trustHeads, share, daysOpen) {
     if (!settle) return false;
     const needMin = Math.max(2, settle.min);
@@ -775,6 +795,7 @@
       report: (p) => report(k, p),
       propose: (p) => propose(k, p),
       standing: (p) => standing(k, p),
+      settle: (p) => (obj(p).rule === undefined ? settleOf(k, checkNodePath(obj(p).path || p, true)) : settle(k, p)),
     }, {
       _hint: "per-path ratings, reports, version proposals, and settle standing on any path",
       rate: { hint: "sign own rating 1..5 or null to remove at <path>/.rate/<me> {path, v}", sig: "<json>" },
@@ -782,6 +803,7 @@
       many: { hint: "short summary for a list of paths {paths}", sig: "<json>", readOnly: true },
       report: { hint: "raise or update own report matter at node {path, why, text?, hash?}", sig: "<json>" },
       propose: { hint: "open talk thread + 'about.version' matter for a hash {path, hash, text?}", sig: "<json>" },
+      settle: { hint: "how a version of this settles: read {path}, or say {path, rule: {pass: 'half'|'two-thirds'|{share}, min, days}|null}", sig: "<json>" },
       standing: { hint: "version standing against <path>/.settle {path}", sig: "<json>", readOnly: true },
     });
   }

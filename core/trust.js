@@ -513,8 +513,38 @@
       // System-derived tag providers (e.g. bond): survive people.set([]), never written to contact/<me>/to.
       this._tagSources = new Map(); // name -> { fn, tags: Set }
       this._systemTags = new Set();
+      this._rules = new Map();      // circle -> { any, all, not, days }: who is in it follows from the rest
+      this._ruleDays = new Map();   // pub -> days of our bond, for rules that ask
       this._deniedFilter = null;    // (pub) => bool; denied peers keep only system tags in policyFor/accessAt
       this._vouchStore = null;      // incremental vouch index { bySrc, byTarget, seenSrc, at }
+    }
+
+    /**
+     * Circles that fill themselves. A circle may hold other circles, to any depth, and ask for what
+     * someone must also be, must not be, or how long our bond has grown. Only my own word and our own
+     * bonds count: nothing another person says can put anyone in. Never written, always worked out.
+     */
+    static normRule(d) {
+      const l = (x) => [...new Set((Array.isArray(x) ? x : []).map((t) => String(t).trim()).filter((t) => t && t.length <= 48 && !isEveryone(t) && !isThreadTag(t)))].slice(0, 64), o = d && typeof d === "object" ? d : {};
+      const r = { v: "eus.circle/1", any: l(o.any), all: l(o.all), not: l(o.not), days: Math.max(0, Math.min(43830, Math.floor(Number(o.days)) || 0)) };
+      return r.any.length || r.all.length || r.days ? r : null;
+    }
+    setRules(map) { this._rules = new Map(map); this.invalidateTagIndex(); }
+    isRuled(tag) { return this._rules.has(String(tag || "")); }
+    /** One person's circles in full: what I said, then what follows from it. */
+    withRules(tags, pub, rules) {
+      const R = rules || this._rules, own = (tags || []).filter((t) => !R.has(t)); if (!R.size) return own;
+      const base = new Set(own), memo = new Map(), at = new Set();
+      const has = (t) => {
+        const d = R.get(t); if (!d) return base.has(t);
+        if (memo.has(t)) return memo.get(t);
+        if (at.has(t)) throw new Error("circle in itself");
+        at.add(t);
+        const y = (!d.any.length || d.any.some(has)) && d.all.every(has) && !d.not.some(has) && (!d.days || (this._ruleDays.get(pub) | 0) >= d.days);
+        at.delete(t); memo.set(t, y); return y;
+      };
+      for (const t of R.keys()) { at.clear(); let y = false; try { y = has(t); } catch { y = false; } if (y) own.push(t); }
+      return own;
     }
 
     /** Register a system-derived people tag source: fn() -> iterable of [pub, { tags, traceid? }]. */
@@ -726,6 +756,10 @@
           }
         }
       }
+      if (this._rules.size) for (const [pub, pts] of pubToTags) for (const tag of this.withRules([...pts], pub)) {
+        if (pts.has(tag) && !this._rules.has(tag)) continue;
+        pts.add(tag); let set = tagToPubs.get(tag); if (!set) { set = new Set(); tagToPubs.set(tag, set); } set.add(pub);
+      }
       const fresh = (this._tagVer || 0) === ver;
       if (fresh || !this._tagIdx) this._tagIdx = { tagToPubs, pubToTags, pubToInfo };
       if (fresh) this._tagIdxDirty = false;
@@ -768,7 +802,7 @@
           if (ent && Array.isArray(ent.tags)) for (const t of ent.tags) if (t) sys.push(String(t));
         } catch {}
       }
-      const merged = [...new Set([...(tags || []), ...sys])];
+      const merged = this.withRules([...new Set([...(tags || []), ...sys])], pub);
       if (!merged.length) {
         idx.pubToTags.delete(pub);
         idx.pubToInfo.delete(pub);
@@ -801,7 +835,7 @@
       const bulk = !!extra._bulk; // one of many: the caller settles what follows once, at the end
       delete blobExtra._system; delete blobExtra._bulk;
       delete blobExtra.laws;
-      const list = [...new Set((tags || []).map(String).map((s) => s.trim()).filter((s) => s && !this._systemTags.has(s)))];
+      const list = [...new Set((tags || []).map(String).map((s) => s.trim()).filter((s) => s && !this._systemTags.has(s) && !this._rules.has(s)))];
       const path = this.peerPath(tid, pub);
       const chat = this.chatPath(tid, pub);
       const dyad = threadTag(pub);

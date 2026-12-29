@@ -15,6 +15,8 @@
   const QUOTE_DOMAIN = "eus-bond-quote/1\n";
   const TO_TAG_DOMAIN = "eus-bond-to/1\n";
   const LANDMARK_DOMAIN = "eus-bond-landmark/1\n";
+  const HINT_DOMAIN = "eus-bond-hint/1\n";
+  const MEET_TAG_DOMAIN = "eus-bond-meet/1\n";
   const EDGE_DOMAIN = "eus-bond-edge/1\n";
   const RENEW_DOMAIN = "eus-bond-renew/1\n";
   const RENEW_ID_DOMAIN = "eus-bond-renew-id/1\n";
@@ -24,7 +26,9 @@
   const REALM_SUFFIX_RE = /^[a-z0-9][a-z0-9/_-]{0,95}$/i;
 
   const PROBE_TTL_DEF = 6, PROBE_TTL_MAX = 12, PROBE_FANOUT = 6, PROBE_STRICT_FANOUT = 2, PROBE_SPARE_FANOUT = 1;
-  const LM_MAX = 8, LM_MAX_DEPTH = 12, LM_TTL_MS = 10 * 60 * 1000, RELAY_BUSY_MAX = 40;
+  const LM_MAX = 16, LM_MAX_DEPTH = 12, LM_TTL_MS = 10 * 60 * 1000, RELAY_BUSY_MAX = 40;
+  const HINT_TTL_MS = 60000, HINT_HOPS_DEF = 3, HINT_HOPS_MAX = 4, HINT_FANOUT = 4, HINT_MAX_GW = 3, HINT_WAIT_MS = 500;
+  const MEET_TABLE_MAX = 256, PROBE_FAIL_MAX = 512;
   // The whole fee is shown before a person holds to send, so the default only stops the absurd: a
   // lower one would quietly refuse most long routes. Anyone can set his own with bond.policy.
   const DEFAULT_MAX_FEE_PCT = 3.5;
@@ -34,6 +38,8 @@
   const MAX_LOCK_TTL_MS = 30000;
   const LOCKS_MAX = 64, DIRECT_RESERVE_SLOTS = 8, RELAY_MAX_SLOTS = LOCKS_MAX - DIRECT_RESERVE_SLOTS;
   const RELAY_PER_PEER_SLOTS = 8, RELAY_SLOW_SLOTS = 2, RELAY_SLOW_MS = 5 * 60 * 1000;
+  const HOLD_HALF_LIFE_MS = 5 * 60 * 1000, HOLD_FREE_SHARE = 0.40, HOLD_FREE_COUNT = 1.5, HOLD_RAMP_COUNT = 3.0;
+  const HOLD_MIN_ROOM_FRAC = 0.12, HOLD_SLOW_FAIL_MS = 1500;
   const MIN_RELAY_FLOOR = 10000n; // 0.01 TP floor; scales with min(inLimit, outLimit) / 1000
   const PACE_BUCKET_MS = 3600000, PACE_BUCKETS = 24;
   const LANE_PAGE_SIZE = 32, BLOB_GC_GRACE_MS = 30 * 60 * 1000;
@@ -156,13 +162,18 @@
     lmTagCache.set(k, v);
     return v;
   }
+  const rootKeyOk = (r) => typeof r === "number" ? (Number.isInteger(r) && r >= 0) : PUB_RE.test(r || "");
   function landmarkScore(coordsA, coordsB) {
     if (!Array.isArray(coordsA) || !Array.isArray(coordsB) || !coordsA.length || !coordsB.length) return Infinity;
     const mapB = new Map();
-    for (const b of coordsB) if (b && PUB_RE.test(b.root || "") && Array.isArray(b.anc) && b.anc.length) mapB.set(b.root, b.anc);
+    for (let i = 0; i < coordsB.length; i++) {
+      const b = coordsB[i];
+      if (b && rootKeyOk(b.root) && Array.isArray(b.anc) && b.anc.length) mapB.set(b.root, b.anc);
+    }
     let best = Infinity, sum = 0, cnt = 0;
-    for (const a of coordsA) {
-      if (!a || !PUB_RE.test(a.root || "") || !Array.isArray(a.anc) || !a.anc.length) continue;
+    for (let i = 0; i < coordsA.length; i++) {
+      const a = coordsA[i];
+      if (!a || !rootKeyOk(a.root) || !Array.isArray(a.anc) || !a.anc.length) continue;
       const bAnc = mapB.get(a.root);
       if (!bAnc) continue;
       let lca = 0;
@@ -174,6 +185,40 @@
       sum += d; cnt++;
     }
     return cnt ? best + (sum / (cnt * 100)) : Infinity;
+  }
+  function landmarkScoreMulti(coordsA, targets) {
+    if (!Array.isArray(coordsA) || !coordsA.length || !Array.isArray(targets) || !targets.length) return Infinity;
+    if (!Array.isArray(targets[0])) return landmarkScore(coordsA, targets);
+    const mapA = new Map();
+    for (let i = 0; i < coordsA.length; i++) {
+      const a = coordsA[i];
+      if (a && rootKeyOk(a.root) && Array.isArray(a.anc) && a.anc.length) mapA.set(a.root, a.anc);
+    }
+    if (!mapA.size) return Infinity;
+    let bestAll = Infinity;
+    for (let ti = 0; ti < targets.length; ti++) {
+      const tb = targets[ti];
+      if (!Array.isArray(tb) || !tb.length) continue;
+      let best = Infinity, sum = 0, cnt = 0;
+      for (let j = 0; j < tb.length; j++) {
+        const b = tb[j];
+        if (!b || !rootKeyOk(b.root) || !Array.isArray(b.anc) || !b.anc.length) continue;
+        const aAnc = mapA.get(b.root);
+        if (!aAnc) continue;
+        let lca = 0;
+        const m = aAnc.length < b.anc.length ? aAnc.length : b.anc.length;
+        while (lca < m && aAnc[lca] === b.anc[lca]) lca++;
+        if (!lca) continue;
+        const d = (aAnc.length - lca) + (b.anc.length - lca);
+        if (d < best) best = d;
+        sum += d; cnt++;
+      }
+      if (cnt) {
+        const sc = best + (sum / (cnt * 100));
+        if (sc < bestAll) bestAll = sc;
+      }
+    }
+    return bestAll;
   }
   function treeDist(coordsA, coordsB) {
     const sc = landmarkScore(coordsA, coordsB);
@@ -193,6 +238,131 @@
     }
     return true;
   }
+  function targetsShapeOk(targets) {
+    if (!Array.isArray(targets) || !targets.length || targets.length > 1 + HINT_MAX_GW) return false;
+    for (const t of targets) if (!coordShapeOk(t)) return false;
+    return true;
+  }
+  function selectDiverseLandmarks(landmarks, mePub, maxCount = LM_MAX) {
+    const arr = landmarks instanceof Map ? [...landmarks.values()] : (Array.isArray(landmarks) ? [...landmarks] : []);
+    if (arr.length <= maxCount) return arr;
+    arr.sort((a, b) => (a.root === mePub ? -1 : b.root === mePub ? 1 : 0) || (a.depth - b.depth) || String(a.root).localeCompare(String(b.root)));
+    const kept = [], rest = [], usedParent = new Set();
+    for (const lm of arr) {
+      if (kept.length >= maxCount) break;
+      if (lm.root === mePub) { kept.push(lm); continue; }
+      const pk = lm.parent || "";
+      if (pk && !usedParent.has(pk)) { usedParent.add(pk); kept.push(lm); }
+      else rest.push(lm);
+    }
+    for (const lm of rest) {
+      if (kept.length >= maxCount) break;
+      kept.push(lm);
+    }
+    return kept;
+  }
+  function peerTieHash(pub, seed) {
+    let h = (seed | 0) ^ 0x9e3779b9;
+    if (typeof pub === "number") {
+      h = Math.imul(pub ^ h, 2654435761) >>> 0;
+      return h;
+    }
+    const s = String(pub || "");
+    for (let i = 0; i < s.length && i < 16; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+    return h >>> 0;
+  }
+  function pickDirectedFanoutPure(cands, myCoords, targets, opts) {
+    const o = opts || {};
+    const excl = o.excludePubs || null;
+    const strictFan = o.strictFanout || PROBE_STRICT_FANOUT;
+    const spareFan = o.spareFanout != null ? o.spareFanout : PROBE_SPARE_FANOUT;
+    const seed = o.probeSeed | 0;
+    const pool = excl && excl.size ? cands.filter((c) => !excl.has(c.pub)) : cands.slice();
+    if (!pool.length) return [];
+    const cmpAvail = (a, b) => (a.avail < b.avail ? 1 : a.avail > b.avail ? -1 : 0);
+    if (targets && targets.length) {
+      const myScore = typeof o.myScore === "number" ? o.myScore : landmarkScoreMulti(myCoords, targets);
+      const closer = [], spare = [];
+      for (let i = 0; i < pool.length; i++) {
+        const c = pool[i];
+        c.dist = c.direct ? -1 : (typeof c.dist === "number" ? c.dist : landmarkScoreMulti(c.coords, targets));
+        c._tie = seed ? peerTieHash(c.pub, seed) : 0;
+        if (c.direct || c.dist < myScore) closer.push(c);
+        else spare.push(c);
+      }
+      closer.sort((a, b) => (Math.floor(a.dist) - Math.floor(b.dist)) || (a.dist - b.dist) || (a._tie - b._tie) || cmpAvail(a, b));
+      const picked = closer.slice(0, strictFan);
+      if (picked.length < strictFan && spare.length && spareFan > 0) {
+        spare.sort((a, b) => (a.dist - b.dist) || cmpAvail(a, b));
+        for (let i = 0; i < Math.min(spareFan, spare.length); i++) picked.push(spare[i]);
+      }
+      return picked;
+    }
+    pool.sort((a, b) => ((b.direct ? 1 : 0) - (a.direct ? 1 : 0)) || cmpAvail(a, b));
+    return pool.slice(0, o.blindFanout || PROBE_FANOUT);
+  }
+  function pickHintFanout(cands, opts) {
+    const o = opts || {};
+    const step = o.step || 1, baseFan = o.fanout || HINT_FANOUT;
+    const take = step === 1 ? baseFan + 2 : baseFan;
+    const list = cands.slice();
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (typeof c.minDepth !== "number") {
+        let md = 99;
+        if (Array.isArray(c.coords)) {
+          for (let j = 0; j < c.coords.length; j++) {
+            const d = c.coords[j] && typeof c.coords[j].depth === "number" ? c.coords[j].depth : (c.coords[j] && Array.isArray(c.coords[j].anc) ? c.coords[j].anc.length - 1 : 99);
+            if (d < md) md = d;
+          }
+        }
+        c.minDepth = md;
+      }
+    }
+    list.sort((a, b) => (a.minDepth - b.minDepth) || (a.avail < b.avail ? 1 : a.avail > b.avail ? -1 : 0));
+    return list.slice(0, take);
+  }
+  function pickHintGateways(reached, myCoords, maxGw = HINT_MAX_GW) {
+    if (!Array.isArray(reached) || !reached.length || maxGw <= 0) return [];
+    const roots = [];
+    if (Array.isArray(myCoords)) {
+      for (const c of myCoords) if (c && rootKeyOk(c.root)) roots.push(c.root);
+    }
+    if (!roots.length) {
+      const rs = new Set();
+      for (const r of reached) if (r && Array.isArray(r.coords)) for (const c of r.coords) if (c && rootKeyOk(c.root)) rs.add(c.root);
+      roots.push(...rs);
+    }
+    const chosenIdx = new Set(), out = [];
+    for (let ri = 0; ri < roots.length && out.length < maxGw; ri++) {
+      const root = roots[ri];
+      let bestI = -1, bestD = 999;
+      for (let i = 0; i < reached.length; i++) {
+        if (chosenIdx.has(i)) continue;
+        const r = reached[i];
+        if (!r || r.hops < 2 || !Array.isArray(r.coords)) continue;
+        for (let j = 0; j < r.coords.length; j++) {
+          const c = r.coords[j];
+          if (c && c.root === root) {
+            const d = typeof c.depth === "number" ? c.depth : (Array.isArray(c.anc) ? c.anc.length - 1 : 999);
+            if (d < bestD) { bestD = d; bestI = i; }
+            break;
+          }
+        }
+      }
+      if (bestI >= 0) { chosenIdx.add(bestI); out.push(reached[bestI]); }
+    }
+    if (out.length < maxGw) {
+      const rem = reached.map((r, i) => ({ r, i })).filter((x) => !chosenIdx.has(x.i) && x.r && x.r.hops >= 2 && Array.isArray(x.r.coords) && x.r.coords.length);
+      rem.sort((a, b) => (b.r.hops - a.r.hops));
+      for (const x of rem) {
+        if (out.length >= maxGw) break;
+        chosenIdx.add(x.i); out.push(x.r);
+      }
+    }
+    return out;
+  }
+  const relayBusyOk = (activeCount, cap = RELAY_BUSY_MAX) => activeCount < cap;
   async function edgeId(pubA, pubB) {
     const [a, b] = lc(pubA) < lc(pubB) ? [lc(pubA), lc(pubB)] : [lc(pubB), lc(pubA)];
     return U().hex(await U().sha256(U().utf8(EDGE_DOMAIN + a + "\n" + b))).slice(0, 32);
@@ -303,9 +473,10 @@
         ownFlows: [], ownGains: [], ownSeries: [], ownTodayStats: { day: -1, growth: 0, inAmt: 0, outAmt: 0 },
         peerHistories: new Map(), appAllows: new Map(),
         probeSeen: new Map(), probeQuota: new Map(), probeTable: new Map(), originProbes: new Map(),
+        probeFailed: new Map(), meetTable: new Map(), hintTable: new Map(), originHints: new Map(),
         quotes: new Map(), relayRoutes: new Map(), activeRelays: new Map(), invoices: new Map(),
         sending: new Map(), pendingSends: new Map(), pledges: new Map(), cancelled: new Map(),
-        relaySlow: new Map(),
+        relaySlow: new Map(), holdStats: new Map(),
         myLandmarks: new Map(), lmSeq: 0, peerCoords: new Map(), coordTimer: 0,
         policy: { maxHops: PROBE_TTL_MAX, maxFeePct: DEFAULT_MAX_FEE_PCT },
         renewOut: null, renewIn: new Map(), renewIgnored: new Map(), renewMovePending: new Map(),
@@ -431,9 +602,67 @@
     const lim = minBig(inLimit, outLimit);
     return maxBig(MIN_RELAY_FLOOR, lim / 1000n);
   }
+  function decayHoldStat(rec, now) {
+    const t = now == null ? nowMs() : now;
+    if (!rec) return { okW: 0, failW: 0, failN: 0, ts: t };
+    const dt = Math.max(0, t - (rec.ts || t));
+    if (dt <= 0) return { okW: rec.okW || 0, failW: rec.failW || 0, failN: rec.failN || 0, ts: t };
+    const f = Math.pow(0.5, dt / HOLD_HALF_LIFE_MS);
+    return { okW: (rec.okW || 0) * f, failW: (rec.failW || 0) * f, failN: (rec.failN || 0) * f, ts: t };
+  }
+  function updateHoldStat(rec, amtMicro, kind, heldMs, outTtl, now) {
+    const cur = decayHoldStat(rec, now);
+    const amtTP = Math.max(0.01, Number(amtMicro || 0) / UNIT_N);
+    if (kind === "ok") {
+      cur.okW += amtTP;
+    } else if (kind === "timeout") {
+      cur.failW += amtTP;
+      cur.failN += 1;
+    } else if (kind === "fail") {
+      const slowThresh = Math.min(HOLD_SLOW_FAIL_MS, Math.round(Math.max(1, outTtl || LOCK_BASE_MS) * 0.5));
+      if (heldMs >= slowThresh) {
+        const frac = Math.min(1, heldMs / Math.max(1, outTtl || LOCK_BASE_MS));
+        cur.failW += amtTP * frac;
+        cur.failN += frac;
+      }
+    }
+    return cur;
+  }
+  function peerHoldProfile(rec, now, minMs = LOCK_MIN_MS, maxMs = MAX_LOCK_TTL_MS) {
+    const d = decayHoldStat(rec, now);
+    const tot = d.okW + d.failW;
+    const failShare = tot > 0 ? d.failW / tot : 0;
+    const countRamp = d.failN <= HOLD_FREE_COUNT ? 0 : Math.min(1, (d.failN - HOLD_FREE_COUNT) / (HOLD_RAMP_COUNT - HOLD_FREE_COUNT));
+    const shareExcess = failShare <= HOLD_FREE_SHARE ? 0 : Math.min(1, (failShare - HOLD_FREE_SHARE) / (1 - HOLD_FREE_SHARE));
+    const severity = countRamp * shareExcess * shareExcess;
+    const roomFrac = 1 - (1 - HOLD_MIN_ROOM_FRAC) * severity;
+    const ttlFrac = severity <= 0.10 ? 1 : Math.max(0, 1 - (severity - 0.10) / 0.45);
+    const maxOutTtl = Math.round(minMs + (maxMs - minMs) * ttlFrac);
+    const slots = Math.max(RELAY_SLOW_SLOTS, Math.round(RELAY_PER_PEER_SLOTS - (RELAY_PER_PEER_SLOTS - RELAY_SLOW_SLOTS) * severity));
+    return { severity, failShare, failN: d.failN, roomFrac, maxOutTtl, slots };
+  }
+  function recordPeerHold(k, prevPub, amtMicro, kind, heldMs, outTtl, now) {
+    if (!prevPub) return;
+    const s = st(k), t = now == null ? nowMs() : now;
+    s.holdStats.set(prevPub, updateHoldStat(s.holdStats.get(prevPub), amtMicro, kind, heldMs, outTtl, t));
+  }
+  function peerHoldLimit(k, prevPub, now) {
+    return peerHoldProfile(st(k).holdStats.get(prevPub), now, lockMinMs(k), MAX_LOCK_TTL_MS);
+  }
   function peerRelayCap(k, prevPub, now) {
     const until = st(k).relaySlow.get(prevPub) || 0;
-    return now < until ? RELAY_SLOW_SLOTS : RELAY_PER_PEER_SLOTS;
+    const slowCap = now < until ? RELAY_SLOW_SLOTS : RELAY_PER_PEER_SLOTS;
+    return Math.min(slowCap, peerHoldLimit(k, prevPub, now).slots);
+  }
+  function relayRoomOk(k, prevPub, inLimit, outLimit, addAmtBig, now) {
+    const prof = peerHoldLimit(k, prevPub, now);
+    if (prof.severity <= 0) return true;
+    const s = st(k);
+    let activeAmt = 0n;
+    for (const rl of s.activeRelays.values()) if (rl.prevPub === prevPub) activeAmt += BigInt(rl.outAmt || 0);
+    const lim = minBig(inLimit, outLimit);
+    const cap = (lim * BigInt(Math.round(prof.roomFrac * 1000))) / 1000n;
+    return (activeAmt + addAmtBig) <= cap;
   }
   function relaySlotOk(k, prevPub, nextPub, nextEdge, now) {
     const s = st(k), me = k.id.pubHex;
@@ -1362,7 +1591,9 @@
           }
         }
         if (rl.outSettled) {
-          if (rl.fee > 0) recordGain(k, { id: "fee:" + item.h.slice(0, 16), ts: nowMs(), pub: rl.prevPub, amt: rl.fee, kind: "fee" });
+          const tNow = nowMs();
+          recordPeerHold(k, rl.prevPub, rl.outAmt, "ok", tNow - (rl.startedAt || tNow), rl.outTtl || lockBaseMs(k), tNow);
+          if (rl.fee > 0) recordGain(k, { id: "fee:" + item.h.slice(0, 16), ts: tNow, pub: rl.prevPub, amt: rl.fee, kind: "fee" });
           s.activeRelays.delete(item.h);
         }
         await saveRelays(k);
@@ -1668,8 +1899,7 @@
         }
         if (rl && !rl.pre) {
           s.cancelled.set(lk.h, now);
-          // Long-held timed-out flow shrinks this upstream peer's relay slot quota temporarily.
-          s.relaySlow.set(rl.prevPub, now + RELAY_SLOW_MS);
+          recordPeerHold(k, rl.prevPub, rl.outAmt, "timeout", now - (rl.startedAt || now), rl.outTtl || lockBaseMs(k), now);
           const prevEdge = s.edges.get(rl.prevPub);
           if (prevEdge) sendToPeer(k, rl.prevPub, { t: "bond.htlc.fail", edge: prevEdge.genesis.edge, h: lk.h, why: "Timed out" }, rl._prevPeer);
           s.activeRelays.delete(lk.h);
@@ -1687,6 +1917,10 @@
     for (const [h, ts] of s.cancelled) if (now - ts > 600000) { s.cancelled.delete(h); cancelPruned = true; }
     if (cancelPruned) saveRelays(k).catch(() => {});
     for (const [p, until] of s.relaySlow) if (now >= until) s.relaySlow.delete(p);
+    for (const [p, rec] of s.holdStats) {
+      const d = decayHoldStat(rec, now);
+      if (d.okW + d.failW < 1e-4 && d.failN < 1e-3) s.holdStats.delete(p);
+    }
     scheduleExpiry(k);
   }
   function finishSend(k, h, result) {
@@ -1734,7 +1968,9 @@
         if (nextEdge && !nextEdge.faded && !nextEdge.moved) {
           await settleOutgoingLock(k, nextEdge, h, BigInt(rl.outAmt));
           rl.outSettled = true;
-          if (rl.fee > 0) recordGain(k, { id: "fee:" + h.slice(0, 16), ts: nowMs(), pub: rl.prevPub, amt: rl.fee, kind: "fee" });
+          const tNow = nowMs();
+          recordPeerHold(k, rl.prevPub, rl.outAmt, "ok", tNow - (rl.startedAt || tNow), rl.outTtl || lockBaseMs(k), tNow);
+          if (rl.fee > 0) recordGain(k, { id: "fee:" + h.slice(0, 16), ts: tNow, pub: rl.prevPub, amt: rl.fee, kind: "fee" });
           s.activeRelays.delete(h);
           await saveRelays(k);
         }
@@ -1811,7 +2047,7 @@
       if (lm.exp <= now || (lm.parent && !livePeer(k, lm.parent))) s.myLandmarks.delete(root);
     }
     if (s.myLandmarks.size > LM_MAX) {
-      const keep = [...s.myLandmarks.values()].sort((a, b) => (a.depth - b.depth) || a.root.localeCompare(b.root)).slice(0, LM_MAX);
+      const keep = selectDiverseLandmarks(s.myLandmarks, k.id.pubHex, LM_MAX);
       s.myLandmarks = new Map(keep.map((x) => [x.root, x]));
     }
   }
@@ -1860,28 +2096,137 @@
     pruneMyLandmarks(k);
     if (changed) scheduleCoordGossip(k);
   }
-  function pickDirectedFanout(cands, s, toCoord) {
-    // Next step only when strictly closer + 1 spare branch (room-second).
-    if (toCoord) {
-      const myCompact = compactCoords(s.myLandmarks);
-      const myScore = landmarkScore(myCompact, toCoord);
-      for (const c of cands) {
-        c.dist = c.direct ? -1 : landmarkScore(s.peerCoords.get(c.pub), toCoord);
-      }
-      const closer = cands.filter((c) => c.direct || c.dist < myScore)
-        .sort((a, b) => (a.dist - b.dist) || (a.avail < b.avail ? 1 : a.avail > b.avail ? -1 : 0));
-      const picked = closer.slice(0, PROBE_STRICT_FANOUT);
-      const seen = new Set(picked.map((x) => x.pub));
-      // Add 1 spare branch only if fewer than 2 strictly-closer branches exist (keeps fanout <= 2 so deep hops never stall).
-      if (picked.length < PROBE_STRICT_FANOUT) {
-        const spare = cands.filter((c) => !seen.has(c.pub))
-          .sort((a, b) => (a.avail < b.avail ? 1 : a.avail > b.avail ? -1 : 0));
-        for (const c of spare.slice(0, PROBE_SPARE_FANOUT)) picked.push(c);
-      }
-      return picked;
+  function pickDirectedFanout(cands, s, toCoordOrTargets, opts) {
+    const myCompact = compactCoords(s.myLandmarks);
+    for (let i = 0; i < cands.length; i++) cands[i].coords = s.peerCoords.get(cands[i].pub) || null;
+    return pickDirectedFanoutPure(cands, myCompact, toCoordOrTargets, opts);
+  }
+
+  // ---- short-lived signed receiver route hints (inward room search + salted meet tags) ------
+  const hintPayload = (h) => U().utf8(HINT_DOMAIN + U().canon({ v: 1, to: lc(h.to), meet: lc(h.meet), exp: Number(h.exp) || 0, targets: h.targets }));
+  const probeMeetTag = async (id, meet) => U().hex(await U().sha256(U().utf8(MEET_TAG_DOMAIN + id + "\n" + lc(meet))));
+  async function verifyRouteHint(hint, expectedTo, now) {
+    const h = obj(hint), t = now == null ? nowMs() : now, to = lc(expectedTo || h.to);
+    if (h.v !== 1 || !PUB_RE.test(to) || lc(h.to) !== to || !/^[0-9a-f]{16}$/.test(lc(h.meet || ""))) return false;
+    if (!SIG_RE.test(lc(h.sig || "")) || !Number.isFinite(Number(h.exp))) return false;
+    if (h.exp <= t || h.exp > t + HINT_TTL_MS * 2 + CLOCK_TOL_MS) return false;
+    if (!targetsShapeOk(h.targets)) return false;
+    return verifyFast(to, hintPayload(h), lc(h.sig));
+  }
+  function pruneMeetTable(s, now) {
+    for (const [m, e] of s.meetTable) if (e.exp <= now) s.meetTable.delete(m);
+    if (s.meetTable.size >= MEET_TABLE_MAX) {
+      const oldest = s.meetTable.keys().next().value;
+      if (oldest !== undefined) s.meetTable.delete(oldest);
     }
-    cands.sort((a, b) => (b.direct - a.direct) || (a.avail < b.avail ? 1 : a.avail > b.avail ? -1 : 0));
-    return cands.slice(0, PROBE_FANOUT);
+  }
+  function recordProbeFailure(s, id, pub, now) {
+    if (!id || !pub) return;
+    if (s.probeFailed.size >= PROBE_FAIL_MAX) {
+      for (const [pid, rec] of s.probeFailed) if (now - rec.ts > PROBE_SEEN_MS * 2) s.probeFailed.delete(pid);
+      if (s.probeFailed.size >= PROBE_FAIL_MAX) s.probeFailed.clear();
+    }
+    let rec = s.probeFailed.get(id);
+    if (!rec) { rec = { ts: now, pubs: new Set() }; s.probeFailed.set(id, rec); }
+    rec.pubs.add(pub);
+  }
+  async function onHintProbe(k, peer, msg) {
+    const s = st(k), fromPub = lc(peer.pub), id = lc(msg.id || ""), meet = lc(msg.meet || "");
+    const amt = Math.floor(Number(msg.amt) || 0), ttl = Math.min(HINT_HOPS_MAX, Math.max(0, Math.floor(Number(msg.ttl) || 0)));
+    const hops = Math.max(1, Math.min(HINT_HOPS_MAX, Math.floor(Number(msg.hops) || 1)));
+    if (!/^[0-9a-f]{16}$/.test(id) || !/^[0-9a-f]{16}$/.test(meet) || !nonNegInt(amt) || amt <= 0 || ttl < 1) return;
+    if (!(await hasOwnWord(k))) return;
+    const now = nowMs(), seenKey = "h:" + id;
+    if (s.probeSeen.has(seenKey) || !takeProbeQuota(k, fromPub)) return;
+    s.probeSeen.set(seenKey, now);
+    const outEdge = s.edges.get(fromPub);
+    if (!outEdge || outEdge.faded || outEdge.paused || outEdge.moved) return;
+    const amtBig = BigInt(amt), outC = computeEdge(outEdge, k.id.pubHex, now);
+    if (minBig(outC.roomOut, outC.outPace) < amtBig) return;
+    pruneMeetTable(s, now);
+    s.meetTable.set(meet, { meet, nextPub: fromPub, nextPeer: peer, hops, amt, exp: now + HINT_TTL_MS });
+
+    let forwarded = 0;
+    if (ttl > 1 && relayBusyOk(s.activeRelays.size, RELAY_BUSY_MAX)) {
+      const cands = [];
+      for (const [pub, edge] of s.edges) {
+        if (pub === fromPub || edge.faded || edge.paused || edge.moved) continue;
+        if (!livePeer(k, pub)) continue;
+        const inC = computeEdge(edge, k.id.pubHex, now);
+        if (amtBig < minRelayAmt(inC.limitIn, outC.limitOut)) continue;
+        if (!relaySlotOk(k, pub, fromPub, outEdge, now)) continue;
+        const avail = minBig(inC.roomIn, inC.inPace);
+        if (avail >= amtBig) cands.push({ pub, avail, coords: s.peerCoords.get(pub) || null });
+      }
+      const fan = pickHintFanout(cands, { step: hops + 1, fanout: HINT_FANOUT });
+      if (fan.length) {
+        s.hintTable.set(id, { prevPub: fromPub, prevPeer: peer, sentGw: 0, exp: now + HINT_TTL_MS });
+        unref(setTimeout(() => s.hintTable.delete(id), HINT_TTL_MS));
+        for (const c of fan) {
+          broadcastToPeer(k, c.pub, { t: "bond.hint", id, meet, amt, ttl: ttl - 1, hops: hops + 1 });
+          forwarded++;
+        }
+      }
+    }
+    if (hops >= 2 && (!forwarded || ttl <= 1)) {
+      const myC = await initCoords(k);
+      try { peer.send({ t: "bond.hint.ok", id, hops, coords: myC }); } catch {}
+    }
+  }
+  function onHintOk(k, peer, msg) {
+    const s = st(k), id = lc(msg.id || ""), hops = Math.floor(Number(msg.hops) || 0);
+    if (!/^[0-9a-f]{16}$/.test(id) || hops < 1 || hops > HINT_HOPS_MAX || !coordShapeOk(msg.coords)) return;
+    const orig = s.originHints.get(id);
+    if (orig) {
+      if (orig.reached.length < 64) orig.reached.push({ hops, coords: msg.coords });
+      return;
+    }
+    const ht = s.hintTable.get(id);
+    if (!ht || ht.sentGw >= HINT_MAX_GW) return;
+    ht.sentGw++;
+    sendToPeer(k, ht.prevPub, { t: "bond.hint.ok", id, hops, coords: msg.coords }, ht.prevPeer);
+  }
+  async function createRouteHint(k, p) {
+    if (!(await hasOwnWord(k))) return { ok: false, why: "Sign the rule word first" };
+    const s = st(k), o = obj(p), now = nowMs();
+    const amt = Math.max(1, Math.floor(Number(o.amt) || Number(MIN_RELAY_FLOOR)));
+    const ttl = Math.min(HINT_HOPS_MAX, Math.max(1, Math.floor(Number(o.ttl) || HINT_HOPS_DEF)));
+    const waitMs = Math.min(2000, Math.max(60, Math.floor(Number(o.waitMs) || HINT_WAIT_MS)));
+    const myC = await initCoords(k);
+    pruneMyLandmarks(k);
+    const myCompact = compactCoords(s.myLandmarks);
+    const hintId = randHex(8), meet = randHex(8), exp = now + HINT_TTL_MS, amtBig = BigInt(amt);
+    const cands = [];
+    for (const [pub, edge] of s.edges) {
+      if (edge.faded || edge.paused || edge.moved) continue;
+      if (!livePeer(k, pub)) continue;
+      const inC = computeEdge(edge, k.id.pubHex, now);
+      const avail = minBig(inC.roomIn, inC.inPace);
+      if (avail >= amtBig) cands.push({ pub, avail, coords: s.peerCoords.get(pub) || null });
+    }
+    const fan = pickHintFanout(cands, { step: 1, fanout: HINT_FANOUT });
+    const reached = [];
+    if (fan.length) {
+      s.probeSeen.set("h:" + hintId, now);
+      await new Promise((resolve) => {
+        const timer = unref(setTimeout(() => { s.originHints.delete(hintId); resolve(); }, waitMs));
+        s.originHints.set(hintId, { reached, timer, resolve });
+        for (const c of fan) broadcastToPeer(k, c.pub, { t: "bond.hint", id: hintId, meet, amt, ttl, hops: 1 });
+      });
+    }
+    const gws = pickHintGateways(reached, myCompact, HINT_MAX_GW);
+    const stripSelf = (arr) => arr.filter((c) => c && c.root !== k.id.pubHex);
+    const targets = [];
+    const ownFiltered = stripSelf(myCompact);
+    if (ownFiltered.length) targets.push(ownFiltered);
+    for (const g of gws) {
+      const gc = stripSelf(g.coords);
+      if (gc.length) targets.push(gc);
+    }
+    if (!targets.length) targets.push(myCompact);
+    const body = { v: 1, to: k.id.pubHex, meet, exp, targets };
+    const sig = U().hex(await k.id.sign(hintPayload(body)));
+    return { ok: true, hint: Object.assign({}, body, { sig }), gateways: gws.length, reached: reached.length };
   }
 
   // ---- probing (bond-to-bond, salted receiver tag, honest unproved step fees, total fee cap) -
@@ -1897,7 +2242,8 @@
 
   async function onProbe(k, peer, msg) {
     const s = st(k), fromPub = lc(peer.pub), id = String(msg.id || "");
-    const toTag = lc(msg.toTag || "");
+    const toTag = lc(msg.toTag || ""), meetTag = HASH_RE.test(lc(msg.meetTag || "")) ? lc(msg.meetTag) : "";
+    const prevId = /^[0-9a-f]{16}$/.test(lc(msg.prevId || "")) ? lc(msg.prevId) : "";
     const amt = Number(msg.amt), ttl = Math.min(PROBE_TTL_MAX, Math.max(0, Math.floor(Number(msg.ttl) || 0)));
     if (!/^[0-9a-f]{16}$/.test(id) || !HASH_RE.test(toTag) || !nonNegInt(amt) || amt <= 0 || ttl < 1) return;
     const sendNo = () => { try { peer.send({ t: "bond.probe.no", id }); } catch {} };
@@ -1924,8 +2270,36 @@
     }
     if (ttl <= 1) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
     // Load spreading: refuse to relay probes when already busy!
-    if (s.activeRelays.size >= RELAY_BUSY_MAX) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
-    const toCoord = coordShapeOk(msg.toCoord) ? msg.toCoord : null;
+    if (!relayBusyOk(s.activeRelays.size, RELAY_BUSY_MAX)) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
+    const holdProf = peerHoldLimit(k, fromPub, now);
+    const maxDownHops = 1 + Math.floor(Math.max(0, holdProf.maxOutTtl - lockMinMs(k)) / Math.max(1, lockStepMs(k)));
+    const effTtl = Math.min(ttl, 1 + maxDownHops);
+    if (effTtl <= 1) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
+
+    // Meet-in-the-middle fast path via salted meetTag stored by receiver's inward hint search.
+    if (meetTag && s.meetTable.size) {
+      pruneMeetTable(s, now);
+      for (const m of s.meetTable.values()) {
+        if (m.nextPub === fromPub || m.hops >= effTtl) continue;
+        if ((await probeMeetTag(id, m.meet)) !== meetTag) continue;
+        const meEdge = s.edges.get(m.nextPub);
+        if (!meEdge || meEdge.faded || meEdge.paused || meEdge.moved) continue;
+        const mp = (m.nextPeer && m.nextPeer.authed && m.nextPeer) || livePeer(k, m.nextPub);
+        if (!mp) continue;
+        const mc = computeEdge(meEdge, k.id.pubHex, now);
+        if (amtBig < minRelayAmt(inC.limitIn, mc.limitOut)) continue;
+        if (!relaySlotOk(k, fromPub, m.nextPub, meEdge, now)) continue;
+        if (!relayRoomOk(k, fromPub, inC.limitIn, mc.limitOut, amtBig, now)) continue;
+        if (minBig(mc.roomOut, mc.outPace) < amtBig) continue;
+        s.probeTable.set(id, { prevPub: fromPub, prevPeer: peer, origAmt: amt, ts: now, forwarded: false, pending: new Set([m.nextPub]) });
+        unref(setTimeout(() => s.probeTable.delete(id), PROBE_SEEN_MS));
+        sendToPeer(k, m.nextPub, { t: "bond.probe", id, toTag, meetTag, amt, ttl: effTtl - 1 }, mp);
+        return;
+      }
+    }
+
+    const targets = targetsShapeOk(msg.targets) ? msg.targets : (coordShapeOk(msg.toCoord) ? [msg.toCoord] : null);
+    const excludePubs = prevId && s.probeFailed.has(prevId) ? s.probeFailed.get(prevId).pubs : null;
     const cands = [];
     for (const [pub, edge] of s.edges) {
       if (pub === fromPub || edge.faded || edge.paused || edge.moved) continue;
@@ -1934,6 +2308,7 @@
       const c = computeEdge(edge, k.id.pubHex, now);
       if (amtBig < minRelayAmt(inC.limitIn, c.limitOut)) continue;
       if (!relaySlotOk(k, fromPub, pub, edge, now)) continue;
+      if (!relayRoomOk(k, fromPub, inC.limitIn, c.limitOut, amtBig, now)) continue;
       const avail = minBig(c.roomOut, c.outPace);
       if (avail >= amtBig) {
         const direct = (await probeToTag(id, pub)) === toTag ? 1 : 0;
@@ -1941,16 +2316,23 @@
       }
     }
     if (!cands.length) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
-    const fan = pickDirectedFanout(cands, s, toCoord);
+    const probeSeed = parseInt(id.slice(0, 8), 16) >>> 0;
+    const fan = pickDirectedFanout(cands, s, targets, { probeSeed, excludePubs });
+    if (!fan.length) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
     s.probeTable.set(id, { prevPub: fromPub, prevPeer: peer, origAmt: amt, ts: now, forwarded: false, pending: new Set(fan.map((x) => x.pub)) });
     unref(setTimeout(() => s.probeTable.delete(id), PROBE_SEEN_MS));
-    for (const c of fan) {
-      broadcastToPeer(k, c.pub, { t: "bond.probe", id, toTag, amt, ttl: ttl - 1, toCoord: toCoord || undefined });
-    }
+    const frame = {
+      t: "bond.probe", id, toTag, amt, ttl: effTtl - 1,
+      meetTag: meetTag || undefined, prevId: prevId || undefined,
+      targets: targets && targets.length > 1 ? targets : undefined,
+      toCoord: targets && targets.length === 1 ? targets[0] : undefined,
+    };
+    for (const c of fan) broadcastToPeer(k, c.pub, frame);
   }
 
   function onProbeNo(k, peer, msg) {
-    const s = st(k), fromPub = lc(peer.pub), id = String(msg.id || "");
+    const s = st(k), fromPub = lc(peer.pub), id = String(msg.id || ""), now = nowMs();
+    recordProbeFailure(s, id, fromPub, now);
     const orig = s.originProbes.get(id);
     if (orig && orig.pending) {
       orig.pending.delete(fromPub);
@@ -2290,6 +2672,8 @@
     }
     if (h.t === "bond.line") { await ingestLine(k, edge, h.line, peer); return; }
     if (h.t === "bond.coord") return onCoordFrame(k, peer, h);
+    if (h.t === "bond.hint") return onHintProbe(k, peer, h);
+    if (h.t === "bond.hint.ok") return onHintOk(k, peer, h);
     if (h.t === "bond.probe") return onProbe(k, peer, h);
     if (h.t === "bond.probe.ok") return onProbeOk(k, peer, h);
     if (h.t === "bond.probe.no") return onProbeNo(k, peer, h);
@@ -2335,7 +2719,8 @@
       if (s.cancelled.has(hash)) { try { peer.send({ t: "bond.htlc.fail", edge: edge.genesis.edge, h: hash, why: "Already ended" }); } catch {} return; }
       const route = s.relayRoutes.get(hash);
       if (!route || route.prevPub !== pub || lk.amt < route.inAmt) return failLock("Route expired");
-      const outTtl = inTtl - lockStepMs(k);
+      const holdProf = peerHoldLimit(k, pub, now);
+      const outTtl = Math.min(inTtl - lockStepMs(k), holdProf.maxOutTtl);
       if (outTtl < lockMinMs(k)) return failLock("Expiry too tight");
       const outExp = now + outTtl;
       const nextEdge = s.edges.get(route.nextPub);
@@ -2345,11 +2730,12 @@
       const inC = computeEdge(edge, k.id.pubHex, now), nc = computeEdge(nextEdge, k.id.pubHex, now);
       if (route.outAmt < minRelayAmt(inC.limitIn, nc.limitOut)) return failLock("Below relay minimum");
       if (!relaySlotOk(k, pub, route.nextPub, nextEdge, now)) return failLock("Relay slots busy");
+      if (!relayRoomOk(k, pub, inC.limitIn, nc.limitOut, route.outAmt, now)) return failLock("Relay room busy");
       if (minBig(nc.roomOut, nc.outPace) < route.outAmt) return failLock("Not enough room");
 
       s.activeRelays.set(hash, {
         h: hash, prevPub: pub, _prevPeer: peer, nextPub: route.nextPub, inAmt: Number(route.inAmt), outAmt: Number(route.outAmt),
-        fee: Number(route.fee), inExp: localExp, outExp, pre: "", inSettled: false, outSettled: false,
+        fee: Number(route.fee), inExp: localExp, outExp, startedAt: now, outTtl, pre: "", inSettled: false, outSettled: false,
       });
       await saveRelays(k);
       let outLine;
@@ -2378,7 +2764,10 @@
       if (s.pendingSends.has(hash)) finishSend(k, hash, { ok: false, why });
       const rl = s.activeRelays.get(hash);
       if (rl && rl.nextPub === pub && !rl.pre) {
-        s.cancelled.set(hash, nowMs());
+        const fNow = nowMs();
+        const fKind = /timed out/i.test(why) ? "timeout" : "fail";
+        recordPeerHold(k, rl.prevPub, rl.outAmt, fKind, fNow - (rl.startedAt || fNow), rl.outTtl || lockBaseMs(k), fNow);
+        s.cancelled.set(hash, fNow);
         const prevEdge = s.edges.get(rl.prevPub);
         if (prevEdge) sendToPeer(k, rl.prevPub, { t: "bond.htlc.fail", edge: prevEdge.genesis.edge, h: hash, why }, rl._prevPeer);
         s.activeRelays.delete(hash);
@@ -2798,7 +3187,21 @@
 
     const ttl = Math.min(PROBE_TTL_MAX, Math.max(1, Math.floor(Number(o.ttl) || PROBE_TTL_DEF)));
     const maxFee = o.maxFee != null && nonNegInt(Math.floor(Number(o.maxFee))) ? Math.floor(Number(o.maxFee)) : null;
-    const toCoord = coordShapeOk(o.toCoord) ? o.toCoord : (s.peerCoords.get(to) || null);
+    let targets = null, meetId = "";
+    if (o.routeHint && await verifyRouteHint(o.routeHint, to, now)) {
+      targets = o.routeHint.targets;
+      meetId = lc(o.routeHint.meet);
+    } else if (targetsShapeOk(o.targets)) {
+      targets = o.targets;
+    } else if (coordShapeOk(o.toCoord)) {
+      targets = [o.toCoord];
+    } else if (s.peerCoords.get(to)) {
+      targets = [s.peerCoords.get(to)];
+    }
+    if (targets) {
+      targets = targets.map((arr) => arr.filter((c) => c && c.root !== to)).filter((arr) => arr.length > 0);
+      if (!targets.length) targets = null;
+    }
     const amtBig = BigInt(amt), cands = [];
     for (const [pub, edge] of s.edges) {
       if (edge.faded || edge.paused || edge.moved) continue;
@@ -2809,36 +3212,64 @@
     }
     if (!cands.length) return { ok: false, why: "No online bond with room" };
 
-    const probeId = randHex(8);
-    const toTag = await probeToTag(probeId, to);
-    s.probeSeen.set(probeId, now);
-    const fan = pickDirectedFanout(cands, s, toCoord);
-    return new Promise((resolve) => {
-      const orig = {
-        to, amt, t0: now, maxHops, maxFeePct, maxFee, refusedLimit: false,
-        answers: [], pending: new Set(fan.map((x) => x.pub)), collectTimer: 0, done: false,
-        finish() {
-          if (this.done) return;
-          this.done = true; clearTimeout(this.waitTimer); clearTimeout(this.collectTimer);
-          s.originProbes.delete(probeId);
-          if (!this.answers.length) {
-            return resolve({ ok: false, why: this.refusedLimit ? "Route exceeds hop or fee limit" : "No route with room" });
-          }
-          this.answers.sort((a, b) => (a.fee - b.fee) || (a.hops.length - b.hops.length) || (a.ms - b.ms));
-          const best = this.answers[0], qid = randHex(8);
-          s.quotes.set(qid, { id: qid, direct: false, to, amt, fee: best.fee, send: best.send, hops: best.hops, h: best.h, nextPub: best.nextPub, nextPeer: best.nextPeer, ts: nowMs() });
-          unref(setTimeout(() => s.quotes.delete(qid), QUOTE_TTL_MS));
-          const feePct = amt > 0 ? +((best.fee * 100) / amt).toFixed(4) : 0;
-          const steps = best.hops.map((x) => ({ fee: x.fee, signed: false }));
-          resolve({ ok: true, id: qid, amt, fee: best.fee, feePct, send: best.send, hops: best.hops, steps, hopCount: best.hops.length, signedCount: 0, limits, ms: best.ms });
-        },
-      };
-      orig.waitTimer = unref(setTimeout(() => orig.finish(), QUOTE_WAIT_MS));
-      s.originProbes.set(probeId, orig);
-      for (const c of fan) {
-        broadcastToPeer(k, c.pub, { t: "bond.probe", id: probeId, toTag, amt, ttl, toCoord: toCoord || undefined });
+    const runAttempt = async (prevId) => {
+      const probeId = randHex(8);
+      const toTag = await probeToTag(probeId, to);
+      const meetTag = meetId ? await probeMeetTag(probeId, meetId) : "";
+      const nowA = nowMs();
+      s.probeSeen.set(probeId, nowA);
+      const excludePubs = prevId && s.probeFailed.has(prevId) ? s.probeFailed.get(prevId).pubs : null;
+      let fan = null;
+      if (meetId && !prevId) {
+        const m = s.meetTable.get(meetId);
+        if (m && m.exp > nowA && m.hops <= ttl) {
+          const mc = cands.find((x) => x.pub === m.nextPub);
+          if (mc) fan = [mc];
+        }
       }
-    });
+      if (!fan) {
+        const probeSeed = parseInt(probeId.slice(0, 8), 16) >>> 0;
+        fan = pickDirectedFanout(cands, s, targets, { probeSeed, excludePubs });
+      }
+      if (!fan.length) return { ok: false, probeId, refusedLimit: false, why: "No route with room" };
+      const frame = {
+        t: "bond.probe", id: probeId, toTag, amt, ttl,
+        meetTag: meetTag || undefined, prevId: prevId || undefined,
+        targets: targets && targets.length > 1 ? targets : undefined,
+        toCoord: targets && targets.length === 1 ? targets[0] : undefined,
+      };
+      return new Promise((resolve) => {
+        const orig = {
+          to, amt, t0: nowA, maxHops, maxFeePct, maxFee, refusedLimit: false,
+          answers: [], pending: new Set(fan.map((x) => x.pub)), collectTimer: 0, done: false,
+          finish() {
+            if (this.done) return;
+            this.done = true; clearTimeout(this.waitTimer); clearTimeout(this.collectTimer);
+            s.originProbes.delete(probeId);
+            if (!this.answers.length) {
+              return resolve({ ok: false, probeId, refusedLimit: this.refusedLimit, why: this.refusedLimit ? "Route exceeds hop or fee limit" : "No route with room" });
+            }
+            this.answers.sort((a, b) => (a.fee - b.fee) || (a.hops.length - b.hops.length) || (a.ms - b.ms));
+            const best = this.answers[0], qid = randHex(8);
+            s.quotes.set(qid, { id: qid, direct: false, to, amt, fee: best.fee, send: best.send, hops: best.hops, h: best.h, nextPub: best.nextPub, nextPeer: best.nextPeer, ts: nowMs() });
+            unref(setTimeout(() => s.quotes.delete(qid), QUOTE_TTL_MS));
+            const feePct = amt > 0 ? +((best.fee * 100) / amt).toFixed(4) : 0;
+            const steps = best.hops.map((x) => ({ fee: x.fee, signed: false }));
+            resolve({ ok: true, id: qid, amt, fee: best.fee, feePct, send: best.send, hops: best.hops, steps, hopCount: best.hops.length, signedCount: 0, limits, ms: best.ms });
+          },
+        };
+        orig.waitTimer = unref(setTimeout(() => orig.finish(), QUOTE_WAIT_MS));
+        s.originProbes.set(probeId, orig);
+        for (const c of fan) broadcastToPeer(k, c.pub, frame);
+      });
+    };
+
+    const a1 = await runAttempt("");
+    if (a1.ok) return a1;
+    if (o.noRetry) return { ok: false, why: a1.why };
+    const a2 = await runAttempt(a1.probeId);
+    if (a2.ok) return a2;
+    return { ok: false, why: (a1.refusedLimit || a2.refusedLimit) ? "Route exceeds hop or fee limit" : a2.why };
   }
 
   async function send(k, p) {
@@ -2847,7 +3278,7 @@
     let q = o.quote ? s.quotes.get(String(o.quote)) : null;
     if (q && (q.to !== lc(o.to || q.to) || (o.amt != null && Number(o.amt) !== q.amt))) q = null;
     if (!q) {
-      const qr = await quote(k, { to: o.to, amt: o.amt, ttl: o.ttl, maxHops: o.maxHops, maxFeePct: o.maxFeePct, maxFee: o.maxFee, toCoord: o.toCoord });
+      const qr = await quote(k, { to: o.to, amt: o.amt, ttl: o.ttl, maxHops: o.maxHops, maxFeePct: o.maxFeePct, maxFee: o.maxFee, toCoord: o.toCoord, routeHint: o.routeHint });
       if (!qr.ok) return qr;
       q = s.quotes.get(qr.id);
     }
@@ -3520,12 +3951,12 @@
       pledge: ready(pledge), claimPledge: ready(claimPledge), entry: ready(entry),
       sign: ready(signAppLine), check: ready((_k, p) => verifyLine(obj(p).line || p, { strict: !!obj(p).strict })),
       renew: ready(renew), kin: ready(kin), know: ready(know),
-      coords: ready(coordsApi), rebalance: ready(rebalance), policy: ready(policyApi),
+      coords: ready(coordsApi), hint: ready(createRouteHint), rebalance: ready(rebalance), policy: ready(policyApi),
     }, {
       _hint: "bilateral bonds on EUS paths/tags, fast hash-locked flows, rules, words, echoes, and key renewal",
       view: { hint: "bonds, word state, room, series, flows, gains, and echoes", sig: "", readOnly: true },
-      quote: { hint: "find a route and signed step fees {to, amt, ttl?, maxHops?, maxFeePct?, toCoord?}", sig: "<json>", readOnly: true },
-      send: { hint: "move TP along a quoted or direct bond {to, amt, quote?, maxHops?, maxFeePct?, toCoord?}", sig: "<json>" },
+      quote: { hint: "find a route and signed step fees {to, amt, ttl?, maxHops?, maxFeePct?, toCoord?, routeHint?}", sig: "<json>", readOnly: true },
+      send: { hint: "move TP along a quoted or direct bond {to, amt, quote?, maxHops?, maxFeePct?, toCoord?, routeHint?}", sig: "<json>" },
       cap: { hint: "set max incoming debt on one bond {pub, cap}", sig: "<json>" },
       pace: { hint: "set max new incoming debt per rolling 24h on one bond {pub, pace|null}", sig: "<json>" },
       daily: { hint: "set max new incoming debt per rolling 24h on one bond {pub, pace|null}", sig: "<json>" },
@@ -3542,6 +3973,7 @@
       kin: { hint: "guardians (n>=40), pending renewal asks, and own renewal progress", sig: "", readOnly: true },
       know: { hint: "confirm or decline a key-renewal request or Round Table act {id|path|old,pub, yes}", sig: "<json>" },
       coords: { hint: "my spanning-tree coordinates for directed search", sig: "", readOnly: true },
+      hint: { hint: "publish a short-lived signed route hint from inward bonds {amt?, ttl?, waitMs?}", sig: "<json>", readOnly: true },
       rebalance: { hint: "clear imbalanced 3+ hop bond loops with zero net wealth change {maxHops?, minFrac?}", sig: "<json>" },
       policy: { hint: "inspect or set own route limits {maxHops?, maxFeePct?}", sig: "<json>" },
     });
@@ -3565,6 +3997,8 @@
     s.pendingSends.clear();
     for (const p of s.originProbes.values()) { if (p.waitTimer) clearTimeout(p.waitTimer); if (p.collectTimer) clearTimeout(p.collectTimer); }
     s.originProbes.clear();
+    for (const h of s.originHints.values()) if (h.timer) clearTimeout(h.timer);
+    s.originHints.clear();
     for (const w of s.renewMoveWait.values()) if (w.timer) clearTimeout(w.timer);
     s.renewMoveWait.clear();
     if (k.trust) k.trust.removeTagSource("bond");
@@ -3574,9 +4008,20 @@
   window.LT = Object.assign(window.LT || {}, {
     Bond: {
       mount, close, hasBond, flushHistory, flushPaths, onPeer: (k, peer) => { onPeer(k, peer).catch(() => {}); },
-      lineLimit, lineLimitMicro, hopFee, hopFeeForEdges, boundedHopFee, treeDist, landmarkScore, edgeId, utcDay, dayOk,
-      verifyLine, verifyFast, verifyStrict, computeEdge,
+      lineLimit, lineLimitMicro, hopFee, hopFeeForEdges, boundedHopFee, treeDist, landmarkScore, landmarkScoreMulti, edgeId, utcDay, dayOk,
+      verifyLine, verifyFast, verifyStrict, verifyRouteHint, computeEdge,
       genesisPayload, verifyGenesis, basePayload, verifyBase, renewPayload, parseOldPub,
+      _pure: {
+        landmarkScore, landmarkScoreMulti, treeDist, selectDiverseLandmarks,
+        pickDirectedFanout: pickDirectedFanoutPure, pickHintFanout, pickHintGateways,
+        relayBusyOk, boundedHopFee, hopFee, hopFeeForEdges, peerTieHash,
+        decayHoldStat, updateHoldStat, peerHoldProfile,
+        LM_MAX, LM_MAX_DEPTH, PROBE_TTL_MAX, PROBE_STRICT_FANOUT, PROBE_SPARE_FANOUT,
+        HINT_HOPS_DEF, HINT_FANOUT, HINT_MAX_GW, RELAY_BUSY_MAX,
+        LOCK_BASE_MS, LOCK_HOP_STEP_MS, LOCK_MIN_MS, MAX_LOCK_TTL_MS,
+        RELAY_MAX_SLOTS, RELAY_PER_PEER_SLOTS, RELAY_SLOW_SLOTS,
+        HOLD_HALF_LIFE_MS, HOLD_FREE_SHARE, HOLD_FREE_COUNT, HOLD_RAMP_COUNT, HOLD_MIN_ROOM_FRAC, HOLD_SLOW_FAIL_MS,
+      },
       UNIT, UNIT_N, DAY_MS, RIPE, LIFE, DEFAULT_CAP, DEFAULT_CAP_N, PACE_FLOOR, LM_MAX, TREE_K: LM_MAX,
     },
   });

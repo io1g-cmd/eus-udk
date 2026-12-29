@@ -34,6 +34,7 @@
     return String(pub || "").slice(0, 8);
   };
   const nowPerf = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+  const unrefT = (t) => { if (t && typeof t.unref === "function") t.unref(); return t; };
   const yieldSlice = () => new Promise((r) => setTimeout(r, 0));
 
   const ROOT_LABELS = {
@@ -1109,6 +1110,7 @@
     } else {
       for (const pr of presets) tagSet.add(pr.tag);
       for (const t of s.tagMembers.keys()) if (!isThread(t)) tagSet.add(t);
+      if (!s.bulkMode && k.trust._rules) for (const t of k.trust._rules.keys()) tagSet.add(t);
       for (const t of tree.tagToPaths.keys()) if (!isThread(t)) tagSet.add(t);
       if (!tagSet.has("everyone") && tree.tagToPaths.has("everyone")) tagSet.add("everyone");
     }
@@ -1116,7 +1118,7 @@
       tag,
       label: tagLabel(tag),
       n: isEvery(tag) ? s.count : (s.tagMembers.get(tag) ? s.tagMembers.get(tag).size : 0),
-      share: shareSet.has(tag),
+      share: shareSet.has(tag), ...(k.trust && k.trust._rules && k.trust._rules.has(tag) ? { rule: k.trust._rules.get(tag) } : {}),
       system: !!(k.trust && k.trust.isSystemTag && k.trust.isSystemTag(tag)),
     })).sort((a, b) =>
       (rankMap.has(a.tag) ? rankMap.get(a.tag) : 9999) - (rankMap.has(b.tag) ? rankMap.get(b.tag) : 9999)
@@ -1349,6 +1351,8 @@
     const touchedTags = new Set();
     const warnings = [];
 
+    let rulesNext = null;
+    for (const ch of changes) if (ch && ch.rule && ch.rule.tag) { rulesNext = rulesNext || new Map(k.trust._rules); const d = k.trust.constructor.normRule(ch.rule.doc); if (d) rulesNext.set(ch.rule.tag, d); else rulesNext.delete(ch.rule.tag); }
     for (const ch of changes) {
       if (!ch || typeof ch !== "object") continue;
       if (ch.path != null && ch.tag != null) {
@@ -1356,12 +1360,13 @@
         directChangedPaths.add(key);
         touchedTags.add(String(ch.tag));
         lawChanges.push(ch);
+      } else if (ch.rule) { /* weighed together, below */
       } else if (ch.pub && Array.isArray(ch.tags)) {
         const pub = lc(ch.pub);
         const id = s.pubToId.get(pub);
         const beforeVis = id !== undefined ? s.idToTags[id].slice() : [];
         const sys = beforeVis.filter((t) => k.trust && k.trust.isSystemTag && k.trust.isSystemTag(t));
-        const afterVis = [...new Set([...ch.tags.map(String).filter((t) => t && !isThread(t)), ...sys])];
+        const afterVis = k.trust.withRules([...new Set([...ch.tags.map(String).filter((t) => t && !isThread(t)), ...sys])], pub, rulesNext);
         for (const t of beforeVis) touchedTags.add(t);
         for (const t of afterVis) touchedTags.add(t);
         personOverrides.set(pub, { id, before: new Set(beforeVis), after: new Set(afterVis) });
@@ -1376,6 +1381,13 @@
           personOverrides.set(pub, { id, before: new Set(beforeVis), after: new Set(afterVis) });
         }
       }
+    }
+
+    // Who belongs changes: everyone it moves, in or out, worked out from all the rules as they would be.
+    if (rulesNext) for (let id = 0; id < s.count; id++) {
+      const pub = s.idToPub[id], was = s.idToTags[id]; if (!was.length || personOverrides.has(pub)) continue;
+      const now = k.trust.withRules(was.filter((t) => !k.trust.isRuled(t)), pub, rulesNext); if (was.length === now.length && now.every((t) => was.includes(t))) continue;
+      for (const t of was) touchedTags.add(t); for (const t of now) touchedTags.add(t); personOverrides.set(pub, { id, before: new Set(was), after: new Set(now) });
     }
 
     const patched = lawChanges.length ? clonePatchedPolicyTree(beforeTree, lawChanges) : { tree: beforeTree, dirtySet: new Set() };
@@ -1528,7 +1540,18 @@
         : evalSubsetFor(afterTree, affectedPaths, cl.tags, cl.cap, cl.denied);
       evalClass(bMap, aMap, cl.count, cl.sampleIds, null, through(beforeTree, cl.tags, cl.cap, cl.denied), through(afterTree, cl.tags, cl.cap, cl.denied));
     }
-    for (const sp of singlePeers) {
+    // Many people moved the same way are weighed once: a large body costs no more than a small one.
+    const alike = new Map(), alone = singlePeers.length > 200 ? [] : singlePeers;
+    if (!alone.length) for (const sp of singlePeers) {
+      if (sp.id < 0 || s.introKids.has(sp.id)) { alone.push(sp); continue; }
+      const sig = (x) => [...x].filter((t) => !isThread(t)).sort().join("\x01"), key = sig(sp.ov.before) + "\x02" + sig(sp.ov.after) + "\x02" + s.idToCapStr[sp.id] + "\x02" + !!(deniedFn && deniedFn(sp.pub));
+      const g = alike.get(key); if (g) { g.n++; if (g.ids.length < 8) g.ids.push(sp.id); } else alike.set(key, { sp, n: 1, ids: [sp.id] });
+    }
+    for (const { sp, n, ids } of alike.values()) {
+      const denied = !!(deniedFn && deniedFn(sp.pub)), cap = s.idToCap[sp.id], f = (x) => new Set([...x].filter((t) => !isThread(t))), b = f(sp.ov.before), a = f(sp.ov.after);
+      evalClass(evalPolicyFor(beforeTree, b, cap, denied), evalPolicyFor(afterTree, a, cap, denied), n, ids, null, through(beforeTree, b, cap, denied), through(afterTree, a, cap, denied));
+    }
+    for (const sp of alone) {
       const denied = !!(deniedFn && deniedFn(sp.pub));
       const cap = sp.id >= 0 ? s.idToCap[sp.id] : null;
       const bMap = evalPolicyFor(beforeTree, sp.ov.before, cap, denied);
@@ -1566,6 +1589,30 @@
     };
   }
 
+  // ---- circles that fill themselves: activity/<me>/circles/<name>, private, on all my devices ----
+  const ruleDir = (k) => [...k.trust.activityHome(), "circles"];
+  async function writeRule(k, tag, doc) {
+    if (doc) { const next = new Map(k.trust._rules); next.set(tag, doc); circular(next, tag); await k.db.writeJSON([...ruleDir(k), tag], doc); k.trust.setRules(next); }
+    else { const next = new Map(k.trust._rules); next.delete(tag); await k.db.remove([...ruleDir(k), tag]).catch(() => {}); k.trust.setRules(next); }
+  }
+  function circular(rules, from) {
+    const walk = (t, path) => { const d = rules.get(t); if (!d) return; for (const x of [...d.any, ...d.all, ...d.not]) { if (path.includes(x)) throw new Error("a circle cannot hold itself: " + [...path, x].join(" › ")); walk(x, [...path, x]); } };
+    walk(from, [from]);
+  }
+  async function loadRules(k) {
+    const m = new Map(), dir = ruleDir(k);
+    for (const tag of await k.ledger.childrenOf(dir).catch(() => [])) { const d = k.trust.constructor.normRule(await k.db.resolveJSON([...dir, tag]).catch(() => null)); if (d) m.set(tag, d); }
+    if (m.size || k.trust._rules.size) k.trust.setRules(m);
+    await readDays(k);
+  }
+  async function readDays(k) {
+    if (![...k.trust._rules.values()].some((d) => d.days)) return;
+    const v = await k.call("bond.view").catch(() => null); if (!v) return;
+    const m = new Map(v.bonds.filter((b) => b.state !== "faded").map((b) => [lc(b.pub), b.n | 0])), was = k.trust._ruleDays;
+    if (m.size === was.size && [...m].every(([p, n]) => was.get(p) === n)) return;
+    k.trust._ruleDays = m; k.trust.invalidateTagIndex();
+  }
+
   // ---- 4. relation.apply & relation.undo ----------------------------------------------------
   function apply(k, p) {
     const l = obj(p).changes, many = Array.isArray(l) && l.length > 1 && typeof k.trust.asOne === "function";
@@ -1596,6 +1643,11 @@
         for (const key of touched.keys()) patchPolicyInIndex(s, key, Object.prototype.hasOwnProperty.call(nextDoc, key) ? nextDoc[key] : null);
         s.policyEpoch = k.trust.stanceEpoch;
       }
+    }
+
+    for (const ch of changes) if (ch && ch.rule && ch.rule.tag) {
+      const tag = String(ch.rule.tag), doc = k.trust.constructor.normRule(ch.rule.doc), prev = k.trust._rules.get(tag) || null;
+      await writeRule(k, tag, doc); revertSteps.push({ kind: "rule", tag, prev });
     }
 
     // Many people: signed side by side in small groups, everything that follows once at the end.
@@ -1679,6 +1731,7 @@
         s.policyEpoch = k.trust.stanceEpoch;
       }
     }
+    for (const step of rec.steps) if (step.kind === "rule") await writeRule(k, step.tag, step.prev);
     for (let i = rec.steps.length - 1; i >= 0; i--) {
       const step = rec.steps[i];
       if (step.kind === "peer") {
@@ -1756,7 +1809,7 @@
     let now = null;
     if (Array.isArray(obj(p).paths)) {
       const ch = Array.isArray(p.changes) ? p.changes : [], own = ch.find((c) => c && lc(c.pub) === pub && Array.isArray(c.tags)), off = !!(k.trust && k.trust._deniedFilter && k.trust._deniedFilter(pub));
-      const base = own ? [...own.tags, ...tags.filter((t) => k.trust.isSystemTag(t))] : tags, set = new Set(off ? base.filter((t) => k.trust.isSystemTag(t)) : [...base, "p:" + pub]), tree = treeWith(s, ch);
+      const base = own ? k.trust.withRules([...new Set([...own.tags, ...tags.filter((t) => k.trust.isSystemTag(t))])], pub) : tags, set = new Set(off ? base.filter((t) => k.trust.isSystemTag(t)) : [...base, "p:" + pub]), tree = treeWith(s, ch);
       now = p.paths.slice(0, 64).map(toSegs).map((path) => { const r = effectAt(tree, path.join(SEP), set, id !== undefined ? s.idToCap[id] : null, off), w = r && r.law; return { path, mode: w ? w.mode : null, freq: w ? w.freq | 0 : 0, body: w ? w.xfer : "D", later: (w && w.blobFreq) || 0, why: w ? (isThread(w.tag) ? "" : w.tag) : "", at: r ? r.at.split(SEP).filter(Boolean) : [] }; });
     }
 
@@ -1985,18 +2038,26 @@
   }
 
   // ---- 8. relation.circle: a circle as one thing ---------------------------------------------
-  /** {tag, add?, remove?, rename?, drop?, share?, dry?} — the same act for a screen, a typed command or a helper. */
+  /** {tag, add?, remove?, rename?, drop?, rule?, share?, dry?} — the same act for a screen, a typed command or a helper. */
   async function circleAct(k, p) {
     const o = obj(p), tag = String(o.tag || "").trim(), to = String(o.rename || "").trim(), s = await ensureIndex(k);
     const bad = (t) => !t || isThread(t) || isEvery(t) || /[\n/:]/.test(t) || t.length > 48 || (k.trust.isSystemTag && k.trust.isSystemTag(t));
     if (bad(tag)) throw new Error("not a circle that can be changed: " + tag);
     const pubOf = (x) => lc(x && typeof x === "object" ? x.pub : x), members = [...(s.tagMembers.get(tag) || [])], changes = [];
     const swap = (id, f) => changes.push({ pub: s.idToPub[id], tid: s.idToTid[id], tags: [...new Set(f(s.idToTags[id]))] });
-    if (to || o.drop) {
+    const ruled = k.trust.isRuled(tag), refs = (from, into) => [...k.trust._rules].filter(([t, d]) => t !== from && [...d.any, ...d.all, ...d.not].includes(from)).map(([t, d]) => { const f = (l) => l.map((x) => (x === from ? into : x)).filter(Boolean); return { rule: { tag: t, doc: { any: f(d.any), all: f(d.all), not: f(d.not), days: d.days } } }; });
+    if (o.rule !== undefined) {
+      const doc = o.rule === null ? null : k.trust.constructor.normRule(o.rule); if (o.rule !== null && !doc) throw new Error("say which circles, or how long a bond");
+      if (doc) { circular(new Map([...k.trust._rules, [tag, doc]]), tag); if (!ruled) for (const id of members) swap(id, (l) => l.filter((t) => t !== tag)); }
+      changes.push({ rule: { tag, doc } });
+    } else if (to || o.drop) {
       if (to && (bad(to) || s.tagMembers.has(to) || s.policy.tagToPaths.has(to))) throw new Error("that name is taken or cannot be used: " + to);
-      for (const id of members) swap(id, (l) => (to ? l.map((t) => (t === tag ? to : t)) : l.filter((t) => t !== tag)));
+      if (ruled) { if (to) changes.push({ rule: { tag: to, doc: k.trust._rules.get(tag) } }); changes.push({ rule: { tag, doc: null } }); }
+      changes.push(...refs(tag, to));
+      if (!ruled) for (const id of members) swap(id, (l) => (to ? l.map((t) => (t === tag ? to : t)) : l.filter((t) => t !== tag)));
       for (const pk of s.policy.tagToPaths.get(tag) || []) changes.push(to ? { path: pk.split(SEP).filter(Boolean), tag, as: to } : { path: pk.split(SEP).filter(Boolean), tag, keep: true, patch: { mode: null } });
     } else {
+      if (ruled) throw new Error("this circle fills itself: " + tag);
       const out = new Set([].concat(o.remove || []).map(pubOf));
       for (const x of [].concat(o.add || [])) { const pub = pubOf(x), id = s.pubToId.get(pub); if (id !== undefined && s.idToTags[id].length) { if (!s.idToTags[id].includes(tag)) swap(id, (l) => [...l, tag]); } else if (PUB_RE.test(pub)) changes.push({ pub, tid: (x && x.tid) || "", tags: [tag] }); }
       for (const id of members) if (out.has(s.idToPub[id])) swap(id, (l) => l.filter((t) => t !== tag));
@@ -2010,6 +2071,10 @@
   // ---- mount --------------------------------------------------------------------------------
   function mount(k) {
     const s = st(k);
+    let dayT = 0; const soon = (f) => { clearTimeout(dayT); dayT = unrefT(setTimeout(() => f(k).catch(() => {}), 800)); };
+    s.rulesReady = loadRules(k).catch(() => {});
+    if (k.db && k.db.watch) s.unwatch.push(k.db.watch(ruleDir(k), (path, pub) => { if (pub === k.id.pubHex) soon(loadRules); }));
+    if (k.on) k.on("bond", (e) => { if (e && e.t === "state") soon(readDays); });
     if (k.db && k.db.watch) {
       // Incremental watcher on contact/ for single-peer tag, policy, and vouch updates (never full rebuild!)
       s.unwatch.push(k.db.watch(["contact"], async (path, pub, rec) => {
@@ -2078,7 +2143,7 @@
       undo: { hint: "sign one step back for an applied batch {batch}", sig: "<json>" },
       person: { hint: "one person's tags, intro chain, vouchers, grants, reach, and why {pub}", sig: "<json>", readOnly: true },
       find: { hint: "search & filter across all contacts {q?, where?, limit?, after?}", sig: "<json>", readOnly: true },
-      circle: { hint: "one circle: add, remove, rename, drop or share it {tag, add?, remove?, rename?, drop?, share?, dry?}; dry returns the changes for preview", sig: "<json>" },
+      circle: { hint: "one circle: add, remove, rename, drop, share it, or let it fill itself {tag, add?, remove?, rename?, drop?, share?, rule?: {any:[circles], all:[circles], not:[circles], days}|null, dry?}; dry returns the changes for preview", sig: "<json>" },
       open: { hint: "the system's own relation panel; nothing changes until the person signs {who?: {tid,pub}|[..], circle?, at?: path|[paths], title?} -> {changed, batch}", sig: "<json>" },
       pick: { hint: "choose people in the system's own list {title?, many?, circle?} -> [{tid,pub,name}] or null", sig: "<json>" },
       health: { hint: "factual network observations with counts and changes", sig: "", readOnly: true },
