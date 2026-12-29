@@ -1,15 +1,55 @@
 # EUS — UDK (United Development Kit)
 
-**EUS (Electronic United System)** is an identity-first runtime: your identity is
-derived from what you remember and lives only on your devices. Every program is
-**signed text at a LineTree path** under `/hub`; the same body runs unchanged on
-every host — browser, native WebView, Node, and later UDP boards. There is no
-package manager and no server-side app store: a program *is* a path, and you
-install exactly the signed closure you ask for.
+**EUS (Electronic United System)** is a system that starts from people, not from servers.
+Your identity is made from what you remember and lives only on your devices. Every program,
+book and rule is **signed text at a path**, and the same body runs in a browser, a native
+shell, Node, and later on small boards. No centre has to approve anything.
 
-This **UDK** is the lean working tree branched for development (decentralised
-games, new Bitcoin work, and the `ConSense` launcher). It merges cleanly back
-into the mainline `linetree` history.
+## How trust works here
+
+Two people who know each other sign one line together each day. That is all. From the number
+of days they share, each can lean on the other a little further:
+
+$$R(n) \;=\; n \times \min\!\left(1,\ \tfrac{n}{40}\right) \times \left(1 + \tfrac{n}{43830}\right)$$
+
+*n* is days shared. 40 days is how long it takes to stop being strangers; 43,830 is the number
+of days in 120 years.
+
+![Trust opens with days shared; a crowd is only its real ties; it always adds up to zero](site/brand/trust-law.svg)
+
+| Days shared | 1 | 10 | 40 | 1 year | 10 years | 120 years |
+|---|---|---|---|---|---|---|
+| **R** | 0.03 | 2.5 | 40 | 368 | 3,957 | 87,660 |
+
+**Why it is safe to live with**
+
+- **Nobody hands it out.** There is no issuer and no central list. It exists only between two
+  people who both signed.
+- **A crowd is only its real ties.** Invent 100,000 people and they reach exactly as far as the
+  few real people who trusted you, and never past the limit each of them set.
+- **It adds up to zero.** What one side leans, the other side carries. No one can add to the whole.
+- **It stops at the edge.** If a community fails, the most its neighbours can lose is what they
+  had chosen to extend to it.
+- **Accidents are not meant to count.** What counts is a signed line that contradicts another, or
+  a rule that person accepted, and anyone can check it alone.
+
+It sits beside the law of each place and does not replace it. Every person and every region
+chooses whom to rely on, including which foundation, or none.
+
+> **Where it stands.** The arithmetic is checked for every day of 120 years, and repeated attempts
+> to break it have led to repairs; a few weaknesses are still open. Finding a way between strangers is good to about 100,000 people
+> in simulation and not yet to a million, and it has not been proven on real phones and networks.
+> Until then, do not rely on it for anything you cannot afford to lose.
+
+## What you will meet in PoC 2.1
+
+- **ConSense**: where people run their trust. What needs your word, who stands behind it, who may
+  see what, and tables where matters are settled together, for a family or for millions.
+- **Hub**: everything signed: programs, books, media.
+- **Your devices**: one identity on phone, computer, car or robot, each with exactly the reach you
+  give it.
+
+This **UDK** is the working tree for developers. It merges back into the mainline `linetree` history.
 
 > **Notice / 声明**
 >
