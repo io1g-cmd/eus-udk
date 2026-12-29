@@ -1,9 +1,24 @@
 # EUS — UDK (United Development Kit)
 
+
+
+<img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/69f5f17c-fe77-4679-8dcc-2dcb36c348bb" />
+<img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/eb3b5352-9278-4986-99cd-f8a08969890a" />
+
+[ Development / Demo Experience : Stable [Web Ver](https://myeus.com) (dev only)] :
+lacks peer-to-peer (P2P) transfer capabilities. You can access it via a web browser for hands-on experience, development, and testing.
+
+It is recommended to use an Agent or manually deploy a local version with full communication capabilities to enable normal high-speed communication.
+
+##
+##
+##
+
 **EUS (Electronic United System)** is a system that starts from people, not from servers.
 Your identity is made from what you remember and lives only on your devices. Every program,
 book and rule is **signed text at a path**, and the same body runs in a browser, a native
 shell, Node, and later on small boards. No centre has to approve anything.
+
 
 ## How trust works here
 
