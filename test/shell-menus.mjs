@@ -311,8 +311,7 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = "http://127.0.0.1:" + server.address().port + "/";
 const gate = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US" });
 const gerr = [];
-// hub/glass.js is a link file; where links are not kept it is only a path, and says so once.
-gate.on("pageerror", (e) => { if (!/regular expression flags/.test(e.message)) gerr.push(e.message); });
+gate.on("pageerror", (e) => gerr.push(e.message));
 try {
   await gate.goto(origin, { waitUntil: "domcontentloaded" });
   await gate.waitForSelector("#g-build");

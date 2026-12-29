@@ -44,11 +44,11 @@ const ok = (c, n) => { c ? (pass++, console.log("ok", n)) : (fail++, console.err
 const browser = await chromium.launch();
 try {
   ok(await waitUp(), "lan-serve answers GET /index.html");
-  // glass stub must 404 (else the browser throws "Invalid regular expression flags")
+  // hub/glass.js is a committed no-op guard now, so a plain deploy serves it as valid empty JS.
   const glass = await new Promise((res) => {
     const r = request({ host: "127.0.0.1", port: PORT, path: "/hub/glass.js", method: "GET" }, (x) => { x.resume(); res(x.statusCode); }); r.end();
   });
-  ok(glass === 404, `hub/glass.js symlink stub is 404'd (got ${glass})`);
+  ok(glass === 200, `hub/glass.js guard serves as valid JS (got ${glass})`);
 
   const page = await browser.newPage();
   const errs = [];
