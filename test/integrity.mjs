@@ -14,8 +14,8 @@ globalThis.localStorage = {
 for (const f of [
   "sys/seed.js", "linetree.js", "sys/paths.js", "sys/theme.js", "sys/lang.js", "core/util.js", "core/ed25519.js", "core/identity.js",
   "core/store.js", "core/local.js", "core/ledger.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/boot.js",
-  "core/vault.js", "core/restore.js", "core/ui.js", "core/camera.js", "core/sign.js", "vendor/qrcodegen.js", "vendor/qr-scanner.umd.min.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
-  "hub/engine/shell.js", "hub/engine/filer.js", "hub/engine/port.js", "hub/poc/contact.js", "hub/engine/ops.js", "hub/engine/editor.js", "hub/engine/viewer.js", "hub/engine/mi.js", "hub/engine/key.js", "hub/hub.js", "hub/poc/worldtalk.js", "hub/poc/message.js", "hub/poc/agents.js", "hub/poc/market.js", "hub/engine/knowledge.js",
+  "core/vault.js", "core/restore.js", "core/ui.js", "core/camera.js", "core/sign.js", "vendor/qrcodegen.js", "vendor/qr-scanner.umd.min.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
+  "hub/engine/shell.js", "hub/engine/filer.js", "hub/engine/port.js", "hub/poc/contact.js", "hub/engine/ops.js", "hub/engine/editor.js", "hub/engine/viewer.js", "hub/engine/mi.js", "hub/engine/key.js", "hub/hub.js", "hub/worldtalk.js", "hub/poc/message.js", "hub/poc/agents.js", "hub/poc/market.js", "hub/engine/knowledge.js",
   "hub/consense.js", "hub/consense/home.js", "hub/consense/map.js", "hub/consense/case.js", "hub/consense/sense.js", "hub/consense/tree.js", "hub/consense/worth.js", "hub/consense/people.js", "hub/consense/field.js", "hub/consense/tie.js", "hub/consense/link.js", "hub/consense/table.js", "hub/consense/me.js", "hub/consense/setting.js", "hub/consense/guide.js", "hub/consense/about.js", "hub/consense/outer.js",
 ]) if (existsSync(join(root, f))) (0, eval)(readFileSync(join(root, f), "utf8"));
 
@@ -1100,7 +1100,7 @@ async function main() {
     ok(netErr === "PermissionDenied", "Network off = no model calls");
     await G.setPolicy(k, ["hub", "engine", "mi", "scout"], { net: "allow" });
     let appErr = "";
-    try { await G.exec(k, { path: ["hub", "poc", "worldtalk"], name: "worldtalk", key: "hub/poc/worldtalk" }, "call", ["mi.prompt", { messages: [] }]); }
+    try { await G.exec(k, { path: ["hub", "worldtalk"], name: "worldtalk", key: "hub/worldtalk" }, "call", ["mi.prompt", { messages: [] }]); }
     catch (e) { appErr = e.name; }
     ok(appErr === "PermissionDenied", "ordinary apps cannot spend model keys");
     globalThis.fetch = prevFetch2;
@@ -1475,7 +1475,7 @@ async function main() {
     ok(hubDiff.length === 0, "fresh seed produces zero inject.js hub diff (" + hubDiff.map((r) => r.rel).join(",") + ")");
     ok((await kInj.db.resolve(["hub", "library"])) === undefined, "no /hub/library alias: the hub root holds only Hub and its folders");
     const rootNames = await LT.Node.hubNames(kInj, ["hub"]);
-    ok(rootNames.join(",") === "consense,engine,hub,poc", "hub root lists ConSense, Hub and the two folders only: " + rootNames.join(","));
+    ok(rootNames.join(",") === "consense,engine,hub,poc,worldtalk", "hub root lists ConSense, WorldTalk, Hub and the two folders only: " + rootNames.join(","));
     const engineNode = await LT.Node.nodeOf(kInj, ["hub", "engine"]);
     ok(engineNode && engineNode.dir && !engineNode.app && engineNode.name === LT.SHELF_ENGINE[0], "a folder is a signed dir node carrying the Start folder name");
 

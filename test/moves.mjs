@@ -39,4 +39,9 @@ ok(!(await LT.Node.hubNames(k, ["hub", "poc"])).includes("consense") && (await k
 await k.writeConfigPart("install", m.map((e) => (e.at === "hub/engine/mi" ? Object.assign({}, e, { shelf: E }) : e))); await k._followMoves(); m = await menu();
 ok(row("hub/engine/mi").shelf[0] === E[0], "put back by hand, it stays where I put it");
 ok(LT.movedPath(["hub", "poc", "consense", "map"]).join("/") === "hub/consense/map" && LT.movedPath(["hub", "poc", "consensex"]).join("/") === "hub/poc/consensex", "old links lead to the new place, and only those");
+// WorldTalk, with what it kept on this device.
+await k.local.set(["app", "hub", "poc", "worldtalk", "draft"], "hi"); await k.local.set(["os", "perm", "hub", "poc", "worldtalk"], { camera: "allow" });
+await k.writeConfigPart("install", [{ name: "WorldTalk", path: ["hub", "poc", "worldtalk"], shelf: ["POC"], on: true }]); await k._followMoves(); m = await menu();
+ok(m.length === 1 && row("hub/worldtalk").on && !row("hub/worldtalk").shelf, "WorldTalk stands at the top too, with its switches");
+ok((await k.local.get(["app", "hub", "worldtalk", "draft"])) === "hi" && ((await k.local.get(["os", "perm", "hub", "worldtalk"])) || {}).camera === "allow" && (await k.local.get(["app", "hub", "poc", "worldtalk", "draft"])) == null, "what it kept here, and what I allowed it, went along");
 console.log(JSON.stringify({ ok: !fail, passed: pass, failed: fail })); process.exit(fail ? 1 : 0);

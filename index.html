@@ -22,7 +22,9 @@
   #gate :focus-visible{outline:3px solid var(--sea);outline-offset:3px}
   #gate.dawn{opacity:0;pointer-events:none}#gate.dawn .g-sun{transform:translate(-50%,0) scale(7)}
   .g-sun{position:absolute;left:50%;bottom:-34vmin;width:60vmin;height:60vmin;border-radius:50%;transform:translate(-50%,calc(26vmin - 9vmin*var(--lit,0)));background:radial-gradient(circle,#fff3df 0%,#ffd9a0 22%,rgba(255,176,104,.35) 46%,transparent 70%);opacity:calc(.12 + .24*var(--lit,0));transition:transform .8s cubic-bezier(.2,.7,.2,1),opacity .7s;pointer-events:none}
-  #gate[data-busy="1"] .g-sun{animation:g-breathe 1.8s ease-in-out infinite}@keyframes g-breathe{50%{opacity:.9}}
+  #gate[data-busy="1"]:not(.dawn) .g-sun{opacity:.1}@keyframes g-breathe{50%{opacity:.9}}
+  #old-wrap{display:none}#gate.typed[data-view=new] #old-wrap{display:flex}
+  #g-rings{position:fixed;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;opacity:0;transition:opacity .35s}#gate[data-busy="1"] #g-rings{opacity:1}#gate[data-busy="1"] :is(.g-main,.g-foot,.g-brand){opacity:0;transition:opacity .35s;pointer-events:none}
   .g-brand{position:relative;display:flex;align-items:center;gap:.7em;padding:1em 1.2em .4em;min-width:0}
   .g-brand b{font-weight:700;letter-spacing:.14em}.g-brand span{flex:1}
   #gate .g-ic{display:inline-flex;align-items:center;gap:.5em;min-height:44px;padding:0 .8em;border-radius:22px;color:var(--mute);font-size:.86em}
@@ -73,7 +75,7 @@
 </head>
 <body>
 <div id="gate" data-view="new">
-  <div class="g-sun" aria-hidden="true"></div>
+  <div class="g-sun" aria-hidden="true"></div><canvas id="g-rings" aria-hidden="true"></canvas>
   <header class="g-brand"><b>EUS</b><span></span><button type="button" class="g-ic" id="g-lang"></button><button type="button" class="g-ic" id="g-net"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 2.500 3 14.500 0 17M12 3.500c-3 2.500-3 14.500 0 17"/></svg><span id="g-net-lab"></span></button></header>
   <main class="g-main"><h1 id="g-title"></h1>
     <div class="g-who" id="g-who" role="group"></div><select id="slot" hidden aria-hidden="true" tabindex="-1"></select>
@@ -86,6 +88,7 @@
       </div>
       <div id="pin-wrap"><input id="pin" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN"><div class="g-pad" id="g-pad"></div></div>
       <label id="gate-key-wrap" class="chk" style="display:none"><input type="checkbox" id="use-key"><span data-t="Open with my three answers"></span></label>
+      <label id="old-wrap" class="chk"><input type="checkbox" id="g-old"><span data-t="I made this identity before 2027"></span></label>
       <label id="auto-wrap" class="chk"><input type="checkbox" id="auto"><span data-t="Open by itself on this device"></span></label>
       <button id="go" class="g-go" type="button"><span class="g-spin" aria-hidden="true"></span><span id="go-lab">Create</span></button>
       <div id="err" role="alert"></div>
@@ -153,6 +156,7 @@
 <script src="core/layer.js"></script>
 <script src="core/relation.js"></script>
 <script src="core/relate.js"></script>
+<script src="core/action.js"></script>
 <script src="core/sense.js"></script>
 <script src="core/about.js"></script>
 <script src="core/like.js"></script>
@@ -173,7 +177,7 @@
 <script src="hub/engine/filer.js"></script>
 <script src="hub/engine/port.js"></script>
 <script src="hub/poc/contact.js"></script>
-<script src="hub/poc/worldtalk.js"></script>
+<script src="hub/worldtalk.js"></script>
 <script src="hub/poc/message.js"></script>
 <script src="hub/engine/ops.js"></script>
 <script src="hub/engine/editor.js"></script>
@@ -220,7 +224,7 @@ const GATE_ZH = {
   "Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference.": ["或信仰中的名字、守護者、任何你珍視的名字。空格、大小寫、符號都不影響。", "或信仰中的名字、守护者、任何你珍视的名字。空格、大小写、符号都不影响。"], "Or a memory, a place, a first love. Spaces, capitals and symbols make no difference.": ["或一段回憶、一個地方、初戀。空格、大小寫、符號都不影響。", "或一段回忆、一个地方、初恋。空格、大小写、符号都不影响。"],
   "Exact: every character and capital counts. These three make your key; nobody keeps a copy.": ["必須完全一樣：每個字元、每個大小寫都算數。這三項生成你的鑰匙，沒有人留有副本。", "必须完全一样：每个字符、每个大小写都算数。这三项生成你的钥匙，没有人留有副本。"],
   "What people call you": ["別人怎樣稱呼你", "别人怎样称呼你"], "Friends find you by this address. Left empty, one is made.": ["朋友用這個位址找到你。留空會自動產生。", "朋友用这个地址找到你。留空会自动产生。"],
-  "Open with my three answers": ["用三個答案開啟", "用三个答案打开"], "Open by itself on this device": ["在這部裝置自動開啟", "在这部设备自动打开"], "Random, just this once": ["隨機身份，只用這次", "随机身份，只用这次"], "Random, kept on this device": ["隨機身份，留在這部裝置", "随机身份，留在这部设备"],
+  "Open with my three answers": ["用三個答案開啟", "用三个答案打开"], "I made this identity before 2027": ["這個身份在 2027 年之前建立", "这个身份在 2027 年之前建立"], "Open by itself on this device": ["在這部裝置自動開啟", "在这部设备自动打开"], "Random, just this once": ["隨機身份，只用這次", "随机身份，只用这次"], "Random, kept on this device": ["隨機身份，留在這部裝置", "随机身份，留在这部设备"],
   "Import identity": ["匯入身份", "导入身份"], "Remove from this device": ["從這部裝置移除", "从这部设备移除"], "Create": ["開始", "开始"], "Open": ["開啟", "打开"], "Unlock": ["解鎖", "解锁"], "Start": ["開啟", "打开"], "Creating your identity…": ["正在建立你的身份…", "正在建立你的身份…"], "Opening…": ["正在開啟…", "正在打开…"],
   "New": ["新的人", "新的人"], "Opens at once": ["一按即開", "一按即开"], "Answers": ["三個答案", "三个答案"], "Sealed": ["已封存", "已封存"], "Network": ["網絡", "网络"], "Language": ["語言", "语言"], "Automatic": ["自動", "自动"], "Official": ["官方", "官方"], "Set on this device": ["這部裝置預設", "这部设备预设"], "From this link": ["來自這條連結", "来自这条链接"],
   "Another server": ["另一個伺服器", "另一个服务器"], "Use this server": ["使用這個伺服器", "使用这个服务器"], "From a file": ["從檔案載入", "从文件载入"], "Region": ["地區", "地区"], "not set": ["未設定", "未设置"], "Find it": ["定位", "定位"], "Map": ["地圖", "地图"], "Foundation": ["基金會", "基金会"], "reached in": ["已連通", "已连通"], "not reached": ["未能連通", "未能连通"], "checking": ["檢查中", "检查中"],
@@ -517,7 +521,7 @@ function paintWho() {
 }
 /** Each answer is a light, and with each the day comes nearer. */
 function paintLight() {
-  const v = ["q1", "q2", "q3"].map((id) => !!document.getElementById(id).value.trim()), view = gateEl.dataset.view, n = view === "new" ? v.filter(Boolean).length : 1;
+  const v = ["q1", "q2", "q3"].map((id) => !!document.getElementById(id).value.trim()), view = gateEl.dataset.view, n = view === "new" ? v.filter(Boolean).length : 1; gateEl.classList.toggle("typed", v.some(Boolean));
   ["q1", "q2", "q3", "tid"].forEach((id) => document.getElementById(id).closest(".g-f").classList.toggle("lit", !!document.getElementById(id).value.trim()));
   gateEl.style.setProperty("--lit", n); gateEl.dataset.ready = String(+(view === "new" ? n === 3 : view === "people" ? newEl.style.display === "none" || n === 3 : 1));
 }
@@ -538,14 +542,14 @@ function beginCreate() {
   gateBusy = true;
   goEl.disabled = true;
   goEl.setAttribute("aria-busy", "true");
-  gateEl.dataset.busy = "1";
+  gateEl.dataset.busy = "1"; gateRings.start();
   setGoLabel("Creating your identity…");
 }
 function endCreate() {
   gateBusy = false;
   goEl.disabled = false;
   goEl.removeAttribute("aria-busy");
-  gateEl.dataset.busy = "";
+  gateEl.dataset.busy = ""; gateRings.stop();
   syncSlot();
 }
 function gateBuild() { return document.getElementById("g-build"); }
@@ -611,7 +615,7 @@ async function showGate(opts) {
   goEl.disabled = false;
   goEl.removeAttribute("aria-busy");
   if (LT.Lang && LT.Lang.ready) await LT.Lang.ready.catch(() => {});
-  gateEl.classList.remove("dawn"); gateEl.dataset.busy = ""; gateEl.style.display = "grid"; gateWords();
+  gateEl.classList.remove("dawn"); gateEl.dataset.busy = ""; gateRings.stop(); gateEl.style.display = "grid"; gateWords();
   showBuildLine();
   errEl.textContent = "";
   clearGateSecrets();
@@ -876,15 +880,34 @@ function disarmGuest() {
   warn.textContent = "";
 }
 
-async function identityFromAnswers(answers, tid, suffix) {
+async function identityFromAnswers(answers, tid, suffix, v) {
   if (!tid) throw new Error("need traceid");
-  const id = await LT.deriveIdentity(answers, tid);
-  if (suffix && LT.Restore.suffix(id) !== suffix) {
-    LT.Identity.wipe(id);
-    throw new Error("answers are a different identity");
-  }
+  const id = suffix ? await LT.deriveFor(answers, tid, (x) => LT.Restore.suffix(x) === suffix, gateRings.step) : await LT.deriveIdentity(answers, tid, { v: v || 2, onStep: gateRings.step });
+  if (!id) throw new Error("answers are a different identity");
   return id;
 }
+
+/** While a key is being made: the three remembered things circle the whole screen and close in as the
+ *  work gets done. How far they are is how far it is; nothing here runs for show. */
+const gateRings = (() => {
+  const cv = document.getElementById("g-rings"), g = cv.getContext("2d"), still = () => matchMedia("(prefers-reduced-motion:reduce)").matches; let on = false, done = 0, seen = 0, t0 = 0, raf = 0;
+  const COL = ["255,194,122", "111,227,212", "176,196,255"];
+  function draw(t) {
+    raf = 0; if (!on) return;
+    const z = Math.min(2, devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== Math.round(w * z) || cv.height !== Math.round(h * z)) { cv.width = Math.round(w * z); cv.height = Math.round(h * z); }
+    seen += (done - seen) * 0.12; const u = (t - t0) / 1000, big = Math.hypot(w, h) / 2, near = Math.min(w, h) * 0.13;
+    g.setTransform(z, 0, 0, z, 0, 0); g.clearRect(0, 0, w, h); g.translate(w / 2, h / 2); g.lineCap = "round"; g.globalCompositeOperation = "lighter";
+    const N = 42, open = Math.min(1, u / 0.7), e = 1 - (1 - open) ** 3;
+    for (let i = 0; i < N; i++) {
+      const k = i / (N - 1), far = near + (big - near) * k ** 1.15, r = far + (near * (1 + k * 0.55) - far) * seen ** 1.6, dir = i % 2 ? -1 : 1, sp = (0.9 - k * 0.6) * dir * (1 + seen * 1.6), a0 = i * 2.399 + (still() ? 0 : u * sp), len = Math.PI * (0.35 + 1.55 * ((i * 0.618) % 1)) * (0.35 + 0.65 * Math.max(e, seen)), c = COL[i % 3];
+      g.strokeStyle = `rgba(${c},${(0.10 + 0.5 * seen * (1 - k * 0.6)) * e})`; g.lineWidth = 1 + (1 - k) * 2.2; g.beginPath(); g.arc(0, 0, r * (0.6 + 0.4 * e), a0, a0 + len); g.stroke();
+      g.fillStyle = `rgba(${c},${0.85 * e})`; g.beginPath(); g.arc(Math.cos(a0 + len) * r * (0.6 + 0.4 * e), Math.sin(a0 + len) * r * (0.6 + 0.4 * e), 1.2 + (1 - k) * 1.8, 0, 7); g.fill();
+    }
+    const s = g.createRadialGradient(0, 0, 0, 0, 0, near * (0.7 + 0.5 * seen)); s.addColorStop(0, `rgba(255,243,223,${0.25 + 0.7 * seen})`); s.addColorStop(1, "rgba(255,194,122,0)"); g.fillStyle = s; g.beginPath(); g.arc(0, 0, near * 1.4, 0, 7); g.fill();
+    g.globalCompositeOperation = "source-over"; raf = requestAnimationFrame(draw);
+  }
+  return { start() { on = true; done = seen = 0; t0 = performance.now(); if (!raf) raf = requestAnimationFrame(draw); }, step(x) { done = Math.max(done, x); }, stop() { on = false; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); } };
+})();
 
 /** One press, no questions: a random key. Used once, or kept here and opened by itself from now on. */
 async function gateRandom(keep) {
@@ -964,7 +987,7 @@ async function gateGo() {
     if (!tid) tid = freshTraceId();
     beginCreate();
     disarmGuest();
-    const id = await identityFromAnswers(answers, tid);
+    const old = document.getElementById("g-old"), id = guest ? await LT.deriveIdentity(answers, tid) : await identityFromAnswers(answers, tid, "", old && old.checked ? 1 : 2); gateRings.step(1);
     const sfx = LT.Restore.suffix(id);
     const hit = packages.find((p) => p.suffix === sfx);
     if (hit) {

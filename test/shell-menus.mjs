@@ -260,7 +260,7 @@ try {
     await drag();
     const bar = document.querySelector("[data-lt-selbar]");
     const label = bar ? bar.innerText.trim() : "";
-    const above = !!(bar && host.getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 2);
+    const above = !!(bar && getSelection().rangeCount && getSelection().getRangeAt(0).getBoundingClientRect().top >= bar.getBoundingClientRect().bottom - 2) /* above the words, not their padding */;
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse", clientX: 4, clientY: 4, button: 0 }));
     const hidden = !document.querySelector("[data-lt-selbar]");
     await drag();

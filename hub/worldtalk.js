@@ -60,7 +60,7 @@ function __wt_takeover() {
 window.LT = window.LT || {};
 window.LT.ChatTakeover = __wt_takeover();
 
-LT.registerApp("poc/worldtalk", function (kernel, container, LT, target) {
+LT.registerApp("worldtalk", function (kernel, container, LT, target) {
 const { PATHS, USER_ROOTS } = LT;
 const service = !!(target && typeof target === "object" && !Array.isArray(target) && target.service);
 if (service) return;
@@ -543,82 +543,6 @@ function __wt_desk() {
     FORM_MIME: FORM_MIME, FORM_CAP: FORM_CAP,
   };
 }
-function __wt_actions() {
-  const BUILTINS = [
-    { id: "media", label: "Album", icon: "🖼", scope: "both" },
-    { id: "camera", label: "Camera", icon: "📷", scope: "both" },
-    { id: "file", label: "File", icon: "📁", scope: "both" },
-    { id: "loc", label: "Location", icon: "📍", scope: "both" },
-    { id: "card", label: "Contact card", icon: "👤", scope: "both" },
-    { id: "share", label: "Share screen", icon: "🖥", scope: "direct" },
-    { id: "help", label: "Remote help", icon: "🤝", scope: "direct" },
-    { id: "form", label: "Form", icon: "☰", scope: "both" },
-  ];
-  const RESERVED = { media: 1, album: 1, camera: 1, file: 1, loc: 1, location: 1, card: 1, form: 1, share: 1, help: 1 };
-  function idOk(id) { return typeof id === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(id); }
-  function scopeOk(s) { return s === "direct" || s === "group" || s === "both"; }
-  function fits(scope, chat) { return scope === "both" || scope === chat; }
-  function pathOk(p) {
-    return Array.isArray(p) && p.length >= 2 && p.length <= 8 && p[0] === "hub" && p.every((s) => typeof s === "string" && !!s && s.length <= 80 && s.indexOf("/") < 0 && s.indexOf("\n") < 0);
-  }
-  function clean(raw) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "shape" };
-    const id = String(raw.id || "");
-    if (!idOk(id)) return { ok: false, reason: "id" };
-    if (RESERVED[id]) return { ok: false, reason: "reserved" };
-    const scope = raw.scope || "both";
-    if (!scopeOk(scope)) return { ok: false, reason: "scope" };
-    const label = String(raw.label || "").trim();
-    if (!label || label.length > 40 || label.indexOf("<") >= 0 || label.indexOf(">") >= 0) return { ok: false, reason: "label" };
-    const icon = String(raw.icon || "✦").slice(0, 8);
-    const open = raw.open && typeof raw.open === "object" ? raw.open : null;
-    const path = open && (Array.isArray(open.path) ? open.path : open.app);
-    if (!pathOk(path)) return { ok: false, reason: "open" };
-    const cmd = open.cmd != null ? String(open.cmd).slice(0, 40) : "";
-    if (cmd.indexOf("<") >= 0) return { ok: false, reason: "cmd" };
-    return { ok: true, action: { id: id, label: label, icon: icon, scope: scope, open: { path: path.slice(), cmd: cmd } } };
-  }
-  function acceptManifest(meta, trust) {
-    if (!trust || !trust.signed || !trust.installed) return { ok: false, reason: "untrusted" };
-    return clean(meta && meta.chatAction);
-  }
-  function acceptCall(spec, trust) {
-    if (!trust || !trust.installed || (!trust.signed && !trust.consent)) return { ok: false, reason: trust && trust.installed ? "consent" : "untrusted" };
-    const got = clean(spec && (spec.chatAction || spec));
-    if (!got.ok) return got;
-    const app = trust.app || [];
-    if (app.length && got.action.open.path.join("/") !== app.join("/")) return { ok: false, reason: "app" };
-    return got;
-  }
-  function visible(list, chat) {
-    const where = chat === "group" ? "group" : "direct";
-    const out = [];
-    for (const a of list || []) {
-      if (!a || !fits(a.scope || "both", where)) continue;
-      out.push(a);
-    }
-    return out;
-  }
-  function merge(base, extra) {
-    const seen = {};
-    const out = [];
-    for (const a of base || []) {
-      if (!a || seen[a.id]) continue;
-      seen[a.id] = 1;
-      out.push(a);
-    }
-    for (const a of extra || []) {
-      if (!a || seen[a.id] || RESERVED[a.id]) continue;
-      seen[a.id] = 1;
-      out.push(a);
-    }
-    return out;
-  }
-  function builtins() {
-    return BUILTINS.map((a) => Object.assign({}, a));
-  }
-  return { builtins: builtins, acceptManifest: acceptManifest, acceptCall: acceptCall, visible: visible, merge: merge, fits: fits, RESERVED: RESERVED };
-}
 function __wt_zoom() {
   const MIN = 1;
   const MAX = 4;
@@ -712,10 +636,8 @@ function __wt_notify() {
   return { phase: phase, HIDDEN: HIDDEN };
 }
 const desk = __wt_desk();
-const actions = __wt_actions();
 const reqMath = __wt_requests();
 const notifyMath = __wt_notify();
-const runtimeActions = [];
 const recvMath = __wt_recv();
 const wokeAt = new Map();
 const reaching = new Set();
@@ -1355,6 +1277,7 @@ function previewText(text) {
   if (wt.wt === "text") return clipPreview(wt.text);
   if (wt.wt === "voice") return "[Voice]";
   if (wt.wt === "card") return "[Contact] " + clipPreview(wt.tid);
+  if (wt.wt === "app") return clipPreview(wt.title);
   if (wt.wt === "ginv") return "[Group invite] " + clipPreview(wt.name);
   if (wt.wt === "remote.help" || wt.wt === "remote.go") return "[Remote help]";
   return clipPreview(text);
@@ -1633,7 +1556,7 @@ async function startLiveShare(peer, durationMs) {
     id: liveNoteId(pub), kind: "ongoing", app: "worldtalk",
     title: "Sharing live location",
     body: "With " + displayNameSync(pub, peer.traceid) + " · until " + upto,
-    open: { path: ["hub", "poc", "worldtalk"] },
+    open: { path: ["hub", "worldtalk"] },
     stop: { svc: "worldtalk", op: "stopLive", arg: pub },
   }).catch(() => {});
   if (screen === "thread" && cur && cur.pub === pub) paintThreadBody().catch(() => {});
@@ -5360,6 +5283,8 @@ function renderMessages(msgs, peer) {
       renderLiveCard(wt, bubble, groupMode ? null : peer);
     } else if (wt.wt === "card") {
       renderContactCard(wt, bubble, peer);
+    } else if (wt.wt === "app") {
+      renderAppCard(wt, bubble);
     } else if (wt.wt === "ginv") {
       renderGinvCard(wt, bubble);
     } else if (wt.wt === "remote.help" || wt.wt === "remote.go") {
@@ -5576,49 +5501,22 @@ function actionLabel(a, heldRemote) {
   if (en[a.id]) return zhLabel(en[a.id], hant[a.id], hans[a.id]);
   return a.label || a.id;
 }
-async function manifestActions() {
-  const rows = await kernel.listMenu().catch(() => []);
-  const out = [];
-  for (const r of rows || []) {
-    const meta = await kernel.db.meta(r.path).catch(() => null);
-    if (!meta || !meta.chatAction) continue;
-    const ins = await kernel.db.inspect(r.path).catch(() => null);
-    const signed = !!(ins && ((ins.own && ins.own.hash) || (ins.claims || []).some((c) => c && (c.hash || c.pub))));
-    const got = actions.acceptManifest(meta, { signed: signed, installed: true });
-    if (got.ok) out.push(got.action);
-  }
-  return out;
-}
-async function listChatActions() {
-  const extra = await manifestActions();
-  return actions.merge(actions.builtins(), extra.concat(runtimeActions));
+/** What programs offer here comes from the system (core/action.js), the same list ConSense shows. */
+kernel.on("action", (ev) => { if (ev && ev.t === "card" && curGid) kernel.call("action.take", { id: ev.id, from: "worldtalk" }).then((c) => (c && c.to.gid === curGid ? postToCurrentThread(c.body) : null)).catch(() => {}); });
+const listChatActions = (chat) => kernel.call("action.list", chat ? { chat } : {}).then((l) => l || []);
+/** A card a program sent into this conversation: what it says, and a press opens it on the same people. */
+function renderAppCard(wt, bubble) {
+  const c = LT.Action && LT.Action.readCard ? LT.Action.readCard(wt) : (Array.isArray(wt.path) && wt.path[0] === "hub" && wt.title ? { path: wt.path.map(String), title: String(wt.title).slice(0, 80), text: String(wt.text || "").slice(0, 400), cmd: String(wt.cmd || "").slice(0, 40), arg: wt.arg } : null);
+  if (!c) { bubble.textContent = clipPreview(JSON.stringify(wt)); return; }
+  const b = document.createElement("button"); b.type = "button"; b.style.cssText = "display:block;border:0;background:none;color:inherit;font:inherit;text-align:start;padding:0;cursor:pointer;max-width:100%";
+  b.innerHTML = `<b style="display:block">${esc(c.title)}</b>${c.text ? `<span style="display:block">${esc(c.text)}</span>` : ""}<small style="opacity:.65">/${esc(c.path.join("/"))}</small>`;
+  b.onclick = () => kernel.call("action.open", { path: c.path, cmd: c.cmd, arg: c.arg, from: "worldtalk", to: curGid ? { gid: curGid } : { pub: cur.pub, tid: cur.traceid || cur.tid || "" } }).catch((e) => alert(String(e.message || e)));
+  bubble.appendChild(b);
 }
 async function registerChatAction(spec) {
-  const raw = spec && (spec.chatAction || spec) || {};
-  const path = Array.isArray(spec && spec.app) ? spec.app : (raw.open && raw.open.path) || (spec && spec.path) || [];
-  const rows = await kernel.listMenu().catch(() => []);
-  const key = path.join("/");
-  const installed = (rows || []).some((r) => (r.path || []).join("/") === key);
-  const meta = installed ? await kernel.db.meta(path).catch(() => null) : null;
-  const ins = installed ? await kernel.db.inspect(path).catch(() => null) : null;
-  const signedBody = !!(ins && ((ins.own && ins.own.hash) || (ins.claims || []).some((c) => c && (c.hash || c.pub))));
-  const manifest = meta && meta.chatAction;
-  const same = !!(manifest && String(manifest.id) === String(raw.id) && String(manifest.scope || "") === String(raw.scope || manifest.scope || ""));
-  let consent = false;
-  if (installed && signedBody && !same) {
-    const ui = LT.ui;
-    if (!ui || typeof ui.choice !== "function") throw new Error("consent");
-    const pick = await ui.choice("“" + ((meta && meta.name) || key) + "” wants to add a chat action.", [
-      { id: "allow", label: "Allow" },
-      { id: "deny", label: "Don't allow" },
-    ]);
-    consent = pick === "allow" || pick === 0;
-  }
-  const got = actions.acceptCall(raw, { installed: installed, signed: signedBody && same, consent: consent, app: path });
-  if (!got.ok) throw new Error(got.reason || "action");
-  runtimeActions.push(got.action);
+  const r = await kernel.call("action.register", spec);
   if (screen === "thread") paintThreadView().catch(() => {});
-  return { ok: true, id: got.action.id };
+  return r;
 }
 async function remoteGrantFor(peer) {
   if (!peer || !peer.pub) return false;
@@ -5632,7 +5530,7 @@ async function paintThreadView() {
   const draft = (st.drafts && draftKey && st.drafts[draftKey]) || "";
   const chat = curGid ? "group" : "direct";
   const heldRemote = chat === "direct" && await remoteGrantFor(cur);
-  const tiles = actions.visible(await listChatActions().catch(() => actions.builtins()), chat);
+  const tiles = await listChatActions(chat).catch(() => []);
   const tileHtml = tiles.map((a) => `<button type="button" class="wt-attach-tile" data-att="${esc(a.id)}"><span>${esc(a.icon || "✦")}</span>${esc(actionLabel(a, heldRemote))}</button>`).join("");
   const main = $("wt-main");
   main.innerHTML = `
@@ -5744,7 +5642,7 @@ async function paintThreadView() {
       else if (k === "form" && (cur || curGid)) openFormComposer();
       else {
         const hit = tiles.find((a) => a.id === k);
-        if (hit && hit.open && hit.open.path) kernel.call("shell.open", [hit.open.path, { cmd: hit.open.cmd || "" }]).catch((e) => alert(String(e.message || e)));
+        if (hit && hit.open && hit.open.path) kernel.call("action.open", { id: hit.id, from: "worldtalk", to: curGid ? { gid: curGid } : { pub: cur.pub, tid: cur.traceid || cur.tid || "" } }).catch((e) => alert(String(e.message || e)));
       }
     };
   }
@@ -9205,7 +9103,7 @@ async function notifyIncomingGroup(gid, fromPub, text) {
   const body = dp.previews ? sender + ": " + richPreview(text) : zhLabel("New message", "新訊息", "新消息");
   const id = "wt-g-" + gid.slice(0, 8) + "-" + Date.now();
   try {
-    await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(gid), banner: dp.banners, title, body, open: { path: ["hub", "poc", "worldtalk"], cmd: "group", arg: gid } });
+    await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(gid), banner: dp.banners, title, body, open: { path: ["hub", "worldtalk"], cmd: "group", arg: gid } });
   } catch {}
 }
 
@@ -9224,7 +9122,7 @@ async function notifyIncomingMessage(fromPub, text) {
   const body = dp.previews ? richPreview(text) : zhLabel("New message", "新訊息", "新消息");
   const id = "wt-" + fromPub.slice(0, 16) + "-" + Date.now();
   try {
-    await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(fromPub), banner: dp.banners, title, body, open: { path: ["hub", "poc", "worldtalk"], cmd: "chat", arg: fromPub } });
+    await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(fromPub), banner: dp.banners, title, body, open: { path: ["hub", "worldtalk"], cmd: "chat", arg: fromPub } });
   } catch {}
 }
 

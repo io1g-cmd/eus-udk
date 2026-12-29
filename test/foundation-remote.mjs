@@ -1,5 +1,5 @@
 // node test/foundation-remote.mjs — same-identity foundation.rpc, dashboard without svc, screenshots.
-import { readFileSync, mkdirSync, openSync } from "fs";
+import { readFileSync, mkdirSync, openSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -139,7 +139,8 @@ if (!hostUp) {
     await new Promise((r) => setTimeout(r, 500));
   }
 }
-ok(hostUp, "headless host listens on 3894");
+// The live host signs in as the foundation, whose identity file is private and not on every machine.
+if (!hostUp && !existsSync(join(root, "private/foundation.eus-identity.json"))) console.log("(no foundation identity here: the live host part is left out)"); else ok(hostUp, "headless host listens on 3894");
 
 const outDir = join(root, "test/out");
 mkdirSync(outDir, { recursive: true });

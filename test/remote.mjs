@@ -150,8 +150,8 @@ const share = { stream: { getAudioTracks: () => [{ id: "loop", kind: "audio" }],
   ok(!R.mayInject({ phase: "live", ended: true, control: true }, { t: "rc.in", kind: "key", key: "a" }), "a stopped session ignores input");
   ok(R.grantCovers({ ok: true, role: "remote", can: ["view", "control"] }, true).control, "view+control grant covers control");
   ok(!R.grantCovers({ ok: true, role: "member", can: ["*"] }, true).view, "another role does not cover remote help");
-  const view = { vw: 1000, vh: 800, apps: [{ path: ["hub", "poc", "worldtalk"], rect: { x: 10, y: 20, w: 100, h: 200 } }] };
-  const app = R.scopeBox(view, { scope: "app", app: "hub/poc/worldtalk" });
+  const view = { vw: 1000, vh: 800, apps: [{ path: ["hub", "worldtalk"], rect: { x: 10, y: 20, w: 100, h: 200 } }] };
+  const app = R.scopeBox(view, { scope: "app", app: "hub/worldtalk" });
   const mid = R.mapPoint(app, 0.5, 0.5);
   ok(mid.x === 60 && mid.y === 120, "an app scope maps into that window");
   const region = R.scopeBox(view, { scope: "region", rect: { x: 0.1, y: 0.25, w: 0.5, h: 0.5 } });
@@ -163,7 +163,7 @@ const share = { stream: { getAudioTracks: () => [{ id: "loop", kind: "audio" }],
 }
 
 {
-  const wt = readFileSync(join(root, "hub/poc/worldtalk.js"), "utf8");
+  const wt = readFileSync(join(root, "hub/worldtalk.js"), "utf8") + readFileSync(join(root, "core/action.js"), "utf8");
   const shell = readFileSync(join(root, "hub/engine/shell.js"), "utf8");
   const sdk = readFileSync(join(root, "sdk.md"), "utf8");
   ok(wt.includes('id: "share"') && wt.includes('id: "help"') && wt.includes("remote.share") && wt.includes("remote.help") && wt.includes("heldRemote") && wt.includes("remote.view") && !wt.includes('id: "meeting"') && !wt.includes("wt-meet") && !wt.includes('id="wt-profile-view"'), "Share screen and Remote help stay flat; a grant uses the same Remote help tile");

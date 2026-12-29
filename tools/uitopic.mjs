@@ -33,7 +33,7 @@ try {
   };
 
   // ---- Topic: answers live where they land -----------------------------------------------
-  const wt = await appFrame(["hub", "poc", "worldtalk"]);
+  const wt = await appFrame(["hub", "worldtalk"]);
   await wt.click('.wt-nav button[data-tab="topic"]');
   await wt.waitForSelector("[data-top]", { timeout: 10000 });
   ok(await wt.locator(".tp-dock").count() === 0, "no bottom dock: answers sit on the cards");
@@ -173,7 +173,7 @@ try {
   await hub.waitForSelector(".hb-acts.on", { timeout: 3000 });
   ok(await hub.locator(".hb-acts.on [data-a]").count() >= 4, "tapping a row reveals its actions");
   await shot("16-hub-library");
-  const pkgInfo = await page.evaluate(() => kernel.call("pkg.progress", { path: ["hub", "poc", "worldtalk"] }));
+  const pkgInfo = await page.evaluate(() => kernel.call("pkg.progress", { path: ["hub", "worldtalk"] }));
   ok(pkgInfo && pkgInfo.files >= 2 && pkgInfo.total > 0, "package progress counts program + icon by signed size");
 
   // ---- Activity ----------------------------------------------------------------------------

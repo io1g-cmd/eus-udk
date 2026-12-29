@@ -47,8 +47,8 @@ It sits beside the law of each place and does not replace it. Every person and e
 chooses whom to rely on, including which foundation, or none.
 
 > **Where it stands.** The arithmetic is checked for every day of 120 years, and repeated attempts
-> to break it have led to repairs; a few weaknesses are still open. Finding a way between strangers is good to about 100,000 people
-> in simulation and not yet to a million, and it has not been proven on real phones and networks.
+> to break it have led to repairs; a few weaknesses are still open. In simulation, finding a way between two strangers succeeds
+> almost always among 100,000 people and about 83% of the time among a million.
 > Until then, do not rely on it for anything you cannot afford to lose.
 
 ## What you will meet in PoC 2.1
@@ -80,18 +80,59 @@ This **UDK** is the working tree for developers. It merges back into the mainlin
 
 ---
 
-## Quick start
+## Run it with real peer-to-peer
 
-No build step. Serve the repo over HTTP and open `index.html`.
+A web page can look at EUS. To *live* on it, devices have to reach each other directly, and a
+browser does not hand a page raw sockets. That is the one reason to run it locally.
 
 ```sh
-# from the repo root
-python3 -m http.server 8080
-# then open http://localhost:8080/
+git clone https://github.com/io1g-cmd/eus-udk && cd eus-udk
+npm run desktop        # Windows, macOS, Linux. Gets its window (NW.js) once, then opens EUS
 ```
 
-Create an identity on first boot (it is derived from answers you choose, and
-stays on the device). The shell, Hub, and seed apps load from the signed tree.
+```
+   phone (native app) ──── TCP / UDP, straight ──── computer (npm run desktop)
+            │                                              │
+            └──────── EUSS: only says where they are ──────┘
+```
+
+| How it runs | Direct TCP + UDP | Good for |
+|---|---|---|
+| `npm run desktop` | yes, `foundation/native-host.js` | daily use, development, carrying for others |
+| Native phone app | yes, the app fills the same contract, as the iOS app does | daily use |
+| `npm run desktop -- --headless` | yes | a node that is always on |
+| Any static web server | no, only the browser's own channels and a small relay | a first look, demos, design work |
+
+**Building a phone app.** Bundle this repository as it is in a WebView and give the page one object,
+`window.EUSNative`. `net/native.js` finds it, and everything above it (identity, bonds, sync) runs
+unchanged:
+
+```
+EUSNative.on(type, fn)                       p2p.open {conn, inbound} · p2p.msg {conn, b64|bin}
+                                             p2p.close {conn} · p2p.drain {conn, pending}
+EUSNative.p2p.listen()                    →  { ok, port, addrs, udp: { port, addrs } }
+EUSNative.p2p.dial(conn, host, port, proto)  "tcp" | "udp"
+EUSNative.p2p.send(conn, b64) · sendBin(conn, bytes) · close(conn)
+```
+
+`foundation/native-host.js` is that contract in about 330 lines of Node and the reference to port
+from: a TCP message carries a 4-byte length, a UDP datagram (up to 1,200 bytes) a 7-byte header. A
+host whose WebView cannot take raw bytes leaves out `sendBin` and uses `send` with base64.
+`node tools/nativeprobe.mjs` measures the channel between three nodes on your own machine.
+
+### Just a look, or a website
+
+No build step. Serve the folder over HTTPS and open `index.html`.
+
+```sh
+python3 -m http.server 8080     # then http://localhost:8080/
+```
+
+For a public site, deploy a **[tagged version](https://github.com/io1g-cmd/eus-udk/tags)**, not
+`main`: a tag never changes, `main` moves every day.
+
+Create an identity on first boot. It is made from three things you remember and stays on the
+device; making it is slow on purpose, so that guessing them is expensive.
 
 For app-authoring details, see **[sdk.md](sdk.md)**.
 
@@ -124,7 +165,7 @@ best-effort full-browser job.
 | `kernel.js`, `linetree.js` | Kernel boot and the LineTree core |
 | `core/` | Runtime modules — identity, ledger, pathdb, gate/sandbox, pkg, port, mi, ui … |
 | `sys/` | Seeds, path/namespace constants (`BOOT_ABI`, app shelves), theme |
-| `hub/` | Apps as signed programs: `hub/hub.js` (Store), `hub/engine/` (system tools), `hub/poc/` (proofs of concept, incl. `consense`) |
+| `hub/` | Apps as signed programs: `hub/consense`, `hub/worldtalk`, `hub/hub.js` (Store), `hub/engine/` (system tools), `hub/poc/` (proofs of concept) |
 | `net/` | Port scheduler, P2P, greeting |
 | `foundation/` | EUSS signaling/bridge server, headless host, KYC procedures, push service |
 | `packs/` | Cold seed packs (lean `knowledge` kept; full packs are gitignored) |

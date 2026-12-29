@@ -90,10 +90,10 @@ const push = async (note) => { const r = await k.call("notify.push", note); awai
   // ── hidden: phone banner, no toast; same id + same text never re-alerts ──────────────
   hide();
   const n0 = mark();
-  await push({ id: "h1", kind: "chat", app: "worldtalk", thread: "wt-alice", title: "Hidden", body: "one", open: { path: ["hub", "poc", "worldtalk"] } });
+  await push({ id: "h1", kind: "chat", app: "worldtalk", thread: "wt-alice", title: "Hidden", body: "one", open: { path: ["hub", "worldtalk"] } });
   const loc = since(n0, "notify.local");
   ok(loc.length === 1 && loc[0].params.id === "h1", "hidden → one phone banner with the note id");
-  ok(loc[0] && loc[0].params.thread === "wt-alice" && loc[0].params.open && loc[0].params.open.path.join("/") === "hub/poc/worldtalk",
+  ok(loc[0] && loc[0].params.thread === "wt-alice" && loc[0].params.open && loc[0].params.open.path.join("/") === "hub/worldtalk",
     "banner carries thread + open for the tap");
   ok(!toasts.includes("Hidden"), "hidden + native → no toast");
   const n1 = mark();
@@ -277,10 +277,10 @@ const push = async (note) => { const r = await k.call("notify.push", note); awai
   ok(opened.length === 1 && opened[0].path === "hub/engine/port" && opened[0].cmd === "retry", "tap opens open.path with cmd, once");
   opened.length = 0;
   const chatPub = "ab".repeat(32);
-  taps.push({ open: { path: ["hub", "poc", "worldtalk"], cmd: "chat", arg: chatPub } });
+  taps.push({ open: { path: ["hub", "worldtalk"], cmd: "chat", arg: chatPub } });
   emitNative("notify.open");
   await U.sleep(60);
-  ok(opened.length === 1 && opened[0].path === "hub/poc/worldtalk" && opened[0].cmd === "chat" && opened[0].arg === chatPub, "a remote open with no local note opens that chat");
+  ok(opened.length === 1 && opened[0].path === "hub/worldtalk" && opened[0].cmd === "chat" && opened[0].arg === chatPub, "a remote open with no local note opens that chat");
   const row = (await k.call("notify.list")).find((r) => r.id === "t1");
   ok(row && row.seen && row.seen.state === "read", "tap marks the note read");
 }
@@ -334,7 +334,7 @@ const push = async (note) => { const r = await k.call("notify.push", note); awai
   await push({ id: "w0", kind: "chat", app: "worldtalk", title: "Before", body: "x" });
   ok(!shown.length, "not allowed → no system banner");
   ok((await dev.notifyAllow()) === "granted", "asking (from a tap) grants");
-  await push({ id: "w1", kind: "chat", app: "worldtalk", thread: "wt-web", title: "Web", body: "hi", open: { path: ["hub", "poc", "worldtalk"], cmd: "chat", arg: "p" } });
+  await push({ id: "w1", kind: "chat", app: "worldtalk", thread: "wt-web", title: "Web", body: "hi", open: { path: ["hub", "worldtalk"], cmd: "chat", arg: "p" } });
   ok(shown.length === 1 && shown[0].title === "Web" && shown[0].o.tag === "w1" && shown[0].o.body === "hi", "hidden → one Notification, tag = note id");
   await push({ id: "w1", kind: "chat", app: "worldtalk", thread: "wt-web", title: "Web", body: "hi" });
   ok(shown.length === 1, "same id, same text → not shown again");
@@ -342,7 +342,7 @@ const push = async (note) => { const r = await k.call("notify.push", note); awai
   shown[0].onclick();
   show();
   await U.sleep(60);
-  ok(opened.length === 1 && opened[0].path === "hub/poc/worldtalk" && opened[0].cmd === "chat", "click → opens the chat once");
+  ok(opened.length === 1 && opened[0].path === "hub/worldtalk" && opened[0].cmd === "chat", "click → opens the chat once");
   hide();
   await push({ id: "w2", kind: "chat", app: "worldtalk", thread: "wt-web", title: "Web2", body: "again" });
   await k.call("notify.readThread", "wt-web");

@@ -1921,7 +1921,7 @@
             const j = JSON.parse(txt);
             if (j && j.wt === "form" && j.id) {
               st(kern).ix.add({
-                at: ["hub", "poc", "worldtalk"],
+                at: ["hub", "worldtalk"],
                 id: "form-" + str(j.id, 48),
                 kind: "desk.form",
                 actSig: "open,skip",

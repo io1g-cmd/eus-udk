@@ -176,7 +176,7 @@ const blocked = await page.evaluate(() => ({
 ok(!blocked.banner && !blocked.join, "without a remote grant the host does not auto-accept");
 
 const desk = readFileSync(join(root, "hub/engine/port/foundation.js"), "utf8");
-const wt = readFileSync(join(root, "hub/poc/worldtalk.js"), "utf8");
+const wt = readFileSync(join(root, "hub/worldtalk.js"), "utf8");
 const sh = readFileSync(join(root, "scripts/run-headless.sh"), "utf8");
 ok(desk.includes("Remote desktop") && desk.includes("remote.view"), "Foundation dashboard has Remote desktop");
 ok(wt.includes("Remote help") && wt.includes("remote.view"), "a contact with a remote grant can view the screen");

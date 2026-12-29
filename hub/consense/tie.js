@@ -28,18 +28,26 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
     const s = ctx.sheet(e.tid || String(e.who).slice(0, 12), `<div class="ti">${CSS}<div class="ti-two" style="${b ? "" : "grid-template-columns:1fr"}"><div>${col(a, b)}</div>${b ? `<div>${col(b, a)}</div>` : ""}</div>${e.rule ? `<p style="margin:12px 0 0"><b>${esc(e.rule.name || "")}</b> · ${esc(e.rule.check || e.kind || "")}<br><code style="font-size:12px;color:var(--lt-muted);overflow-wrap:anywhere">/${esc([].concat(e.rule.path || []).join("/"))} #${esc(String(e.rule.hash || "").slice(0, 12))}</code></p>` : ""}<div class="ti-steps" role="img" aria-label="${esc((e.steps || []).map((x) => x.name + " " + x.ok).join(", "))}">${(e.steps || []).map((x) => `<i class="${x.ok ? "y" : ""}" title="${esc(x.name)}"></i>`).join("")}</div>${marks ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:14px">${marks}</div>` : ""}<button type="button" class="cs-b" style="width:100%">${esc(again)}</button></div>`);
     s.el.querySelector(".cs-b").onclick = () => openEcho(ctx, id, who);
   }
+  /** One's word: what it says, the rule it names, and a press that holds. */
+  async function wordInto(el, ctx, done) {
+    const { esc, zh, hold, fail } = ctx, w = await kernel.call("bond.word", {}).catch(() => ({ rules: [] })), r = (w.rules || []).find((x) => !x.signed) || (w.rules || [])[0]; if (!el.isConnected) return;
+    el.innerHTML = `<b style="font-size:18px">${esc(zh("First, your word", "先簽下約定", "先签下约定"))}</b><svg viewBox="0 0 320 90" width="100%" height="84" aria-hidden="true"><path d="M10 30H310M10 60H130l12-9 12 18 12-9H310" fill="none" stroke="${IN}" stroke-width="4" stroke-linecap="round"/><path d="M130 60l12-9 12 18 12-9" fill="none" stroke="var(--lt-danger)" stroke-width="4"/></svg><p style="font-size:17px;line-height:1.55;margin:6px 0">${esc(zh("Lines I sign that contradict each other fade my key. Anyone can check them.", "若我簽下互相矛盾的內容，我的鑰匙就會褪色。任何人都能驗算。", "若我签下互相矛盾的内容，我的钥匙就会褪色。任何人都能验算。"))}</p><p style="margin:0 0 6px;color:var(--lt-muted);font-size:14px">${esc(zh("Once, for all that follows.", "只需一次，以後不用再簽。", "只需一次，以后不用再签。"))}</p>${r ? `<code style="font-size:12px;color:var(--lt-muted);overflow-wrap:anywhere">/${esc([].concat(r.path).join("/"))} #${esc(String(r.hash).slice(0, 12))}</code>` : ""}<button type="button" class="ti-go nw-hold" style="margin-top:16px"><i style="background:${IN}"></i><span>${esc(zh("Hold to sign", "按住簽署", "按住签署"))}</span></button>`;
+    if (r) hold(el.querySelector(".nw-hold"), () => kernel.call("bond.word", { rule: { path: r.path, hash: r.hash }, sign: true }).then((x) => { if (x && x.ok === false) { if (x.why !== "Cancelled") throw new Error(x.why); return; } return done(); }).catch(fail));
+  }
   /** o: { ctx, pub, view, flow:bool (only the sending part), onSent } → { set(view), close } */
   function card(host, o) {
     const { esc, zh, ic, kit, hold, fail } = o.ctx, { fmt } = kit;
     const T = {
       amount: zh("Amount", "數量", "数量"), send: zh("Hold to send", "按住送出", "按住送出"), again: zh("Check again", "再驗一次", "再验一次"),
       cap: zh("Most they may owe me", "最多讓對方欠我", "最多让对方欠我"), daily: zh("Most they may add in a day", "對方每日最多新增", "对方每日最多新增"), pause: zh("Rest this bond", "讓羈絆休息", "让羁绊休息"), resume: zh("Wake this bond", "喚醒羈絆", "唤醒羁绊"),
-      days: zh("days", "天", "天"), out: zh("I can send", "我可送", "我可送"), in: zh("They can send", "對方可送", "对方可送"), fee: zh("Fee", "費用", "费用"), steps: zh("steps", "層", "层"), over: zh("Over the limit", "超出上限", "超出上限"), proof: zh("See the two lines", "看兩份簽署", "看两份签署"),
+      days: zh("days", "天", "天"), out: zh("I can send", "我可送", "我可送"), in: zh("They can send", "對方可送", "对方可送"), fee: zh("Fee", "費用", "费用"), steps: zh("steps", "層", "层"), over: zh("Over the limit", "超出上限", "超出上限"), pay: zh("Pay", "支付", "支付"), alt: zh("To an outside address", "送到外部位址", "送到外部地址"), say: { "No route with room": zh("No way there with enough room right now", "現在沒有足夠空間的路可到對方", "现在没有足够空间的路可到对方"), "No online bond with room": zh("No one between you is here with enough room", "你們之間暫時沒有人在線而又有足夠空間", "你们之间暂时没有人在线而又有足够空间"), "Not enough room": zh("More than there is room for", "超出目前的空間", "超出目前的空间"), "Peer offline": zh("They are not here right now", "對方現在不在", "对方现在不在"), "Daily pace reached": zh("Reached what may move in a day", "已達每日可移動的數量", "已达每日可移动的数量"), "Bond paused": zh("This bond is resting", "這段羈絆正在休息", "这段羁绊正在休息"), "Timed out": zh("No answer in time. Nothing moved.", "未及時得到回應，沒有任何東西移動。", "未及时得到回应，没有任何东西移动。"), "Quote expired": zh("That way has closed.", "那條路已關閉。", "那条路已关闭。") }, proof: zh("See the two lines", "看兩份簽署", "看两份签署"),
     };
     let view = o.view, amt = 0, quote = null, gen = 0, t = 0, alive = true, busy = false, line = null;
     const grad = "ti-g" + (++made); // a hidden twin would swallow a shared gradient id
     const bond = () => view.bonds.find((b) => b.pub === o.pub), $ = (n) => host.querySelector(`[data-t=${n}]`);
     function paint() {
+      // Before the first time: one's word. It is asked for here, where it is needed, and then we are back.
+      if (o.flow && view.word && !view.word.signed) { host.innerHTML = `<div class="ti">${CSS}<div data-t="word"></div></div>`; return wordInto($("word"), o.ctx, async () => { view = await kernel.call("bond.view"); if (alive) { paint(); if ($("amt")) $("amt").focus(); } }).catch(fail); }
       const b = bond(), faded = b && b.state === "faded", rest = b && b.state === "paused", max = b ? Math.max(0, Math.min(b.rooms.out, b.pace)) : view.free;
       const about = !b || o.flow ? "" : `${o.F ? `<div data-t="line" style="position:relative;height:128px;margin:0 -8px 12px"></div>` : ""}<div class="ti-ends num"><span style="color:${OUT}">${fmt(b.rooms.out)}<small>${esc(T.out)}</small></span><span style="color:${IN};text-align:right">${fmt(b.rooms.in)}<small>${esc(T.in)}</small></span></div><div style="margin-top:8px">${kit.tug(b, 12)}</div>
         <div class="ti-days" role="img" aria-label="${b.n} ${esc(T.days)}">${[...String(b.grid || "").padStart(40, "0").slice(-40)].map((c) => `<i class="${c === "1" ? "on" : ""}"></i>`).join("")}</div><div class="ti-ends num" style="color:var(--lt-muted);margin-bottom:18px"><span>${b.n} ${esc(T.days)}</span><span>${fmt(b.limit)}</span></div>${b.excess > 0 ? `<div class="ti-ends num" style="color:var(--lt-danger);margin-bottom:14px"><span>${esc(T.over)}</span><span>${fmt(b.excess)}</span></div>` : ""}`;
@@ -47,7 +55,7 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
         <input class="ti-amt num" data-t="amt" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="${esc(T.amount)}" value="${amt ? amt / 1e6 : ""}">
         <div class="ti-q num">${[1, 5, 20].map((n) => `<button type="button" data-q="${n * 1e6}">${n}</button>`).join("")}<button type="button" data-q="${Math.floor(max / 1e4) * 1e4}">${fmt(max)}</button></div>
         <svg class="ti-way" data-t="way" viewBox="0 0 320 84" role="img"></svg>
-        <button type="button" class="ti-go" data-t="go" disabled aria-label="${esc(T.send)}"><i></i><span>${ic("out")}<b class="num" data-t="sum"></b></span></button><div class="ti-msg" data-t="msg" role="status"></div>`;
+        <button type="button" class="ti-go" data-t="go" disabled aria-label="${esc(T.send)}"><i></i><span>${ic("out")}${esc(T.pay)} <b class="num" data-t="sum"></b></span></button><div class="ti-msg" data-t="msg" role="status"></div>${o.flow ? `<button type="button" data-t="alt" style="display:block;margin:10px auto 0;padding:8px 12px;border:0;background:none;color:var(--lt-muted);font-size:13px;min-height:38px">${esc(T.alt)}</button>` : ""}`;
       const care = !b || faded || o.flow ? "" : `<label style="display:block;margin-top:14px;font-size:14px;color:var(--lt-muted)">${esc(T.cap)} <b class="num" data-t="capv">${fmt(b.cap, 0)}</b><input type="range" data-t="cap" min="0" max="1000" value="${Math.round(1000 * Math.log1p(b.cap / 1e6) / Math.log1p(2 * LIFE))}"></label><label style="display:block;margin-top:10px;font-size:14px;color:var(--lt-muted)">${esc(T.daily)} <b class="num" data-t="dayv">${fmt(b.daily, 0)}</b><input type="range" data-t="day" min="0" max="1000" value="${Math.round(1000 * Math.log1p(b.daily / 1e6) / Math.log1p(2 * LIFE))}"></label><button type="button" class="cs-b" data-t="rest" style="width:100%;margin-top:8px">${esc(rest ? T.resume : T.pause)}</button>`;
       if (line) { line.close(); line = null; }
       host.innerHTML = `<div class="ti">${CSS}${about}${move}${care}</div>`;
@@ -56,7 +64,7 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
       if (inp) {
         inp.oninput = () => set(Math.round((parseFloat(inp.value.replace(",", ".")) || 0) * 1e6));
         for (const q of host.querySelectorAll("[data-q]")) q.onclick = () => { inp.value = +q.dataset.q / 1e6 || ""; set(+q.dataset.q); };
-        hold($("go"), send); way();
+        hold($("go"), send); way(); if ($("alt")) $("alt").onclick = () => o.ctx.load("outer").then((m) => m.mod.pay(o.ctx, o.pub)).catch(fail);
       }
       if (faded) $("proof").onclick = () => echo(b.echo);
       if ($("rest")) $("rest").onclick = () => run("bond.pause", { pub: o.pub, on: !rest });
@@ -79,7 +87,7 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
       const el = $("way"), q = quote; if (!el) return;
       $("go").disabled = busy || !(q && q.ok);
       $("sum").textContent = q && q.ok ? fmt(q.send, q.fee ? 3 : undefined) : "";
-      if (amt) { $("msg").className = "ti-msg"; $("msg").textContent = q && !q.ok ? q.why || "" : ""; }
+      if (amt) { $("msg").className = "ti-msg"; $("msg").textContent = q && !q.ok ? T.say[q.why] || q.why || "" : ""; if (q && !q.ok && /rule word/.test(q.why || "") && view.word) { view.word.signed = false; if (o.flow) return paint(); } }
       if (!q || !q.ok) { el.innerHTML = `<path d="M8 40H312" stroke="var(--lt-border)" stroke-width="3" stroke-dasharray="2 8" stroke-linecap="round"/>`; return; }
       const n = q.hops.length, X = (i) => 8 + 304 * i / n, pts = [q.send]; for (const p of q.hops) pts.push(pts[pts.length - 1] - p.fee);
       const half = (v) => 4 + 15 * (1 - Math.min(1, (q.send - v) / Math.max(1, q.fee)) * 0.55);
@@ -96,7 +104,7 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
       busy = false; if (!alive) return;
       if (r.ok) { amt = 0; quote = null; if ($("amt")) $("amt").value = ""; }
       way();
-      if ($("msg")) { $("msg").className = "ti-msg" + (r.ok ? " ok" : ""); $("msg").textContent = r.ok ? "✓ " + (r.ms < 1000 ? Math.round(r.ms) + "ms" : (r.ms / 1000).toFixed(1) + "s") : r.why || ""; }
+      if ($("msg")) { $("msg").className = "ti-msg" + (r.ok ? " ok" : ""); $("msg").textContent = r.ok ? "✓ " + (r.ms < 1000 ? Math.round(r.ms) + "ms" : (r.ms / 1000).toFixed(1) + "s") : T.say[r.why] || r.why || ""; }
       if (r.ok && o.onSent) o.onSent(r);
     }
     const echo = (id) => openEcho(o.ctx, id);
@@ -107,5 +115,5 @@ LT.registerApp("consense/tie", function (kernel, LT, target) {
       echo, close() { alive = false; if (line) line.close(); clearTimeout(t); gen++; host.innerHTML = ""; },
     };
   }
-  return { title: "Bond", card, echo: openEcho };
+  return { title: "Bond", card, echo: openEcho, word: (el, ctx, done) => { el.innerHTML = `<div class="ti">${CSS}<div></div></div>`; return wordInto(el.querySelector(".ti").lastElementChild, ctx, done); } };
 });

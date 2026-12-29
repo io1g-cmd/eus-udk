@@ -36,7 +36,7 @@
   const BASE_APP_NAMES = [
     "engine/shell", "engine/filer", "engine/port", "engine/ops", "engine/editor", "engine/viewer",
     "engine/mi", "consense", "hub", "engine/key", "engine/knowledge",
-    "poc/contact", "poc/worldtalk", "poc/message", "poc/agents", "poc/market",
+    "worldtalk", "poc/contact", "poc/message", "poc/agents", "poc/market",
   ];
   const SEED_SERVICE_APPS = [];
   // Child program nodes seeded into the tree but never placed on Start on their own — they still
@@ -61,7 +61,7 @@
   // Shown among the proofs of concept until they are grown up; where they live does not change.
   const SHELF_BY_NAME = { "engine/knowledge": SHELF_POC, "engine/mi": SHELF_POC, "engine/key": SHELF_POC };
   // A program that moved: anything that still asks for the old path is given the new one.
-  const MOVED = [[["hub", "poc", "consense"], ["hub", "consense"]]];
+  const MOVED = [[["hub", "poc", "consense"], ["hub", "consense"]], [["hub", "poc", "worldtalk"], ["hub", "worldtalk"]]];
   function movedPath(path) {
     const s = (Array.isArray(path) ? path : String(path || "").split(/[\n/]/)).map(String).filter(Boolean);
     for (const [from, to] of MOVED) if (from.every((x, i) => s[i] === x)) return [...to, ...s.slice(from.length)];
@@ -383,7 +383,7 @@
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 211;
+  const BOOT_ABI = 212;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 

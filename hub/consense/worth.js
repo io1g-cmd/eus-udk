@@ -77,9 +77,7 @@ LT.registerApp("consense/worth", function (kernel, LT, target) {
         for (const b of s.el.querySelectorAll("[data-x]")) b.onclick = () => echo(b.dataset.x).catch(fail);
       }
       async function word() {
-        const w = await kernel.call("bond.word", {}).catch(() => ({ rules: [] })), r = (w.rules || []).find((x) => !x.signed) || (w.rules || [])[0];
-        const s = sheet(T.word, `<svg viewBox="0 0 320 90" width="100%" height="90" aria-hidden="true"><path d="M10 30H310M10 60H130l12-9 12 18 12-9H310" fill="none" stroke="${IN}" stroke-width="4" stroke-linecap="round"/><path d="M130 60l12-9 12 18 12-9" fill="none" stroke="var(--lt-danger)" stroke-width="4"/></svg><p style="font-size:18px;line-height:1.55;margin:8px 0 6px">${esc(T.said)}</p>${r ? `<code style="font-size:12px;color:var(--lt-muted);overflow-wrap:anywhere">/${esc([].concat(r.path).join("/"))} #${esc(String(r.hash).slice(0, 12))}</code>` : ""}<button type="button" class="nw-hold" style="margin-top:18px"><i></i><span>${esc(T.sign)}</span></button>`);
-        if (r) hold(s.el.querySelector(".nw-hold"), () => kernel.call("bond.word", { rule: { path: r.path, hash: r.hash }, sign: true }).then(() => { s.close(); paint().catch(fail); }).catch(fail));
+        const s = sheet(T.word, "<div></div>"); await (await tie()).word(s.el.firstChild, ctx, () => { s.close(); paint().catch(fail); });
       }
       async function paint() {
         const g = ++gen, [v, ppl] = await Promise.all([kernel.call("bond.view"), link.people()]);

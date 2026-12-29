@@ -88,7 +88,7 @@ export async function openConsense(page, { theme = "light", lang = "en", bonds =
       edit: async (k, e) => { log("edit", { k, e }); if (e.name) P1(k).name = e.name; }, leaveGroup: async (k) => { log("leaveGroup", k); L.people = L.people.filter((p) => p.key !== k); fire(); },
       accept: async (pub) => { log("accept", pub); L.requests = []; fire(); }, dismiss: async (pub) => { log("dismiss", pub); L.requests = []; fire(); }, meet: async (p) => log("meet", p), scan: async () => null, find: async (q) => [{ pub: hex(80), tid: q, name: q }],
       group: async (name, pubs) => { log("group", { name, pubs }); return "g1"; }, setTags: async (pub, t) => { log("setTags", { pub, t }); P1(pub).tags = t; fire(); },
-      social: async () => ({}), settle: async () => {},
+      social: async () => ({}), settle: async () => {}, actions: async () => [], act: async () => {},
       social: async () => ({}), settle: async () => {},
       relation: async () => ({ apps: [["talk", "Messages"], ["topic", "Round table"], ["market", "Market"], ["historymap", "HistoryMap"]].map(([id, label]) => ({ id, label, on: true })), vouchers: list.slice(0, 4), of: 11 }),
       setApp: async (pub, app, on) => log("setApp", { pub, app, on }), flag: async (k, f, on) => { log("flag", { k, f, on }); P1(k)[f === "pin" ? "pinned" : "muted"] = on; },

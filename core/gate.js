@@ -27,7 +27,7 @@
   const RECORDED = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang"]);
   /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
   const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
@@ -59,7 +59,7 @@
     "peer.send": "net", "peer.online": "read",
     "local.get": "local", "local.set": "local", "local.del": "local", "local.keys": "local",
   };
-  const CALL_CAPS = { "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  const CALL_CAPS = { "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
   const EVENT_CAPS = { "geo.pos": "geo", "hw.msg": "hw" };
 
   const S = new WeakMap();
@@ -439,7 +439,7 @@
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o == null ? {} : { id: o }), { by: app.path.slice() });
       }
-      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "relation.open" || ref === "relation.pick") {
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
           const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
           opts._by = app.path.slice();

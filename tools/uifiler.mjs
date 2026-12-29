@@ -217,7 +217,7 @@ try {
   await shot("09-viewer-json");
 
   // ---- WorldTalk nav ---------------------------------------------------------------------------
-  await page.evaluate(() => kernel.call("shell.open", [["hub", "poc", "worldtalk"]]));
+  await page.evaluate(() => kernel.call("shell.open", [["hub", "worldtalk"]]));
   await page.waitForTimeout(1800);
   const wt = page.frames().filter((f) => f !== page.mainFrame()).pop();
   await wt.click('.wt-nav button[data-tab="me"]');

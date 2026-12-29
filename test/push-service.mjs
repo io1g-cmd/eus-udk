@@ -152,7 +152,7 @@ async function serviceTests() {
     ok(hit.headers["apns-collapse-id"] === friend, "collapse id is the sender");
     const body = JSON.parse(hit.body);
     ok(body.aps.alert.title === "ada@x" && body.aps.alert.body === "New message" && body.aps.category === "wake", "alert names the sender and no message text");
-    ok(body.aps["thread-id"] === friend.slice(0, 16) && body.open.cmd === "chat" && body.open.arg === friend && body.open.path.join("/") === "hub/poc/worldtalk", "open routes to the chat");
+    ok(body.aps["thread-id"] === friend.slice(0, 16) && body.open.cmd === "chat" && body.open.arg === friend && body.open.path.join("/") === "hub/worldtalk", "open routes to the chat");
     ok(String(hit.headers.authorization).startsWith("bearer "), "provider token is attached");
     const again = hit.headers.authorization;
     await h.svc.onFrame(friend, "ada@x", { t: "push.wake", to, kind: "call" });
@@ -332,7 +332,7 @@ async function fcmTests() {
   const body = JSON.parse(send.body);
   ok(body.message.token === fcmToken && body.message.notification.title === "ada@x" && body.message.notification.body === "New message", "FCM notification mirrors the APNs alert");
   const open = JSON.parse(body.message.data.open);
-  ok(body.message.data.category === "wake" && body.message.data["thread-id"] === from.slice(0, 16) && open.cmd === "chat" && open.arg === from && open.path.join("/") === "hub/poc/worldtalk", "FCM data mirrors the APNs open payload");
+  ok(body.message.data.category === "wake" && body.message.data["thread-id"] === from.slice(0, 16) && open.cmd === "chat" && open.arg === from && open.path.join("/") === "hub/worldtalk", "FCM data mirrors the APNs open payload");
   ok(body.message.android.collapse_key === from && body.message.android.notification.channel_id === "wake", "FCM android block carries collapse and channel");
   const before = oauthN;
   await h.svc.onFrame(from, "ada@x", { t: "push.wake", to, kind: "call" });
@@ -615,7 +615,7 @@ async function clientTests() {
   await k.halt();
   ok(frames.some((f) => f.t === "push.unreg"), "sign-out sends push.unreg");
   ok(readFileSync(join(root, "core", "media.js"), "utf8").includes('k.wake(w.pub, { kind: "call" })'), "a ring wakes kind call after the wait");
-  const wt = readFileSync(join(root, "hub", "poc", "worldtalk.js"), "utf8");
+  const wt = readFileSync(join(root, "hub", "worldtalk.js"), "utf8");
   ok(!wt.includes("foundation@myeus") && wt.includes("wt-official") && !wt.includes("paintServiceContact"), "foundation is a normal contact with an Official badge");
   const proto = readFileSync(join(root, "foundation", "euss-protocol.js"), "utf8");
   ok(!/push_reg|push_block|type === "wake"/.test(proto), "EUSS has no push message types");

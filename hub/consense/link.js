@@ -903,6 +903,10 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       if (t === "card") {
         return Object.assign(base, { kind: "card", text: zh("[Contact]", "[名片]", "[名片]") + " " + String(wt.tid || wt.pub || "") });
       }
+      if (t === "app") {
+        const c = Array.isArray(wt.path) && wt.path[0] === "hub" && wt.path.length > 1 && String(wt.title || "").trim() ? wt : null;
+        return Object.assign(base, c ? { kind: "app", name: String(c.title).slice(0, 80), text: String(c.title).slice(0, 80) + (c.text ? "\n" + String(c.text).slice(0, 400) : "") } : { kind: "note", text: "…" });
+      }
       if (t === "ginv") {
         const nm = String(wt.name || zh("Group", "群組", "群组"));
         return Object.assign(base, { kind: "ginv", name: nm, text: zh("Group invite: ", "群組邀請：", "群组邀请：") + nm + " · " + zh("Join", "加入", "加入") });
@@ -1437,6 +1441,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       }));
       offs.push(kernel.on("key", () => scheduleRosterRefresh()));
       offs.push(kernel.on("bond", () => scheduleInboxRefresh()));
+      offs.push(kernel.on("action", (ev) => { if (ev && ev.t === "card") kernel.call("action.take", { id: ev.id }).then((c) => (c && c.to.gid ? postBody(c.to.gid, c.body) : null)).catch(() => {}); }));
       offs.push(kernel.on("identity", () => {
         stateCache = null;
         threadCache.clear();
@@ -1500,6 +1505,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       });
     }
 
+    async function toOf(k) { const st = await ensureState(), g = st.groups[k]; if (g) return { gid: k, name: g.name || "", n: (g.members || []).length }; const p = await resolvePeer(normPub(k)); return { pub: normPub(k), tid: p.traceid || "" }; }
     async function postBody(key, body, opts) {
       const k = String(key || "").trim();
       const st = await ensureState();
@@ -1800,6 +1806,10 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         return kernel.call("media.call", { peers, video: !!video, title, gid });
       },
 
+      /** What programs offer in this conversation: the same list every place where people talk shows. */
+      actions: async (key) => { const st = await ensureState(); return (await kernel.call("action.list", { chat: st.groups[key] ? "group" : "direct", apps: true }).catch(() => [])) || []; },
+      act: async (key, id) => kernel.call("action.open", { id, to: await toOf(String(key || "").trim()) }),
+
       async attach(key, kind) {
         const k = String(key || "").trim();
         if (kind === "photo" || kind === "file") {
@@ -1860,6 +1870,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         const wt = parseWt(raw.text);
         if (!wt) return null;
 
+        if (wt.wt === "app") { const c = LT.Action && LT.Action.readCard ? LT.Action.readCard(wt) : { path: [].concat(wt.path || []).map(String), cmd: String(wt.cmd || "").slice(0, 40), arg: wt.arg }; if (c) await kernel.call("action.open", { path: c.path, cmd: c.cmd, arg: c.arg, to: await toOf(tkey) }); return null; }
         if (wt.wt === "ginv") {
           await joinGroupMeta({ gid: wt.gid, name: wt.name, owner: wt.owner, members: wt.members, v: wt.v, ts: wt.ts });
           await reconcileGroupFromOwner(wt.gid).catch(() => {});

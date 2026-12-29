@@ -7,15 +7,68 @@
   const fold = (s) => String(s ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
   const normalize = (answers) => [fold(answers[0]), fold(answers[1]), String(answers[2] ?? "")].join("\n");
 
-  async function derive(answers, traceid) {
+  // ---- the slow way, for identities made from 2026-12-30 on ----------------------------------
+  // scrypt (RFC 7914), N=2^16 r=8 p=1: every guess at three answers needs 64 MB and about a second,
+  // where the first way lets one machine try millions. Plain JS on purpose: the same everywhere, also
+  // on a page without WebCrypto. It gives way to the screen every few milliseconds and says how far it is.
+  const SLOW = { N: 65536, r: 8, salt: "eus.identity/2" };
+  async function hmac(key, msg) {
+    const k = key.length > 64 ? await U.sha256(key) : key, a = new Uint8Array(64 + msg.length).fill(0x36, 0, 64), b = new Uint8Array(96).fill(0x5c, 0, 64);
+    for (let i = 0; i < k.length; i++) { a[i] ^= k[i]; b[i] ^= k[i]; }
+    a.set(msg, 64); b.set(await U.sha256(a), 64); return U.sha256(b);
+  }
+  async function stretch(pw, salt, len) { // PBKDF2-HMAC-SHA256, one round
+    const out = new Uint8Array(len), m = new Uint8Array(salt.length + 4); m.set(salt);
+    for (let i = 1, at = 0; at < len; i++, at += 32) { new DataView(m.buffer).setUint32(salt.length, i); out.set((await hmac(pw, m)).subarray(0, Math.min(32, len - at)), at); }
+    return out;
+  }
+  async function scrypt(pw, salt, len, N, r, onStep) {
+    const W = 32 * r, B = await stretch(pw, salt, W * 4), dv = new DataView(B.buffer), X = new Uint32Array(W), Y = new Uint32Array(W), V = new Uint32Array(N * W), T = new Uint32Array(16);
+    for (let i = 0; i < W; i++) X[i] = dv.getUint32(i * 4, true);
+    const mix = () => {
+      T.set(X.subarray(W - 16, W));
+      for (let b = 0; b < 2 * r; b++) {
+        const at = b * 16; for (let i = 0; i < 16; i++) T[i] ^= X[at + i];
+        let x0 = T[0], x1 = T[1], x2 = T[2], x3 = T[3], x4 = T[4], x5 = T[5], x6 = T[6], x7 = T[7], x8 = T[8], x9 = T[9], xa = T[10], xb = T[11], xc = T[12], xd = T[13], xe = T[14], xf = T[15], t;
+        for (let i = 0; i < 4; i++) {
+          t = x0 + xc | 0; x4 ^= t << 7 | t >>> 25; t = x4 + x0 | 0; x8 ^= t << 9 | t >>> 23; t = x8 + x4 | 0; xc ^= t << 13 | t >>> 19; t = xc + x8 | 0; x0 ^= t << 18 | t >>> 14;
+          t = x5 + x1 | 0; x9 ^= t << 7 | t >>> 25; t = x9 + x5 | 0; xd ^= t << 9 | t >>> 23; t = xd + x9 | 0; x1 ^= t << 13 | t >>> 19; t = x1 + xd | 0; x5 ^= t << 18 | t >>> 14;
+          t = xa + x6 | 0; xe ^= t << 7 | t >>> 25; t = xe + xa | 0; x2 ^= t << 9 | t >>> 23; t = x2 + xe | 0; x6 ^= t << 13 | t >>> 19; t = x6 + x2 | 0; xa ^= t << 18 | t >>> 14;
+          t = xf + xb | 0; x3 ^= t << 7 | t >>> 25; t = x3 + xf | 0; x7 ^= t << 9 | t >>> 23; t = x7 + x3 | 0; xb ^= t << 13 | t >>> 19; t = xb + x7 | 0; xf ^= t << 18 | t >>> 14;
+          t = x0 + x3 | 0; x1 ^= t << 7 | t >>> 25; t = x1 + x0 | 0; x2 ^= t << 9 | t >>> 23; t = x2 + x1 | 0; x3 ^= t << 13 | t >>> 19; t = x3 + x2 | 0; x0 ^= t << 18 | t >>> 14;
+          t = x5 + x4 | 0; x6 ^= t << 7 | t >>> 25; t = x6 + x5 | 0; x7 ^= t << 9 | t >>> 23; t = x7 + x6 | 0; x4 ^= t << 13 | t >>> 19; t = x4 + x7 | 0; x5 ^= t << 18 | t >>> 14;
+          t = xa + x9 | 0; xb ^= t << 7 | t >>> 25; t = xb + xa | 0; x8 ^= t << 9 | t >>> 23; t = x8 + xb | 0; x9 ^= t << 13 | t >>> 19; t = x9 + x8 | 0; xa ^= t << 18 | t >>> 14;
+          t = xf + xe | 0; xc ^= t << 7 | t >>> 25; t = xc + xf | 0; xd ^= t << 9 | t >>> 23; t = xd + xc | 0; xe ^= t << 13 | t >>> 19; t = xe + xd | 0; xf ^= t << 18 | t >>> 14;
+        }
+        T[0] += x0; T[1] += x1; T[2] += x2; T[3] += x3; T[4] += x4; T[5] += x5; T[6] += x6; T[7] += x7; T[8] += x8; T[9] += x9; T[10] += xa; T[11] += xb; T[12] += xc; T[13] += xd; T[14] += xe; T[15] += xf;
+        Y.set(T, ((b & 1) * r + (b >> 1)) * 16);
+      }
+      X.set(Y);
+    };
+    const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()); let t = now();
+    const rest = async (done) => { if (now() - t < 12) return; if (onStep) onStep(done); await new Promise((f) => setTimeout(f, 0)); t = now(); };
+    for (let i = 0; i < N; i++) { V.set(X, i * W); mix(); if (!(i & 63)) await rest(i / N / 2); }
+    for (let i = 0; i < N; i++) { const j = (X[W - 16] & (N - 1)) * W; for (let q = 0; q < W; q++) X[q] ^= V[j + q]; mix(); if (!(i & 63)) await rest(0.5 + i / N / 2); }
+    V.fill(0); for (let i = 0; i < W; i++) dv.setUint32(i * 4, X[i], true);
+    const out = await stretch(pw, B, len); B.fill(0); X.fill(0); Y.fill(0); if (onStep) onStep(1); return out;
+  }
+
+  /** o: { v: 1 | 2, onStep(0..1) }. Without `v` it is the first way, as every identity before was made. */
+  async function derive(answers, traceid, o) {
     if (!Array.isArray(answers) || answers.length !== 3) throw new Error("identity requires 3 answers");
     if (!fold(answers[0]) || !fold(answers[1]) || !String(answers[2] ?? ""))
       throw new Error("identity requires 3 non-empty answers");
-    const seed = await U.sha256(U.utf8(normalize(answers)));
+    const said = U.utf8(normalize(answers)), seed = o && o.v === 2 ? await scrypt(said, U.utf8(SLOW.salt), 32, SLOW.N, SLOW.r, o.onStep) : await U.sha256(said);
     const kp = await ed25519.keypairFromSeed(seed);
     const tid = String(traceid || "").trim();
     if (!tid) throw new Error("identity needs traceid");
     return new Identity(kp.seed, kp.pub, tid);
+  }
+
+  /** The identity these answers open, whichever way it was made; null when neither is the one meant. */
+  async function deriveFor(answers, traceid, isIt, onStep) {
+    for (const v of [1, 2]) { const id = await derive(answers, traceid, { v, onStep }); if (isIt(id)) return id; Identity.wipe(id); }
+    return null;
   }
 
   // Identity file secret stays in this module. Apps and ops RPC never receive sk.
@@ -153,7 +206,7 @@
   }
 
   window.LT = Object.assign(window.LT, {
-    Identity, deriveIdentity: derive,
+    Identity, deriveIdentity: derive, deriveFor, _scrypt: scrypt,
     identityFileOp,
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/identity.js", __lt_core_identity);

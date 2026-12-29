@@ -89,7 +89,7 @@
     for (const rel of (window.LT && LT.RUNTIME_MODULES) || []) {
       await pinFile(db, root, rel, sys.concat(rel.split("/")), { kind: "sys-code" });
     }
-    await pinApp(db, root, "hub/poc/worldtalk.js");
+    await pinApp(db, root, "hub/worldtalk.js");
     const dash = await pinApp(db, root, "hub/engine/port/foundation.js", {
       kind: "app", name: "foundation", description: DASH_ABOUT, icon: ".icon",
     });

@@ -1240,7 +1240,7 @@ async function openThread(key, peer) {
     try { await call("chat", { key, text, to: peer }); draw(); } catch (e) { fail(e); }
   };
   sh.querySelector("#ag-say-go").onclick = send;
-  sh.querySelector("#ag-wt").onclick = () => kernel.call("shell.open", [["hub", "poc", "worldtalk"], { cmd: "chat", arg: peer.pub }]).catch(fail);
+  sh.querySelector("#ag-wt").onclick = () => kernel.call("shell.open", [["hub", "worldtalk"], { cmd: "chat", arg: peer.pub }]).catch(fail);
   sh.querySelector("#ag-say").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } };
   draw();
 }
@@ -1870,7 +1870,7 @@ container.addEventListener("click", async (e) => {
   }
   if (ds.act === "open") { e.stopPropagation(); return openIntent(ds.key); }
   if (ds.pre) return openThread(ds.pre, { pub: ds.prePub, tid: ds.preTid });
-  if (ds.wt) return kernel.call("shell.open", [["hub", "poc", "worldtalk"], { cmd: "chat", arg: ds.wt }]).catch(fail);
+  if (ds.wt) return kernel.call("shell.open", [["hub", "worldtalk"], { cmd: "chat", arg: ds.wt }]).catch(fail);
   if (ds.del) return taskSheet({ ofKey: ds.del });
   if (ds.revise) {
     const text = String((await LT.ui.prompt(L("What should change?", "要改甚麼？", "要改什么？"), "")) || "").trim();

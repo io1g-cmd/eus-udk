@@ -344,7 +344,7 @@ try {
   }), "login footer is gone after unlock");
   await desk.p.evaluate(() => window.kernel.call("shell.open", [["hub", "engine", "knowledge"], { title: "Knowledge" }]));
   await desk.p.waitForTimeout(1800);
-  await desk.p.evaluate(() => window.kernel.call("shell.open", [["hub", "poc", "worldtalk"], { title: "WorldTalk" }]));
+  await desk.p.evaluate(() => window.kernel.call("shell.open", [["hub", "worldtalk"], { title: "WorldTalk" }]));
   await desk.p.waitForTimeout(1800);
   ok(/Chats/.test(await frameText(desk.p, "worldtalk")), "WorldTalk rendered on the stage before floating");
   await desk.p.evaluate(() => {
@@ -387,7 +387,7 @@ try {
   const phone = await guest(390, 844);
   await phone.p.evaluate(() => window.kernel.call("shell.open", [["hub", "engine", "knowledge"], { title: "Knowledge" }]));
   await phone.p.waitForTimeout(1600);
-  await phone.p.evaluate(() => window.kernel.call("shell.open", [["hub", "poc", "worldtalk"], { title: "WorldTalk", window: true }]));
+  await phone.p.evaluate(() => window.kernel.call("shell.open", [["hub", "worldtalk"], { title: "WorldTalk", window: true }]));
   await phone.p.locator(".sh-pane.float").waitFor();
   await phone.p.waitForTimeout(800);
   ok((await phone.p.locator(".sh-pane.float").count()) === 1, "phone shows a single PiP over the stage app");

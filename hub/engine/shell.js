@@ -1014,8 +1014,14 @@ function clipName(raw, max = 14) {
   const tail = Math.max(3, max - 1 - head);
   return t.slice(0, head) + "…" + t.slice(-tail);
 }
+/** What a window is called: a program by the name the menu uses, a file by its own. */
+function nameIn(title, path) {
+  const leaf = (path && path[path.length - 1]) || "", raw = String(title || leaf), i = raw.indexOf(" · ");
+  if (i > 0) { const prog = raw.slice(0, i); return shown(prog, [prog]) + raw.slice(i); }
+  return !title || raw.toLowerCase() === leaf.toLowerCase() ? shown(leaf, path) : shown(raw, path);
+}
 function tabLabel(title, path) {
-  return clipName(title || (path && path[path.length - 1]) || "app", 14);
+  return clipName(nameIn(title, path) || "app", 14);
 }
 // The same signed .icon Hub shows (pkg.icon), cached per path; the grid glyph stands in until it lands.
 const ICON_TTL_MS = 10 * 60 * 1000;
@@ -1647,7 +1653,7 @@ function paintTabs() {
     el.className = "sh-tab" + (front && s.id === front.id && !s.minimized ? " on" : "") + (s.minimized ? " min" : "") + (el.classList.contains("drag") ? " drag" : "");
     el.style.width = w + "px";
     el.title = "/" + (s.path || []).join("/");
-    const html = `${icoHtml(!s.suspended || kernel.live(s.path), s.path)}<span class="nm">${clipName(s.title || (s.path && s.path[s.path.length - 1]), Math.max(8, Math.floor(w / 8)))}</span>`;
+    const html = `${icoHtml(!s.suspended || kernel.live(s.path), s.path)}<span class="nm">${clipName(nameIn(s.title, s.path), Math.max(8, Math.floor(w / 8)))}</span>`;
     if (el._html !== html) { el._html = html; el.innerHTML = html; }
     if (tabsEl.children[i] !== el) tabsEl.insertBefore(el, tabsEl.children[i] || null);
   });
@@ -1750,7 +1756,7 @@ function raiseFloat(s) {
 function syncFloatChrome(s) {
   if (!s || !s.bar) return;
   const nm = s.bar.querySelector(".nm");
-  if (nm) nm.textContent = shown(s.title, s.path);
+  if (nm) nm.textContent = nameIn(s.title, s.path);
   const big = s.bar.querySelector("[data-a=big]");
   if (big) {
     big.textContent = s.big ? "❐" : "□";

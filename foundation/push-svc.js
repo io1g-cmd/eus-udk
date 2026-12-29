@@ -371,7 +371,7 @@ function createPushService(opts) {
     if (!access) return { status: 0, reason: "noop" };
     const title = String(fromTid || "").slice(0, 80) || from.slice(0, 8);
     const text = kind === "call" ? "Incoming call" : "New message";
-    const open = { path: ["hub", "poc", "worldtalk"], cmd: kind === "call" ? "call" : "chat", arg: from };
+    const open = { path: ["hub", "worldtalk"], cmd: kind === "call" ? "call" : "chat", arg: from };
     const payload = {
       message: {
         token: rec.token,
@@ -416,7 +416,7 @@ function createPushService(opts) {
         category: "wake",
         "thread-id": from.slice(0, 16),
       },
-      open: { path: ["hub", "poc", "worldtalk"], cmd: kind === "call" ? "call" : "chat", arg: from },
+      open: { path: ["hub", "worldtalk"], cmd: kind === "call" ? "call" : "chat", arg: from },
     };
     const res = await request({
       url: host + "/3/device/" + rec.token,

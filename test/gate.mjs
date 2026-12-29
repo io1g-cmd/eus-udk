@@ -17,7 +17,7 @@ try {
   const c1 = await b.newContext({ locale: "en-US" }), p = await c1.newPage(), errs = []; p.on("pageerror", (e) => { if (!/regular expression flags/.test(e.message)) errs.push(e.message); }); await p.goto(url);
   await p.fill("#q1", " Grand-ma May "); await p.press("#q1", "Enter"); ok(await p.evaluate(() => document.activeElement.id) === "q2", "Enter goes on to the next question");
   await p.fill("#q2", "The Blue Pier"); await p.fill("#q3", "Tide 7!"); await p.fill("#tid", "fong@home"); ok(await p.getAttribute("#gate", "data-ready") === "1", "three answers light the button"); await p.click("#go"); await skip(p); const a = await inside(p);
-  ok(a.pub === await p.evaluate(async () => (await LT.deriveIdentity(["grandmamay", "thebluepier", "Tide 7!"], "x@y")).pubHex), "the same three answers give the same key as always");
+  ok(a.pub === await p.evaluate(async () => (await LT.deriveIdentity(["grandmamay", "thebluepier", "Tide 7!"], "x@y", { v: 2 })).pubHex) && a.pub !== await p.evaluate(async () => (await LT.deriveIdentity(["grandmamay", "thebluepier", "Tide 7!"], "x@y")).pubHex), "a new identity is made the slow way, the same key every time");
   await p.reload(); const a2 = await inside(p); ok(a2.pub === a.pub, "opens by itself next time");
   await p.evaluate(() => LT.quitNow(kernel)); await p.waitForSelector("#g-who button"); ok(await p.locator("#g-who button").count() === 2, "after signing out: one person and a place for a new one");
   await p.locator("#g-who .add").click(); await p.click("#g-keep"); await skip(p); const k = await inside(p); ok(k.pub !== a.pub && /^guest-/.test(k.tid), "one press: a random key, inside at once");

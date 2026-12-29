@@ -5,6 +5,7 @@
   "description": "EUS (Electronic United System) — United Development Kit. Identity-first runtime where every program is signed text at a LineTree path.",
   "type": "module",
   "scripts": {
+    "desktop": "node scripts/desktop.mjs",
     "test": "node test/run-all.mjs",
     "test:all": "node test/run-all.mjs",
     "test:ci": "node test/run-all.mjs",

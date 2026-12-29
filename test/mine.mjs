@@ -534,9 +534,9 @@ async function main() {
   const movedOnConsole = [];
   const offP = phone._svc.get("mine").on((ev) => { if (ev.t === "move") movedOnPhone.push(ev); });
   const offC = consoleDev._svc.get("mine").on((ev) => { if (ev.t === "move") movedOnConsole.push(ev); });
-  await laptop.call("mine.move", { to: "dphone", open: { path: ["hub", "poc", "worldtalk"], target: { thread: bob.id.pubHex } } });
+  await laptop.call("mine.move", { to: "dphone", open: { path: ["hub", "worldtalk"], target: { thread: bob.id.pubHex } } });
   ok(await until(() => movedOnPhone.length === 1, 2000), "mine.move delivered to target device via mine.on event 'mine'");
-  ok(movedOnPhone[0].from === "dlaptop" && movedOnPhone[0].open.path.join("/") === "hub/poc/worldtalk" && movedOnPhone[0].open.target.thread === bob.id.pubHex,
+  ok(movedOnPhone[0].from === "dlaptop" && movedOnPhone[0].open.path.join("/") === "hub/worldtalk" && movedOnPhone[0].open.target.thread === bob.id.pubHex,
     "mine.move carries from + open:{path,target}");
   await sleep(250);
   ok(movedOnConsole.length === 0, "mine.move does not fire on non-target device");

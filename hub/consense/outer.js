@@ -89,6 +89,16 @@ LT.registerApp("consense/outer", function (kernel, LT, target) {
       }
       await paint();
     },
+    /** From where I pay: the side door, for someone who can only be reached outside. Nothing is carried
+     *  over; each thing is said again and the address is read back, since nothing here can be undone. */
+    async pay(ctx, pub) {
+      const { esc, zh, sheet, fail, link } = ctx, call = (n, p) => kernel.call("outer." + n, p), title = zh("To an outside address", "送到外部位址", "送到外部地址");
+      const [ac, nets, ppl] = await Promise.all([call("accounts"), call("nets"), call("contacts").catch(() => [])]), mine = ac.accounts || [], on = nets.filter((n) => n.enabled), known = (ppl || []).find((x) => x.pub === pub && x.verified && x.address), lack = !mine.length ? zh("No outer key yet", "尚未建立對外鑰匙", "尚未建立对外钥匙") : !on.length ? zh("No outside network is on", "沒有開啟任何外部網絡", "没有开启任何外部网络") : "";
+      if (lack) { const s = sheet(title, `<p style="margin:0 0 14px;color:var(--lt-muted)">${esc(lack)}</p><button type="button" class="cs-b" style="width:100%">${esc(zh("Outer key", "對外鑰匙", "对外钥匙"))}</button>`); s.el.querySelector("button").onclick = () => { s.close(); ctx.go("outer"); }; return; }
+      const sel = (n, l, os) => `<label style="font-size:14px;color:var(--lt-muted)">${esc(l)}<select class="cs-in" name="${n}" required style="margin-top:4px;color:var(--lt-text)">${os.length > 1 ? '<option value="">…</option>' : ""}${os.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("")}</select></label>`, inp = (n, l, x) => `<label style="font-size:14px;color:var(--lt-muted)">${esc(l)}<input class="cs-in" name="${n}" required autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:4px;color:var(--lt-text)" ${x || ""}></label>`;
+      const s = sheet(title, `<form style="display:grid;gap:12px"><p style="margin:0;color:var(--lt-muted);font-size:14px">${esc(zh("Outside EUS. The network there keeps its own fee, and what is sent cannot come back.", "在 EUS 以外。那邊的網絡會收取費用，送出後無法取回。", "在 EUS 以外。那边的网络会收取费用，送出后无法取回。"))}</p>${sel("k", zh("From", "由", "由"), mine.map((a) => [a.kind + ":" + (a.index || 0), a.address.slice(0, 6) + "…" + a.address.slice(-4)]))}${sel("net", zh("Network", "網絡", "网络"), on.map((n) => [n.id, n.name + " · " + n.unit]))}${inp("to", zh("To: address", "給：位址", "给：地址"), known ? `value="${esc(known.address)}" readonly` : "")}${inp("am", zh("Amount", "數量", "数量"), 'inputmode="decimal"')}${inp("end", zh("Last four of the address", "位址的最後四個字", "地址的最后四个字"), 'maxlength="4"')}<button class="cs-b">${esc(zh("Next", "下一步", "下一步"))}</button></form>`), f = s.el.querySelector("form");
+      f.onsubmit = async (e) => { e.preventDefault(); const v = f.elements, to = v.to.value.trim(), b = f.querySelector("button"), [kind, index] = v.k.value.split(":"); if (to.slice(-4).toLowerCase() !== v.end.value.trim().toLowerCase()) { v.end.value = ""; v.end.focus(); return; } b.disabled = true; try { await call("send", { net: v.net.value, kind, index: +index, to, amount: v.am.value.trim().replace(",", "."), contactPub: known ? pub : undefined }); s.close(); ctx.toast(zh("Sent. Kept in the outer key's records.", "已送出，紀錄在對外鑰匙。", "已送出，记录在对外钥匙。")); } catch (x) { b.disabled = false; fail(x); } };
+    },
     unmount() { for (const f of offs) { try { f(); } catch {} } offs = []; },
   };
 });

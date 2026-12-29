@@ -41,7 +41,7 @@ function walk(dir, out) {
   }
 }
 const { readdirSync, statSync } = await import("fs");
-const coreFiles = ["kernel.js", "index.html", "hub/engine/shell.js", "hub/poc/worldtalk.js"];
+const coreFiles = ["kernel.js", "index.html", "hub/engine/shell.js", "hub/worldtalk.js"];
 for (const dir of ["core", "net", "sys"]) walk(join(root, dir), coreFiles);
 function residue(text) {
   return String(text)

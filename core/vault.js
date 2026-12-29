@@ -257,10 +257,9 @@
       });
     }
     static async proveAnswers(identity, answers) {
-      const id = await window.LT.deriveIdentity(answers, identity.traceid);
-      const ok = !!id && id.pubHex === identity.pubHex && sameBytes(id.seed, identity.seed);
+      const id = await window.LT.deriveFor(answers, identity.traceid, (x) => x.pubHex === identity.pubHex && sameBytes(x.seed, identity.seed));
       window.LT.Identity.wipe(id);
-      if (!ok) throw new Error("answers are a different identity");
+      if (!id) throw new Error("answers are a different identity");
     }
     static async openInteractive(suffix, opts) {
       opts = opts || {};
@@ -281,9 +280,8 @@
       if (!answers || answers.some((s) => !String(s || "").trim())) throw new Error("need answers");
       const tid = String(v.tid || opts.tid || "").trim();
       if (!tid) throw new Error("need traceid");
-      const id = await window.LT.deriveIdentity(answers, tid);
-      if (Vault.suffix(id) !== suffix) {
-        window.LT.Identity.wipe(id);
+      const id = await window.LT.deriveFor(answers, tid, (x) => Vault.suffix(x) === suffix, opts.onStep);
+      if (!id) {
         throw new Error("answers are a different identity");
       }
       return id;

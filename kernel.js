@@ -112,6 +112,7 @@
       if (window.LT.Round) await window.LT.Round.mount(k);
       if (window.LT.Layer) await window.LT.Layer.mount(k);
       if (window.LT.Relation) window.LT.Relation.mount(k);
+      if (window.LT.Action) window.LT.Action.mount(k);
       if (window.LT.Sense) window.LT.Sense.mount(k);
       if (window.LT.About) window.LT.About.mount(k);
       if (window.LT.Like) await window.LT.Like.mount(k);
@@ -719,7 +720,13 @@
         seen.add(key); out.push(row);
       }
       if (touched) await this.writeConfigPart("install", out);
-      for (const [old] of LT.MOVED) {
+      for (const [old, now] of LT.MOVED) {
+        // What it kept on this device, and what I allowed it, go along.
+        for (const pre of [["app"], ["os", "perm"], ["os", "audit"]]) for (const key of new Set([[...pre, ...old].join("\n"), ...((await this.local.keys([...pre, ...old]).catch(() => [])) || [])])) {
+          const p = String(key).split("\n"), at = pre.length; if (!old.every((x, i) => p[at + i] === x) || (await this.local.get(p).catch(() => null)) == null) continue;
+          const to = [...pre, ...now, ...p.slice(at + old.length)]; if ((await this.local.get(to).catch(() => null)) == null) await this.local.set(to, await this.local.get(p));
+          await this.local.del(p).catch(() => {});
+        }
         const mine = [];
         await this.ledger.each(old.join("\n"), (c) => { if (c.hash && c.pub === this.id.pubHex) mine.push(String(c.path).split("\n")); });
         for (const p of mine) if (old.every((x, i) => p[i] === x)) await this.db.remove(p).catch(() => {});

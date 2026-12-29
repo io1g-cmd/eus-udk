@@ -6,7 +6,7 @@ import { fileURLToPath } from "url";
 import { chromium } from "../tools/node_modules/playwright/index.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const src = readFileSync(join(root, "hub/poc/worldtalk.js"), "utf8");
+const src = readFileSync(join(root, "hub/worldtalk.js"), "utf8");
 const shotDir = "/tmp/wt-ext/shots";
 mkdirSync(shotDir, { recursive: true });
 let pass = 0, fail = 0;
@@ -35,7 +35,7 @@ function extractFn(text, name) {
   }
   throw new Error("unclosed " + name);
 }
-const actions = (0, eval)("(" + extractFn(src, "__wt_actions") + ")")();
+const actSrc = readFileSync(join(root, "core/action.js"), "utf8"), actions = (0, eval)("(" + extractFn(actSrc, "__chat_actions") + ")")();
 const desk = (0, eval)("(" + extractFn(src, "__wt_desk") + ")")();
 const sketch = { id: "sketchpad", label: "Sketch pad", icon: "✎", scope: "group", open: { path: ["hub", "sketch"], cmd: "share" } };
 const ping = { id: "ping", label: "Ping", icon: "✦", scope: "direct", open: { path: ["hub", "ping"], cmd: "go" } };
@@ -78,7 +78,7 @@ await page.exposeFunction("wtBusPost", async (row) => {
 });
 try {
   await page.goto(origin);
-  await page.evaluate(({ src, A, B }) => {
+  await page.evaluate(({ src, actSrc, A, B }) => {
     const json = new Map();
     json.set(["profile", "ann", A, "config", "worldtalk"].join("\n"), {
       seededMe: true,
@@ -98,7 +98,7 @@ try {
     LT.registerApp = (n, fn) => { window.__app = fn; };
     (0, eval)(src);
     const menu = [
-      { name: "worldtalk", path: ["hub", "poc", "worldtalk"], shelf: [] },
+      { name: "worldtalk", path: ["hub", "worldtalk"], shelf: [] },
       { name: "agents", path: ["hub", "poc", "agents"], shelf: [] },
       { name: "market", path: ["hub", "poc", "market"], shelf: [] },
       { name: "library", path: ["hub", "library"], shelf: ["Engineers and Systems"] },
@@ -169,10 +169,11 @@ try {
       },
       ledger: { childrenOf: async () => [] },
     };
+    (0, eval)(actSrc); LT.Action.mount(kernel); const base = kernel.call; kernel.call = async (ref, arg) => { const [ns, m] = String(ref).split("."); if (ns === "action") { (window.__calls = window.__calls || []).push(ref); return window.__svc.action[m](arg); } return base(ref, arg); };
     window.__kernel = kernel;
     document.body.innerHTML = '<div id="app" style="width:390px;height:844px;position:relative"></div>';
     window.__app(kernel, document.getElementById("app"), LT);
-  }, { src, A, B });
+  }, { src, actSrc, A, B });
   await page.waitForSelector(".wt-row", { timeout: 8000 });
   await page.locator(".wt-row[data-pub='" + B + "']").click();
   ok(!(await page.evaluate(() => (window.__calls || []).includes("remote.share"))), "remote.go waits for the share button");
