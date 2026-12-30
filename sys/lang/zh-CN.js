@@ -1,0 +1,1 @@
+LT.langPack('zh-CN', {});

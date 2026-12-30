@@ -1,0 +1,1215 @@
+<!doctype html>
+<!-- Unsigned bootrom only (open IDB / derive identity). Mission: best cold preload under
+     file:// · CSP · domain policies → seed into hub/sys once. Every unlock runs signed-tree
+     consensus (not this page's files). reloadSystem() re-applies signed RUNTIME_MODULES. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>EUS</title>
+<style>
+  html,body{height:100%;margin:0;background:var(--lt-bg,#eef1f4);color:var(--lt-text,#1c1f24);font:15px -apple-system,"Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  /* Inputs at 16px+ never make mobile browsers zoom the page on focus. */
+  input,select,textarea{font-size:16px}
+  :where(select,input:not([type=checkbox],[type=radio],[type=range])){box-sizing:border-box;width:100%;background:var(--lt-surface-2,#f4f6f9);color:inherit;border:1.5px solid transparent;border-radius:12px;padding:12px 14px}
+  :where(button){background:var(--lt-accent,#1a73e8);color:#fff;border:0;border-radius:12px;padding:13px 14px;cursor:pointer;font-weight:700;font-size:15px}
+  /* The entrance: before dawn. Three remembered things are three lights; opening is daybreak.
+     One layout, any screen: a phone stacks, a desk centres, a dashboard as wide as a car lies flat. */
+  body:has(#gate:not([style*="none"])){background:#070b16;overflow:hidden}
+  #gate{--ink:#eef3fb;--mute:#9fb0c9;--line:rgba(190,212,245,.2);--fill:rgba(160,190,235,.09);--sun:#ffc27a;--sea:#6fe3d4;color-scheme:dark;position:fixed;inset:0;z-index:5;box-sizing:border-box;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);color:var(--ink);font:500 clamp(16px,calc(.55vw + .75vh + 3px),27px)/1.4 var(--lt-font,system-ui,sans-serif);overflow:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);background:radial-gradient(90% 60% at 50% 108%,rgba(255,170,96,calc(.1 + .17*var(--lit,0))) 0%,rgba(98,120,205,calc(.12 + .07*var(--lit,0))) 38%,transparent 74%),linear-gradient(#070b16,#0d1428 62%,#17203c);transition:opacity .55s ease}
+  #gate *{box-sizing:border-box}
+  #gate button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;border-radius:.9em;padding:0;-webkit-tap-highlight-color:transparent}
+  #gate :focus-visible{outline:3px solid var(--sea);outline-offset:3px}
+  #gate.dawn{opacity:0;pointer-events:none}#gate.dawn .g-sun{transform:translate(-50%,0) scale(7)}
+  .g-sun{position:absolute;left:50%;bottom:-34vmin;width:60vmin;height:60vmin;border-radius:50%;transform:translate(-50%,calc(26vmin - 9vmin*var(--lit,0)));background:radial-gradient(circle,#fff3df 0%,#ffd9a0 22%,rgba(255,176,104,.35) 46%,transparent 70%);opacity:calc(.12 + .24*var(--lit,0));transition:transform .8s cubic-bezier(.2,.7,.2,1),opacity .7s;pointer-events:none}
+  #gate[data-busy="1"]:not(.dawn) .g-sun{opacity:.1}@keyframes g-breathe{50%{opacity:.9}}
+  #old-wrap{display:none}#gate.typed[data-view=new] #old-wrap{display:flex}
+  #g-rings{position:fixed;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;opacity:0;transition:opacity .35s}#gate[data-busy="1"] #g-rings{opacity:1}#gate[data-busy="1"] :is(.g-main,.g-foot,.g-brand){opacity:0;transition:opacity .35s;pointer-events:none}
+  .g-brand{position:relative;display:flex;align-items:center;gap:.7em;padding:1em 1.2em .4em;min-width:0}
+  .g-brand b{font-weight:700;letter-spacing:.14em}.g-brand span{flex:1}
+  #gate .g-ic{display:inline-flex;align-items:center;gap:.5em;min-height:44px;padding:0 .8em;border-radius:22px;color:var(--mute);font-size:.86em}
+  .g-ic svg{width:1.3em;height:1.3em}
+  .g-main{position:relative;min-height:0;overflow:auto;display:grid;grid-auto-rows:max-content;grid-template-columns:minmax(0,1fr);align-content:safe center;justify-items:center;padding:.2em 1.2em .6em;scrollbar-width:none}
+  .g-main h1{margin:0 0 .75em;font-size:1.5em;line-height:1.22;font-weight:600;letter-spacing:-.01em;text-align:center;text-wrap:balance}
+  .g-who{display:flex;gap:.6em;max-width:100%;overflow-x:auto;scroll-snap-type:x proximity;padding:.5em .3em 1em;scrollbar-width:none}
+  #gate .g-who button{flex:none;width:7.2em;padding:.7em .3em;scroll-snap-align:center;display:grid;justify-items:center;gap:.5em;border-radius:1.3em;transition:background .15s}
+  #gate .g-who button[aria-pressed=true]{background:var(--fill)}.g-who i{display:grid;place-items:center;width:4.4em;height:4.4em;border-radius:50%;font-style:normal;color:#fff;box-shadow:0 0 0 3px transparent;transition:box-shadow .15s}.g-who i span{font-size:1.75em;font-weight:600}
+  .g-who button[aria-pressed=true] i{box-shadow:0 0 0 3px var(--sun)}.g-who b,.g-who small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.g-who b{font-weight:600}.g-who small{color:var(--mute);font-size:.8em}.g-who .add i{background:none!important;border:2px dashed var(--line);color:var(--mute)}
+  .g-box{width:min(27em,100%);display:grid;gap:.7em}
+  #gate-new{display:grid;gap:.7em}
+  .g-f{position:relative;display:grid;gap:.1em;padding:.5em 1em .35em 2.6em;border:1.5px solid var(--line);border-radius:1.15em;background:var(--fill);transition:border-color .2s,background .2s,box-shadow .2s;cursor:text}
+  .g-f:focus-within{border-color:rgba(255,194,122,.75);background:rgba(160,190,235,.15);box-shadow:0 0 2.2em -.6em rgba(255,194,122,.5)}
+  .g-f::before{content:"";position:absolute;left:1.05em;top:.86em;width:.75em;height:.75em;border-radius:50%;border:2px solid var(--mute);transition:.3s}.g-f.lit::before{background:var(--sun);border-color:var(--sun);box-shadow:0 0 1em .15em rgba(255,194,122,.75)}
+  .g-f>span{font-weight:600}.g-f small{color:var(--mute);font-size:.8em;max-height:0;opacity:0;overflow:hidden;transition:max-height .25s,opacity .25s}.g-f:focus-within small{max-height:4em;opacity:1}
+  #gate input:not([type=checkbox]),#gate select{width:100%;min-width:0;background:none;border:0;outline:0;color:inherit;font:inherit;font-size:max(16px,1.06em);padding:.12em 0;border-radius:.4em}#gate ::placeholder{color:var(--mute);opacity:.65}
+  #gate .g-eye{position:absolute;right:.4em;bottom:.3em;width:44px;height:44px;display:grid;place-items:center;color:var(--mute)}.g-eye svg{width:1.35em;height:1.35em}
+  #pin-wrap{display:grid;justify-items:center;gap:.8em}#gate #pin{width:9em;text-align:center;font-size:1.7em;letter-spacing:.35em;border-bottom:2px solid var(--line);border-radius:0}#gate #pin:focus{border-color:var(--sun)}
+  .g-pad{display:grid;grid-template-columns:repeat(3,4.2em);gap:.5em}#gate .g-pad button{height:2.7em;border-radius:1.55em;background:var(--fill);font-size:1.15em;font-weight:600}#gate .g-pad button:active{background:rgba(160,190,235,.28)}
+  #gate .g-go{position:relative;display:flex;align-items:center;justify-content:center;gap:.6em;width:100%;min-height:3.2em;border-radius:1.6em;font-weight:700;background:rgba(238,243,251,.14);transition:background .3s,color .3s}#gate[data-ready="1"] .g-go{background:#fff2dc;color:#1a1f2e}
+  #go:disabled{cursor:default;opacity:.85}#go .g-spin{display:none;width:1em;height:1em;border-radius:50%;border:2px solid rgba(120,130,150,.5);border-top-color:currentColor;flex:none}#go[aria-busy=true] .g-spin{display:block;animation:gspin .7s linear infinite}@keyframes gspin{to{transform:rotate(360deg)}}
+  .chk{display:flex;gap:.7em;align-items:center;min-height:40px;font-size:.88em;color:var(--mute);cursor:pointer}.chk input{width:1.35em;height:1.35em;margin:0;flex:none;accent-color:var(--sun)}
+  #err{color:#ff9d92;font-size:.9em}#err:empty,#import-clip-note:empty,#warn{display:none}#warn{border:1.5px solid rgba(255,194,122,.5);border-radius:1em;padding:.7em 1em;font-size:.9em;outline:none}#import-clip-note{margin:0;color:var(--mute);font-size:.8em}
+  .g-foot{position:relative;display:flex;flex-wrap:wrap;justify-content:center;gap:0 .3em;padding:.2em 1em .7em;color:var(--mute);font-size:.86em}#gate .g-foot button{min-height:44px;padding:0 .7em;color:var(--mute)}#gate .g-foot button:hover{color:var(--ink)}
+  .g-build{flex-basis:100%;margin:0;text-align:center;font-size:.72em;opacity:.7;pointer-events:none;user-select:none}.g-build[hidden]{display:none}
+  .g-sheet{position:absolute;inset:0;z-index:4;display:none;background:rgba(4,7,14,.6);align-items:flex-end;justify-content:center}.g-sheet.on{display:flex}
+  .g-sheet>div{width:min(32em,100%);max-height:88%;overflow:auto;padding:1.1em 1.2em calc(1.2em + env(safe-area-inset-bottom,0px));border-radius:1.6em 1.6em 0 0;background:#131b31;display:grid;gap:.6em;align-content:start}.g-sheet header{display:flex;align-items:center;justify-content:space-between}.g-sheet h2{margin:0;font-size:1.15em}.g-sheet h3{margin:.8em 0 0;font-size:.82em;font-weight:600;color:var(--mute)}
+  #gate .g-opt{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.1em .8em;align-items:center;width:100%;min-height:3.2em;padding:.5em 1em;text-align:left;border:1.5px solid var(--line);border-radius:1.1em}.g-opt[aria-pressed=true]{border-color:var(--sun)!important;background:var(--fill)!important}.g-opt u{width:.7em;height:.7em;border-radius:50%;background:var(--mute)}.g-opt u.y{background:#5fd38a}.g-opt u.n{background:#ff8f7f}.g-opt small{grid-column:2/4;color:var(--mute);font-size:.8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .g-row{display:flex;gap:.6em}#gate .g-row button,#gate .g-b{flex:1;min-height:3em;border:1.5px solid var(--line);border-radius:1.1em;font-weight:600;padding:0 1em}.g-in{border:1.5px solid var(--line)!important;border-radius:1em!important;padding:.6em .9em!important}#gate select option{color:#111}
+  #suzerain-panel{display:none;flex-direction:column;gap:.6em}#suzerain-map{height:200px;border-radius:1em;overflow:hidden;color:#111}
+  #gate[data-view=people] .g-box{grid-template-columns:auto auto;justify-content:center;gap:.5em 1.4em}#gate[data-view=people] .g-box>:not(.chk){grid-column:1/-1}#gate[data-view=people] .chk{order:3;font-size:.82em}#gate[data-view=people] #err,#gate[data-view=people] #warn{order:2}#gate[data-view=people] .g-who button{padding:.45em .3em;gap:.3em}#gate[data-view=people] #pin-wrap{gap:.55em}#gate[data-view=people] #gate-new{margin-bottom:.2em}#gate[data-view=people] .g-who i{width:3.8em;height:3.8em}#gate[data-view=people] h1{margin-bottom:.4em}.g-who{padding-bottom:.4em}
+  @media (hover:hover) and (pointer:fine){#gate:not(.far) .g-pad{display:none}}
+  /* wide: all of it at one glance */
+  @media (min-width:900px) and (min-aspect-ratio:5/4){#gate[data-view=new] .g-box{width:min(62em,96%);grid-template-columns:repeat(3,minmax(0,1fr))}#gate[data-view=new] #gate-new{display:contents}#gate[data-view=new] .g-box>div,#gate[data-view=new] .g-box>p{grid-column:1/-1;order:4}#gate[data-view=new] .g-f small{max-height:4em;opacity:1}#gate[data-view=new] #tid-wrap{order:1}#gate[data-view=new] #auto-wrap{order:2;justify-content:center}#gate[data-view=new] #go{order:3;align-self:center}#gate[data-view=people] #gate-new,#gate[data-view=people] .g-box{width:min(27em,100%)}.g-sheet{align-items:center}.g-sheet>div{border-radius:1.6em}}
+  /* a dashboard: very wide and not tall. Everything lies on one line of sight. */
+  @media (min-aspect-ratio:21/10) and (max-height:760px) and (min-width:760px){.g-brand{padding:.5em 1.2em 0}.g-main h1{font-size:1.25em;margin-bottom:.5em}.g-foot{padding:0 1em .3em;justify-content:flex-start}.g-build{flex-basis:auto;margin-left:auto;align-self:center}#gate[data-view=people] .g-main{grid-template-columns:auto auto;justify-content:center;align-items:center;align-content:center;column-gap:clamp(1.5em,5vw,6em)}#gate[data-view=people] h1{display:none}#gate[data-view=people] .g-who{max-width:52vw}#gate[data-view=people] .g-box{width:21em;gap:.4em}.g-pad{grid-template-columns:repeat(6,2.8em);gap:.4em}#gate .g-pad button{height:2.6em}#pin-wrap{gap:.5em}}
+  @media (min-aspect-ratio:21/10) and (max-height:760px) and (min-width:1300px){#gate[data-view=new] .g-box{width:min(84em,96%);grid-template-columns:repeat(4,minmax(0,1fr))}#gate[data-view=new] #tid-wrap{order:0}#gate[data-view=new] #auto-wrap{grid-column:1/3;justify-content:flex-start;padding-left:1em}#gate[data-view=new] #go{grid-column:3/5}}
+  @media (max-height:560px) and (max-width:899px){.g-main h1{font-size:1.2em;margin-bottom:.5em}.g-f{padding-top:.4em;padding-bottom:.3em}}
+  /* seen from a sofa, or touched while moving */
+  #gate.far{font-size:clamp(20px,calc(.8vw + 1.1vh + 4px),40px)}#gate.far .g-pad{grid-template-columns:repeat(6,3.2em)}#gate.far .g-pad button{height:2.6em}#gate.far .g-who i{width:3.6em;height:3.6em}
+  @media (pointer:coarse) and (min-width:1100px){#gate{font-size:clamp(19px,calc(.7vw + .9vh + 3px),32px)}}
+  @media (prefers-reduced-motion:reduce){#gate,#gate *{transition:none!important;animation:none!important}}
+  @media (prefers-contrast:more){#gate{--mute:#d6e0ef;--line:rgba(230,240,255,.65)}}
+  button.secondary{background:transparent}
+  #root{height:100%}
+</style>
+</head>
+<body>
+<div id="gate" data-view="new">
+  <div class="g-sun" aria-hidden="true"></div><canvas id="g-rings" aria-hidden="true"></canvas>
+  <header class="g-brand"><b>EUS</b><span></span><button type="button" class="g-ic" id="g-lang"></button><button type="button" class="g-ic" id="g-net"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 2.500 3 14.500 0 17M12 3.500c-3 2.500-3 14.500 0 17"/></svg><span id="g-net-lab"></span></button></header>
+  <main class="g-main"><h1 id="g-title"></h1>
+    <div class="g-who" id="g-who" role="group"></div><select id="slot" hidden aria-hidden="true" tabindex="-1"></select>
+    <div class="g-box">
+      <div id="gate-new">
+        <label class="g-f"><span data-t="Someone you will never forget"></span><input id="q1" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference."></small></label>
+        <label class="g-f"><span data-t="Somewhere you will always know"></span><input id="q2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Or a memory, a place, a first love. Spaces, capitals and symbols make no difference."></small></label>
+        <label class="g-f"><span data-t="Password"></span><input id="q3" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="padding-right:44px"><small data-t="Exact: every character and capital counts. These three make your key; nobody keeps a copy."></small><button type="button" class="g-eye" data-eye="1" aria-label="Show"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="3"/></svg></button></label>
+        <label class="g-f" id="tid-wrap"><span data-t="What people call you"></span><input id="tid" placeholder="alex@home" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Friends find you by this address. Left empty, one is made."></small></label>
+      </div>
+      <div id="pin-wrap"><input id="pin" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN"><div class="g-pad" id="g-pad"></div></div>
+      <label id="gate-key-wrap" class="chk" style="display:none"><input type="checkbox" id="use-key"><span data-t="Open with my three answers"></span></label>
+      <label id="old-wrap" class="chk"><input type="checkbox" id="g-old"><span data-t="I made this identity before 2027"></span></label>
+      <label id="auto-wrap" class="chk"><input type="checkbox" id="auto"><span data-t="Open by itself on this device"></span></label>
+      <button id="go" class="g-go" type="button"><span class="g-spin" aria-hidden="true"></span><span id="go-lab">Create</span></button>
+      <div id="err" role="alert"></div>
+      <div id="warn" tabindex="0"></div>
+      <p id="import-clip-note"></p>
+    </div>
+  </main>
+  <footer class="g-foot">
+    <button id="g-once" type="button" data-t="Random, just this once"></button><button id="g-keep" type="button" data-t="Random, kept on this device"></button><button id="import-id" type="button" data-t="Import identity"></button><button id="drop" type="button" data-t="Remove from this device"></button>
+    <p id="g-build" class="g-build"></p>
+  </footer>
+  <div class="g-sheet" id="g-sheet"><div role="dialog" aria-modal="true" aria-labelledby="g-sheet-h"><header><h2 id="g-sheet-h"></h2><button type="button" class="g-ic" id="g-sheet-x" aria-label="Close">✕</button></header>
+    <div id="g-langs" style="display:grid;gap:.5em"></div>
+    <div id="g-netbox" style="display:grid;gap:.6em"><div id="g-nets" style="display:grid;gap:.5em"></div><input id="g-ws" class="g-in" placeholder="wss://" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" data-ta="Another server"><div class="g-row"><button type="button" id="g-net-add" data-t="Use this server"></button><button type="button" id="g-net-file" data-t="From a file"></button></div>
+      <div id="gate-from" style="display:grid;gap:.6em"><h3><span data-t="Region"></span> · <span id="from-coord"></span></h3><div class="g-row"><button id="suzerain-loc" type="button" data-t="Find it"></button><button id="suzerain-zone" type="button" data-t="Map"></button></div><div id="suzerain-panel"><div id="suzerain-map"></div></div><h3 data-t="Foundation"></h3><select id="suzerain" class="g-in" data-ta="Foundation"></select></div>
+    </div></div></div>
+</div>
+<div id="root" style="display:none"></div>
+
+<!-- seed first: registerSource/registerApp (dynamic cold pack; no bootpack.js file) -->
+<script src="sys/seed.js"></script>
+<script src="linetree.js"></script>
+<script src="sys/paths.js"></script>
+<script src="sys/theme.js"></script>
+<script src="core/util.js"></script>
+<script src="core/ed25519.js"></script>
+<script src="core/identity.js"></script>
+<script src="core/store.js"></script>
+<script src="core/local.js"></script>
+<script src="core/ledger.js"></script>
+<script src="core/audit.js"></script>
+<script src="core/trust.js"></script>
+<script src="core/carry.js"></script>
+<script src="core/seal.js"></script>
+<script src="core/pathdb.js"></script>
+<script src="core/node.js"></script>
+<script src="core/boot.js"></script>
+<script src="sys/lang.js"></script>
+<script src="core/vault.js"></script>
+<script src="core/restore.js"></script>
+<script src="core/wire.js"></script>
+<script src="core/ui.js"></script>
+<script src="core/camera.js"></script>
+<script src="core/sign.js"></script>
+<script src="vendor/qrcodegen.js"></script>
+<script src="core/qr.js"></script>
+<script src="core/gate.js"></script>
+<script src="core/sandbox.js"></script>
+<script src="core/mi.js"></script>
+<script src="core/topic.js"></script>
+<script src="core/media.js"></script>
+<script src="core/remote.js"></script>
+<script src="core/activity.js"></script>
+<script src="core/pkg.js"></script>
+<script src="core/trend.js"></script>
+<script src="core/market.js"></script>
+<script src="core/key.js"></script>
+<script src="core/rule.js"></script>
+<script src="core/bond.js"></script>
+<script src="vendor/noble-secp256k1-keccak.js"></script>
+<script src="core/outer.js"></script>
+<script src="core/outer-net.js"></script>
+<script src="core/matter.js"></script>
+<script src="core/round.js"></script>
+<script src="core/layer.js"></script>
+<script src="core/relation.js"></script>
+<script src="core/relate.js"></script>
+<script src="core/action.js"></script>
+<script src="core/sense.js"></script>
+<script src="core/about.js"></script>
+<script src="core/like.js"></script>
+<script src="core/devices.js"></script>
+<script src="core/mine.js"></script>
+<script src="core/mapkit.js"></script>
+<script src="core/place.js"></script>
+<script src="vendor/leaflet.js"></script>
+<script src="core/cli.js"></script>
+<!-- Cold preload stack (first seed only). Unlock evals signed hub/sys instead. -->
+<script src="net/native.js"></script>
+<script src="net/p2p.js"></script>
+<script src="net/greet.js"></script>
+<script src="net/live.js"></script>
+<script src="net/port.js"></script>
+<script src="kernel.js"></script>
+<script src="hub/engine/shell.js"></script>
+<script src="hub/engine/filer.js"></script>
+<script src="hub/engine/port.js"></script>
+<script src="hub/poc/contact.js"></script>
+<script src="hub/worldtalk.js"></script>
+<script src="hub/poc/message.js"></script>
+<script src="hub/engine/ops.js"></script>
+<script src="hub/engine/editor.js"></script>
+<script src="hub/engine/viewer.js"></script>
+<script src="hub/engine/mi.js"></script>
+<script src="hub/engine/key.js"></script>
+<script src="hub/hub.js"></script>
+<script src="hub/poc/agents.js"></script>
+<script src="hub/poc/market.js"></script>
+<script src="hub/engine/knowledge.js"></script>
+<!-- ConSense: launcher + child screen/part nodes. -->
+<script src="hub/consense.js"></script>
+<script src="hub/consense/home.js"></script>
+<script src="hub/consense/map.js"></script>
+<script src="hub/consense/case.js"></script>
+<script src="hub/consense/sense.js"></script>
+<script src="hub/consense/tree.js"></script>
+<script src="hub/consense/worth.js"></script>
+<script src="hub/consense/people.js"></script>
+<script src="hub/consense/field.js"></script>
+<script src="hub/consense/tie.js"></script>
+<script src="hub/consense/link.js"></script>
+<script src="hub/consense/table.js"></script>
+<script src="hub/consense/me.js"></script>
+<script src="hub/consense/setting.js"></script>
+<script src="hub/consense/guide.js"></script>
+<script src="hub/consense/about.js"></script>
+<script src="hub/consense/outer.js"></script>
+<!-- OEM cold file: symlink to EUSGlass/eus/hub/glass.js (tools/eus-pack.sh). inject.js self-signs on unlock; not a second EUS tree. -->
+<script src="hub/glass.js"></script>
+<script src="inject.js"></script>
+<script>
+LT._coldRan = new Set(Object.keys(LT.SOURCES || {}));
+
+const slotEl = document.getElementById("slot");
+const pinEl = document.getElementById("pin");
+const newEl = document.getElementById("gate-new");
+const goEl = document.getElementById("go");
+const gateEl = document.getElementById("gate");
+// The entrance speaks the device's language; English is the key of every phrase.
+const GATE_ZH = {
+  "Who is here?": ["是哪一位？", "是哪一位？"], "Three things you will always remember": ["三件你永遠記得的事", "三件你永远记得的事"], "Welcome back": ["歡迎回來", "欢迎回来"],
+  "Someone you will never forget": ["一個你忘不了的人", "一个你忘不了的人"], "Somewhere you will always know": ["一個你永遠認得的地方", "一个你永远认得的地方"], "Password": ["密碼", "密码"],
+  "Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference.": ["或信仰中的名字、守護者、任何你珍視的名字。空格、大小寫、符號都不影響。", "或信仰中的名字、守护者、任何你珍视的名字。空格、大小写、符号都不影响。"], "Or a memory, a place, a first love. Spaces, capitals and symbols make no difference.": ["或一段回憶、一個地方、初戀。空格、大小寫、符號都不影響。", "或一段回忆、一个地方、初恋。空格、大小写、符号都不影响。"],
+  "Exact: every character and capital counts. These three make your key; nobody keeps a copy.": ["必須完全一樣：每個字元、每個大小寫都算數。這三項生成你的鑰匙，沒有人留有副本。", "必须完全一样：每个字符、每个大小写都算数。这三项生成你的钥匙，没有人留有副本。"],
+  "What people call you": ["別人怎樣稱呼你", "别人怎样称呼你"], "Friends find you by this address. Left empty, one is made.": ["朋友用這個位址找到你。留空會自動產生。", "朋友用这个地址找到你。留空会自动产生。"],
+  "Open with my three answers": ["用三個答案開啟", "用三个答案打开"], "I made this identity before 2027": ["這個身份在 2027 年之前建立", "这个身份在 2027 年之前建立"], "Open by itself on this device": ["在這部裝置自動開啟", "在这部设备自动打开"], "Random, just this once": ["隨機身份，只用這次", "随机身份，只用这次"], "Random, kept on this device": ["隨機身份，留在這部裝置", "随机身份，留在这部设备"],
+  "Import identity": ["匯入身份", "导入身份"], "Remove from this device": ["從這部裝置移除", "从这部设备移除"], "Create": ["開始", "开始"], "Open": ["開啟", "打开"], "Unlock": ["解鎖", "解锁"], "Start": ["開啟", "打开"], "Creating your identity…": ["正在建立你的身份…", "正在建立你的身份…"], "Opening…": ["正在開啟…", "正在打开…"],
+  "New": ["新的人", "新的人"], "Opens at once": ["一按即開", "一按即开"], "Answers": ["三個答案", "三个答案"], "Sealed": ["已封存", "已封存"], "Network": ["網絡", "网络"], "Language": ["語言", "语言"], "Automatic": ["自動", "自动"], "Official": ["官方", "官方"], "Set on this device": ["這部裝置預設", "这部设备预设"], "From this link": ["來自這條連結", "来自这条链接"],
+  "Another server": ["另一個伺服器", "另一个服务器"], "Use this server": ["使用這個伺服器", "使用这个服务器"], "From a file": ["從檔案載入", "从文件载入"], "Region": ["地區", "地区"], "not set": ["未設定", "未设置"], "Find it": ["定位", "定位"], "Map": ["地圖", "地图"], "Foundation": ["基金會", "基金会"], "reached in": ["已連通", "已连通"], "not reached": ["未能連通", "未能连通"], "checking": ["檢查中", "检查中"],
+  "In identities made earlier: Father": ["較早建立的身份：父親", "较早建立的身份：父亲"], "In identities made earlier: Mother": ["較早建立的身份：母親", "较早建立的身份：母亲"], "Three answers, or press again for a random identity used once.": ["填三個答案，或再按一次，用只此一次的隨機身份。", "填三个答案，或再按一次，用只此一次的随机身份。"],
+};
+function gateLang() { try { return localStorage.getItem("eus-lang") || ""; } catch { return ""; } }
+function G(en) {
+  const z = GATE_ZH[en];
+  if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t(en, z && z[0], z && z[1]);
+  const l = String(gateLang() || (navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
+  if (l.startsWith("zh")) { if (z) return /cn|hans|sg/.test(l) ? z[1] : z[0]; }
+  return en;
+}
+function gateWords() {
+  for (const el of gateEl.querySelectorAll("[data-t]")) el.textContent = G(el.dataset.t);
+  for (const el of gateEl.querySelectorAll("[data-ta]")) el.setAttribute("aria-label", G(el.dataset.ta));
+  document.getElementById("g-lang").textContent = ((LT.Lang && LT.Lang.code && LT.Lang.code()) || gateLang() || navigator.language || "en").split("-")[0].toUpperCase();
+  document.getElementById("g-net-lab").textContent = LT._net && LT._net.pick ? LT._net.pick.name : "";
+}
+const dropEl = document.getElementById("drop");
+const errEl = document.getElementById("err");
+const useKeyEl = document.getElementById("use-key");
+const useKeyWrap = document.getElementById("gate-key-wrap");
+let packages = [];
+
+// Suzerain draft: memory only until a NEW identity is created (signed social.json once). Never on unlock.
+// 2026-10-22: default foundation control on create (map zone + legal foundation / optional import).
+// Seeding uses LT.FOUNDATION at create only; unlocking resets to the built-in home. Switching the
+// legal select back to GB clears an imported pub so the contact seed is not stuck on the import.
+(function suzerainMount() {
+  const HOME = { tid: LT.FOUNDATION.tid, pub: LT.FOUNDATION.pub };
+  LT._foundationHome = HOME;
+  const UK_FOUNDATION = "IWF + GIFCT — United Kingdom";
+  const LIST = [["GB", UK_FOUNDATION], ["+", "…"]];
+  const STEP = { lat: 180 / 800, lng: 360 / 1600 };
+  const sel = document.getElementById("suzerain");
+  const panelEl = document.getElementById("suzerain-panel");
+  const coordEl = document.getElementById("from-coord");
+  const mapEl = document.getElementById("suzerain-map");
+  let map, mesh, mark, hold = "";
+  const blank = () => ({ cc: "GB", name: "", zone: "", pub: "", tid: "" });
+  const draft = () => LT._fromDraft || blank();
+  const write = (row) => { LT._fromDraft = row; paintUi(row); };
+  function paintUi(row) {
+    const r = row || draft();
+    if (coordEl) coordEl.textContent = r.zone ? ("X" + r.zone.replace(".", " Y")) : G("not set");
+    if (sel && document.activeElement !== sel) sel.value = r.cc === "imp" ? "imp" : "GB";
+  }
+  LT.applyFoundationFromDraft = () => {
+    const r = draft();
+    const key = r.pub ? { tid: r.tid, pub: r.pub } : HOME;
+    LT.FOUNDATION = { tid: key.tid, pub: key.pub };
+  };
+  LT.resetFoundationHome = () => { LT.FOUNDATION = { tid: HOME.tid, pub: HOME.pub }; };
+  function parts(x, iy) {
+    const s = -90 + iy * STEP.lat, n = s + STEP.lat, w = -180 + x * STEP.lng, e = w + STEP.lng;
+    const A = (x + iy) % 2 === 0;
+    return {
+      t1: A ? [[n, w], [s, w], [s, e]] : [[n, e], [s, w], [s, e]],
+      t2: A ? [[n, w], [s, e], [n, e]] : [[n, w], [n, e], [s, w]],
+    };
+  }
+  function tone(x, iy, t) {
+    const A = (x + iy) % 2 === 0;
+    return A ? (t === 1 ? "#e74c3c" : "#3498db") : (t === 1 ? "#27ae60" : "#f39c12");
+  }
+  function at(lat, lng) {
+    const x = Math.max(0, Math.min(1599, Math.floor((lng + 180) / STEP.lng)));
+    const iy = Math.max(0, Math.min(799, Math.floor((lat + 90) / STEP.lat)));
+    const rx = (lng + 180) / STEP.lng - x, ry = (lat + 90) / STEP.lat - iy;
+    const A = (x + iy) % 2 === 0;
+    const t = (A ? ry < 1 - rx : ry < rx) ? 1 : 2;
+    return { x, y: iy * 2 + (t - 1), iy, t };
+  }
+  function drawMesh() {
+    if (!map) return;
+    if (mesh) { map.removeLayer(mesh); mesh = null; }
+    if (map.getZoom() < 8) return;
+    const b = map.getBounds();
+    if (b.getWest() > b.getEast()) return;
+    const x0 = Math.max(0, Math.floor((b.getWest() + 180) / STEP.lng));
+    const x1 = Math.min(1599, Math.ceil((b.getEast() + 180) / STEP.lng));
+    const y0 = Math.max(0, Math.floor((b.getSouth() + 90) / STEP.lat));
+    const y1 = Math.min(799, Math.ceil((b.getNorth() + 90) / STEP.lat));
+    const g = L.layerGroup();
+    let n = 0;
+    for (let iy = y0; iy <= y1 && n < 700; iy++) {
+      for (let x = x0; x <= x1 && n < 700; x++) {
+        const p = parts(x, iy);
+        L.polygon(p.t1, { color: tone(x, iy, 1), weight: 1, opacity: 0.8, fill: false }).addTo(g);
+        L.polygon(p.t2, { color: tone(x, iy, 2), weight: 1, opacity: 0.8, fill: false, dashArray: "3 3" }).addTo(g);
+        n += 2;
+      }
+    }
+    mesh = g; g.addTo(map);
+    if (mark) mark.bringToFront();
+  }
+  function show(g, fit) {
+    if (!map) return;
+    if (mark) map.removeLayer(mark);
+    const both = parts(g.x, g.iy);
+    const tri = g.t === 1 ? both.t1 : both.t2;
+    const c = tone(g.x, g.iy, g.t);
+    mark = L.polygon(tri, { color: c, weight: 5, opacity: 1, fillColor: c, fillOpacity: 0.18 }).addTo(map);
+    if (fit) map.fitBounds(L.latLngBounds(both.t1.concat(both.t2)), { padding: [20, 20], maxZoom: 10 });
+    else drawMesh();
+  }
+  function choose(lat, lng) {
+    const g = at(lat, lng);
+    write(Object.assign({}, draft(), { zone: g.x + "." + g.y }));
+    show(g, true);
+  }
+  function openMap() {
+    if (!window.L || !L.map) return;
+    if (panelEl.style.display === "flex") { panelEl.style.display = "none"; return; }
+    panelEl.style.display = "flex";
+    if (!document.getElementById("lt-mapkit-style") && L.__ltCss) {
+      const s = document.createElement("style"); s.id = "lt-mapkit-style"; s.textContent = L.__ltCss; document.head.appendChild(s);
+    }
+    if (!map) {
+      const off = new Date().getTimezoneOffset() / -60;
+      map = L.map(mapEl, { minZoom: 2, maxZoom: 18 }).setView([38, Math.max(-180, Math.min(180, off * 15))], 3);
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { attribution: "Esri" }).addTo(map);
+      map.on("click", (e) => choose(e.latlng.lat, e.latlng.lng));
+      map.on("zoomend moveend", drawMesh);
+    }
+    setTimeout(() => {
+      map.invalidateSize();
+      const row = draft();
+      if (row.zone) {
+        const [x, y] = row.zone.split(".").map(Number);
+        show({ x, iy: Math.floor(y / 2), t: (y % 2) + 1 }, true);
+      } else drawMesh();
+    }, 0);
+  }
+  async function more() {
+    const via = await LT.ui.choice("Load a place from?", [{ id: "file", label: "File" }, { id: "clipboard", label: "Clipboard" }]);
+    if (via == null) return false;
+    let text = "";
+    try {
+      if (via === "clipboard") {
+        if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("clipboard not available");
+        text = await navigator.clipboard.readText();
+      } else text = await pickIdentityFile();
+    } catch (e) { await LT.ui.fail(e); return false; }
+    if (!text) return false;
+    let doc;
+    try { doc = JSON.parse(text); } catch { doc = { name: String(text).trim() }; }
+    const name = String((doc && (doc.name || doc.cc)) || "").trim().slice(0, 80);
+    if (!name) { await LT.ui.fail(new Error("need a name")); return false; }
+    const row = Object.assign(blank(), draft(), { cc: "imp", name, zone: draft().zone });
+    const pub = String((doc && doc.pub) || "").toLowerCase();
+    const tid = String((doc && doc.tid) || "").trim();
+    if (/^[0-9a-f]{64}$/.test(pub) && tid && tid.length <= 128) { row.pub = pub; row.tid = tid; }
+    let opt = sel.querySelector('option[value="imp"]');
+    if (!opt) { opt = document.createElement("option"); opt.value = "imp"; sel.insertBefore(opt, sel.querySelector('option[value="+"]')); }
+    opt.textContent = name;
+    write(row);
+    sel.value = "imp";
+    if (panelEl.style.display !== "flex") openMap();
+    return true;
+  }
+  for (const s of LIST) {
+    const o = document.createElement("option");
+    o.value = s[0]; o.textContent = s[1]; sel.appendChild(o);
+  }
+  try { localStorage.removeItem("eus-suzerain"); } catch {}
+  hold = "GB";
+  sel.onchange = async () => {
+    if (sel.value === "+") {
+      const ok = await more();
+      if (!ok) sel.value = hold;
+      else hold = "imp";
+      return;
+    }
+    hold = sel.value;
+    const row = draft();
+    if (sel.value === "imp") return;
+    // Home foundation only — drop a prior import's pub/tid so create seeds the built-in contact.
+    write(Object.assign(blank(), { zone: row.zone, cc: "GB" }));
+  };
+  document.getElementById("suzerain-zone").onclick = openMap;
+  document.getElementById("suzerain-loc").onclick = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition((pos) => {
+      if (panelEl.style.display !== "flex") openMap();
+      const run = () => { if (map) map.setView([pos.coords.latitude, pos.coords.longitude], 12); choose(pos.coords.latitude, pos.coords.longitude); };
+      setTimeout(run, map ? 0 : 40);
+    }, () => {}, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
+  };
+  LT._fromSave = async (kernel) => {
+    const row = draft();
+    if (!row.zone && !row.cc) return;
+    const path = [...(LT.PATHS.PROFILE || ["profile"]), kernel.id.traceid, kernel.id.pubHex, "social.json"];
+    const cur = (await kernel.db.resolveJSON(path).catch(() => null)) || {};
+    if (cur.from) return;
+    const from = {};
+    if (row.cc === "imp") { if (row.name) from.name = row.name; }
+    else from.foundation = UK_FOUNDATION;
+    if (row.zone) { const [x, y] = row.zone.split(".").map(Number); from.x = x; from.y = y; }
+    await kernel.db.writeJSON(path, Object.assign({}, cur, { from }));
+    LT._fromDraft = null;
+  };
+  paintUi();
+})();
+
+// Which signaling servers and foundation a new identity starts with. A build, a native shell or a
+// school can put its own here (window.EUS_PRESET, or eus-preset.json beside this page); a link can
+// only offer one (#net=…), and it is used when a person presses it. Kept on this device.
+//   { "name": "…", "signals": ["wss://…"], "foundation": { "tid": "…", "pub": "<64 hex>" } }   or a list
+LT._net = (function netMount() {
+  const KEY = "eus-net", list = [], N = { list, pick: null, changed: false };
+  const norm = (d, from) => {
+    if (!d || typeof d !== "object") return null;
+    const sig = [].concat(d.signals || d.signalUrl || []).map((u) => String(u || "").trim()).filter((u) => /^wss:\/\/[^\s"'<>]+$/i.test(u) || /^ws:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[^\s"'<>]*$/i.test(u)).slice(0, 6);
+    if (!sig.length) return null;
+    const f = d.foundation && /^[0-9a-f]{64}$/i.test(d.foundation.pub || "") && d.foundation.tid ? { tid: String(d.foundation.tid).slice(0, 128), pub: d.foundation.pub.toLowerCase() } : null;
+    let host = sig[0]; try { host = new URL(sig[0]).host; } catch {}
+    return { name: String(d.name || host).slice(0, 40), signals: sig, foundation: f, from };
+  };
+  const same = (a, b) => !!a && !!b && a.signals.join() === b.signals.join();
+  N.add = (d, from) => { let first = null; for (const x of [].concat(d)) { const n = norm(x, from); if (!n) continue; const old = list.find((y) => same(y, n)); if (!old) list.push(n); first = first || old || n; } return first; };
+  N.use = (n, quiet) => { N.pick = n && n.from !== "Official" ? n : null; if (!quiet) { N.changed = true; try { if (N.pick) localStorage.setItem(KEY, JSON.stringify(N.pick)); else localStorage.setItem(KEY, "off"); } catch {} } };
+  const official = ((LT.CONFIG_DEFAULTS || {}).signal || {}).signalUrl || "wss://euss.myeus.com";
+  list.push({ name: "EUS", signals: [official], foundation: null, from: "Official" });
+  let saved = ""; try { saved = localStorage.getItem(KEY) || ""; } catch {}
+  if (saved && saved !== "off") { try { N.pick = N.add(JSON.parse(saved), "Set on this device"); } catch {} }
+  const preset = (d) => { const n = N.add(d, "Set on this device"); if (n && !saved && !N.pick) N.use(n, true); };
+  if (window.EUS_PRESET) preset(window.EUS_PRESET);
+  else if (/^https?:$/.test(location.protocol)) N.ready = fetch("eus-preset.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) { preset(d); gateWords(); } }).catch(() => {});
+  const m = /[#&]net=([^&]+)/.exec(location.hash || "");
+  if (m) { try { const t = decodeURIComponent(m[1]); N.offered = N.add(JSON.parse(t[0] === "{" || t[0] === "[" ? t : new TextDecoder().decode(Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))), "From this link"); } catch {} }
+  /** Before a new identity boots: its first settings are signed from these defaults. */
+  N.seed = () => { const p = N.pick; if (!p || !LT.CONFIG_DEFAULTS) return; LT.CONFIG_DEFAULTS.signal = Object.assign({}, LT.CONFIG_DEFAULTS.signal, { signalUrl: p.signals[0], signals: p.signals.slice() }); if (p.foundation) LT.FOUNDATION = Object.assign({}, p.foundation); };
+  /** An identity that exists keeps its own settings unless they were changed here, just now. */
+  N.apply = async (kernel) => { if (!N.changed) return; N.changed = false; await kernel.setConfig({ signals: (N.pick || list[0]).signals.slice() }); };
+  N.probe = (n) => new Promise((res) => { const t = performance.now(); let w, done = (v) => { clearTimeout(o); try { w.close(); } catch {} res(v); }, o = setTimeout(() => done(-1), 5000); try { w = new WebSocket(n.signals[0]); w.onopen = () => done(Math.round(performance.now() - t)); w.onerror = () => done(-1); } catch { done(-1); } });
+  return N;
+})();
+
+function selectedPkg() {
+  const v = slotEl.value;
+  if (!v) return null;
+  return packages.find((p) => p.suffix === v) || { suffix: v };
+}
+
+// Auto-open: this device remembers one key. With a PIN the gate opens straight on the PIN
+// (type, Enter). Without one, a random device secret wraps the key so it opens by itself —
+// the same trust as any "stay signed in", and only where the user asked for it.
+const AUTO_KEY = "eus-auto";
+const autoEl = document.getElementById("auto");
+const autoSecretKey = (sfx) => "eus-auto-k:" + sfx;
+function autoSuffix() { try { return localStorage.getItem(AUTO_KEY) || ""; } catch { return ""; } }
+function autoSecret(sfx) { try { return localStorage.getItem(autoSecretKey(sfx)) || ""; } catch { return ""; } }
+function setAuto(sfx, on, secret) {
+  try {
+    if (on) { localStorage.setItem(AUTO_KEY, sfx); if (secret) localStorage.setItem(autoSecretKey(sfx), secret); }
+    else if (autoSuffix() === sfx) { localStorage.removeItem(AUTO_KEY); localStorage.removeItem(autoSecretKey(sfx)); }
+  } catch {}
+}
+function randomSecret() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+/** After a key opens: keep or forget auto-open, and wrap a PIN-less key in a device secret. */
+async function applyAuto(identity) {
+  const sfx = LT.Vault.suffix(identity);
+  if (!autoEl.checked || identity._guest) { setAuto(sfx, false); return; }
+  if (await LT.Vault.has(sfx)) {
+    // Either the user's own PIN (gate opens on it) or our device secret from before.
+    setAuto(sfx, true);
+    return;
+  }
+  const secret = randomSecret();
+  await LT.Vault.lock(identity, secret);
+  setAuto(sfx, true, secret);
+}
+
+/** The people of this device, as people. The hidden list stays the one source of who is chosen. */
+function paintWho() {
+  const el = document.getElementById("g-who"); el.style.display = packages.length ? "" : "none"; el.innerHTML = "";
+  const hue = (x) => { let h = 0; for (const c of String(x)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
+  const tile = (sfx, name, sub, face, cls) => {
+    const b = document.createElement("button"), i = document.createElement("i"), g = document.createElement("span"), n = document.createElement("b"), m = document.createElement("small");
+    b.type = "button"; b.className = cls || ""; b.dataset.sfx = sfx; b.setAttribute("aria-pressed", String(slotEl.value === sfx)); g.textContent = face; n.textContent = name; m.textContent = sub; i.appendChild(g);
+    if (sfx) i.style.background = "hsl(" + hue(sfx) + " 42% 46%)";
+    b.append(i, n, m); el.appendChild(b);
+    b.onclick = () => { if (gateBusy) return; slotEl.value = sfx; slotEl.onchange(); if (sfx && autoSuffix() === sfx && autoSecret(sfx)) gateGo(); };
+  };
+  for (const p of packages) { const name = String(p.tid || (p.tids && p.tids[0]) || p.suffix).split("@")[0]; tile(p.suffix, name, G(p.locked ? "Sealed" : autoSuffix() === p.suffix && autoSecret(p.suffix) ? "Opens at once" : p.vault ? "PIN" : "Answers"), ([...name][0] || "?").toUpperCase()); }
+  tile("", G("New"), " ", "+", "add");
+  const on = el.querySelector("[aria-pressed=true]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
+}
+/** Each answer is a light, and with each the day comes nearer. */
+function paintLight() {
+  const v = ["q1", "q2", "q3"].map((id) => !!document.getElementById(id).value.trim()), view = gateEl.dataset.view, n = view === "new" ? v.filter(Boolean).length : 1; gateEl.classList.toggle("typed", v.some(Boolean));
+  ["q1", "q2", "q3", "tid"].forEach((id) => document.getElementById(id).closest(".g-f").classList.toggle("lit", !!document.getElementById(id).value.trim()));
+  gateEl.style.setProperty("--lit", n); gateEl.dataset.ready = String(+(view === "new" ? n === 3 : view === "people" ? newEl.style.display === "none" || n === 3 : 1));
+}
+function setGoLabel(text) {
+  text = G(text);
+  const lab = document.getElementById("go-lab");
+  if (lab) lab.textContent = text;
+  else goEl.textContent = text;
+}
+function freshTraceId() {
+  const b = new Uint8Array(4);
+  if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = (Math.random() * 256) | 0;
+  return "guest-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("") + "@eus";
+}
+let gateBusy = false;
+function beginCreate() {
+  gateBusy = true;
+  goEl.disabled = true;
+  goEl.setAttribute("aria-busy", "true");
+  gateEl.dataset.busy = "1"; gateRings.start();
+  setGoLabel("Creating your identity…");
+}
+function endCreate() {
+  gateBusy = false;
+  goEl.disabled = false;
+  goEl.removeAttribute("aria-busy");
+  gateEl.dataset.busy = ""; gateRings.stop();
+  syncSlot();
+}
+function gateBuild() { return document.getElementById("g-build"); }
+function showBuildLine() {
+  const el = gateBuild();
+  if (el) el.hidden = false;
+}
+function hideBuildLine() {
+  const el = gateBuild();
+  if (el) el.hidden = true;
+}
+function paintBuildLine() {
+  const el = gateBuild();
+  if (!el) return;
+  const abi = window.LT && LT.BOOT_ABI != null ? String(LT.BOOT_ABI) : "";
+  let build = "web";
+  const write = () => { el.textContent = "Electronic United System · PoC 2.1 · build " + build + " · ABI " + abi; };
+  write();
+  const n = window.EUSNative;
+  if (!n) return;
+  const p = typeof n.invoke === "function" ? n.invoke("info") : (typeof n.info === "function" ? n.info() : null);
+  if (!p || typeof p.then !== "function") return;
+  p.then((info) => {
+    const b = info && (info.build || info.hostBuild || info.version);
+    if (b) build = String(b);
+    write();
+  }).catch(() => {});
+}
+function syncSlot() {
+  const pkg = selectedPkg();
+  const vault = !!(pkg && pkg.vault);
+  const auto = !!(pkg && autoSuffix() === pkg.suffix);
+  const deviceSecret = auto && !!autoSecret(pkg.suffix);
+  const useKey = !!(useKeyEl && useKeyEl.checked);
+  const showAnswers = !pkg || !vault || useKey;
+  newEl.style.display = showAnswers ? "" : "none";
+  gateEl.dataset.view = pkg ? "people" : "new";
+  document.getElementById("pin-wrap").style.display = vault && !useKey && !deviceSecret ? "" : "none";
+  useKeyWrap.style.display = vault ? "" : "none";
+  setGoLabel(deviceSecret && !useKey ? "Open" : vault && !useKey ? "Unlock" : (pkg ? "Start" : "Create"));
+  dropEl.style.display = pkg ? "" : "none";
+  autoEl.checked = !pkg || auto;
+  document.getElementById("tid-wrap").style.display = (!pkg || !pkg.tid) && showAnswers ? "" : "none";
+  document.getElementById("gate-from").style.display = !pkg ? "grid" : "none";
+  for (const id of ["g-once", "g-keep"]) document.getElementById(id).style.display = pkg ? "none" : "";
+  document.getElementById("g-title").textContent = G(pkg ? (packages.length > 1 ? "Who is here?" : "Welcome back") : "Three things you will always remember");
+  // Keys made before these words were asked used other words for the same two places.
+  document.getElementById("q1").placeholder = pkg ? G("In identities made earlier: Father") : ""; document.getElementById("q2").placeholder = pkg ? G("In identities made earlier: Mother") : "";
+  paintWho(); paintLight();
+  if (pkg && LT.resetFoundationHome) LT.resetFoundationHome();
+  if (vault && !useKey && !deviceSecret && matchMedia("(pointer:fine)").matches) setTimeout(() => pinEl.focus(), 0);
+}
+
+function clearGateSecrets() {
+  for (const id of ["q1", "q2", "q3", "pin"]) {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  }
+}
+
+async function showGate(opts) {
+  gateBusy = false;
+  goEl.disabled = false;
+  goEl.removeAttribute("aria-busy");
+  if (LT.Lang && LT.Lang.ready) await LT.Lang.ready.catch(() => {});
+  gateEl.classList.remove("dawn"); gateEl.dataset.busy = ""; gateRings.stop(); gateEl.style.display = "grid"; gateWords();
+  showBuildLine();
+  errEl.textContent = "";
+  clearGateSecrets();
+  if (useKeyEl) useKeyEl.checked = false;
+  packages = await LT.Restore.paintSelect(slotEl, { newRow: true });
+  const auto = autoSuffix();
+  if (auto && packages.some((p) => p.suffix === auto)) slotEl.value = auto;
+  syncSlot();
+  paintBuildLine();
+  // Only a fresh page opens by itself; signing out lands on the gate and stays there.
+  if (opts && opts.boot && auto && slotEl.value === auto && autoSecret(auto)) {
+    try {
+      const id = await LT.Vault.unlock(autoSecret(auto), auto);
+      if (!(await startKernel(id, ""))) return;
+    } catch {
+      setAuto(auto, false);
+      syncSlot();
+    }
+  }
+}
+
+function leaveToGate() {
+  const root = document.getElementById("root");
+  root.innerHTML = "";
+  root.style.display = "none";
+  showGate();
+}
+LT.leaveToGate = leaveToGate;
+
+async function thawIfNeeded(identity) {
+  const prep = await LT.Restore.prepareForOpen(identity);
+  if (!prep.sealed) return true;
+  const est = await LT.Restore.estimate(identity);
+  return LT.Restore.play({
+    title: "Thaw",
+    estimate: est,
+    holdAbandon: true,
+    work: (onProgress, signal) => LT.Restore.thaw(identity, { onProgress, signal }),
+  });
+}
+
+async function startKernel(identity, pin, opts) {
+  const sfx = LT.Vault.suffix(identity);
+  if (!sfx) throw new Error("need identity");
+  try {
+    if (!(opts && opts.thawed)) {
+      if (!(await thawIfNeeded(identity))) {
+        LT.Identity.wipe(identity);
+        return false;
+      }
+    }
+    if (await LT.Restore.locked(sfx)) throw new Error("still sealed");
+    hostLog("openCore");
+    let core = await LT.openCore(identity);
+    hostLog("seed");
+    await LT.seedSysIfNeeded(core.db);
+    if (opts && opts.host) await hostPinSources(core.db);
+    hostLog("dynamic");
+    if (LT.Inject && LT.Inject.maybeApply) await LT.Inject.maybeApply(core.db, identity);
+    await LT.loadDynamic(core.db, LT.RUNTIME_MODULES);
+    core = LT.refreshCore(core, identity);
+    if (opts && opts.fromCreate && LT.applyFoundationFromDraft) LT.applyFoundationFromDraft();
+    if (opts && opts.fromCreate && LT._net) { LT._net.seed(); LT._net.changed = false; }
+    hostLog("boot");
+    const kernel = await LT.Kernel.boot(identity, core);
+    hostLog("booted");
+    window.kernel = kernel;
+    LT.cli.attach(kernel);
+    hideBuildLine();
+    const root = document.getElementById("root");
+    root.style.display = "block";
+    root.innerHTML = "";
+    if (opts && opts.host) await startHostServices(kernel).catch((e) => { hostLog("services " + String((e && e.message) || e)); });
+    hostLog("session");
+    await kernel.startSession(root);
+    if (LT._net) await LT._net.apply(kernel).catch((e) => console.warn("network", e));
+    // Someone new arrives somewhere, not on an empty desk.
+    if (opts && opts.fromCreate && !opts.host) await kernel.call("shell.open", [["hub", "consense"], {}]).catch(() => {});
+    // Daybreak: the desk is already there when the night lifts.
+    gateEl.classList.add("dawn"); setTimeout(() => { if (gateEl.classList.contains("dawn")) gateEl.style.display = "none"; }, matchMedia("(prefers-reduced-motion:reduce)").matches ? 0 : 600);
+    try { LT.Restore.touch(identity); } catch {}
+    try { await LT.Vault.markSeen(sfx); } catch {}
+    clearGateSecrets();
+    useKeyEl.checked = false;
+    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
+      try {
+        const p = await LT.Vault.askNewPin();
+        if (p) await LT.Vault.lock(identity, p);
+      } catch (e) {
+        await LT.ui.fail(e);
+      }
+    }
+    if (!(opts && opts.thawed)) await applyAuto(identity).catch((e) => console.warn("auto-open", e));
+    if (opts && opts.fromCreate && LT._fromSave) await LT._fromSave(kernel).catch(() => {});
+    return true;
+  } catch (e) {
+    try { LT.Identity.wipe(identity); } catch {}
+    try {
+      if (window.kernel && identity && window.kernel.id && window.kernel.id.pubHex === identity.pubHex)
+        await window.kernel.halt();
+    } catch {}
+    if (!window.kernel) leaveToGate();
+    throw e;
+  }
+}
+
+async function openKey(suffix, pinMsg) {
+  if (!suffix) throw new Error("need identity");
+  const row = (await LT.Restore.packages()).find((p) => p.suffix === suffix);
+  const answers = ["q1", "q2", "q3"].map((id) => document.getElementById(id).value);
+  const visible = newEl.style.display !== "none";
+  const id = await LT.Vault.openInteractive(suffix, {
+    pinMsg: pinMsg || (row && row.vault ? "PIN" : "Key"),
+    answers: visible && !blankTriple(answers) ? answers : null,
+    tid: row && row.tid,
+  });
+  if (!id) return null;
+  if (LT.Restore.suffix(id) !== suffix) {
+    LT.Identity.wipe(id);
+    throw new Error("PIN is for another identity");
+  }
+  return id;
+}
+
+async function authorizeDrop(sfx, kernel) {
+  if (!sfx) throw new Error("need identity");
+  const sealed = await LT.Restore.locked(sfx);
+  const live = kernel && LT.Restore.suffix(kernel.id) === sfx;
+  if (live) {
+    if (sealed) await LT.Restore.proveSeal(kernel.id);
+    return true;
+  }
+  if (!sealed && !(await LT.Vault.has(sfx))) return true;
+  const id = await openKey(sfx, "Drop");
+  if (!id) return false;
+  try {
+    if (sealed) await LT.Restore.proveSeal(id);
+  } finally { LT.Identity.wipe(id); }
+  return true;
+}
+
+LT.lockoutNow = async function (kernel) {
+  try {
+    const sfx = LT.Vault.suffix(kernel.id);
+    if (await LT.Restore.locked(sfx)) throw new Error("already sealed");
+    const est = await LT.Restore.estimate(kernel.id);
+    const ok = await LT.Restore.play({
+      title: "Lockout",
+      estimate: est,
+      work: async (onProgress, signal) => {
+        const id = kernel.id;
+        await LT.Restore.seal(id, { onProgress, signal });
+        await kernel.halt();
+      },
+    });
+    if (!window.kernel) leaveToGate();
+    return ok;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.quitNow = async function (kernel) {
+  if (kernel) await kernel.halt();
+  leaveToGate();
+};
+LT.dropNow = async function (kernel, suffix) {
+  try {
+    const sfx = suffix || (kernel && LT.Restore.suffix(kernel.id));
+    if (!sfx) throw new Error("need identity");
+    const row = (await LT.Restore.packages()).find((p) => p.suffix === sfx);
+    if (!(await LT.ui.confirm("Remove " + LT.Restore.caption(row || { suffix: sfx }) + " from this device?"))) return false;
+    if (!(await authorizeDrop(sfx, kernel))) return false;
+    const live = !!(kernel && LT.Restore.suffix(kernel.id) === sfx);
+    if (live) await kernel.halt();
+    await LT.Restore.drop(sfx);
+    setAuto(sfx, false);
+    if (live || !window.kernel) leaveToGate();
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.tidNow = async function (kernel, tid, mode) {
+  try {
+    const neu = String(tid || "").trim();
+    if (!neu) throw new Error("need traceid");
+    if (neu === kernel.id.traceid && mode === "switch") return false;
+    const v = await LT.Vault.proveInteractive(kernel.id);
+    if (!v) return false;
+    await kernel.setTraceid(neu, { mode: mode || "switch" });
+    if (v.pin) await LT.Vault.stamp(kernel.id, v.pin);
+    try { LT.Restore.touch(kernel.id); } catch {}
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+LT.rekeyNow = async function (kernel) {
+  try {
+    return await LT.Vault.rekeyInteractive(kernel.id);
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+function pinReject(err) {
+  const m = String(err && err.message || err || "");
+  return m === "wrong PIN" || m === "PIN is for another identity" || m === "try later" || m.indexOf("PIN min") === 0;
+}
+
+LT.switchNow = async function (kernel, suffix) {
+  try {
+    if (!suffix || suffix === LT.Restore.suffix(kernel.id)) return false;
+    let id;
+    try {
+      id = await openKey(suffix);
+      if (!id) return false;
+      if (!(await thawIfNeeded(id))) {
+        LT.Identity.wipe(id);
+        return false;
+      }
+    } catch (e) {
+      LT.Identity.wipe(id);
+      if (pinReject(e)) {
+        LT.ui.alert("wrong PIN");
+        return false;
+      }
+      if (String(e.message || e) === "answers are a different identity") {
+        await LT.ui.fail(e);
+        return false;
+      }
+      throw e;
+    }
+    await kernel.halt();
+    if (!(await startKernel(id, "", { thawed: true }))) return false;
+    return true;
+  } catch (e) {
+    await LT.ui.fail(e);
+    return false;
+  }
+};
+
+function blankTriple(a) {
+  return a.every((s) => !String(s || "").trim());
+}
+function randomGuestSeed() {
+  const b = new Uint8Array(24);
+  if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = (Math.random() * 256) | 0;
+  const hex = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 16), hex.slice(16, 32), hex.slice(32, 48)];
+}
+
+let guestArmed = false;
+function disarmGuest() {
+  guestArmed = false;
+  const warn = document.getElementById("warn");
+  warn.style.display = "none";
+  warn.textContent = "";
+}
+
+async function identityFromAnswers(answers, tid, suffix, v) {
+  if (!tid) throw new Error("need traceid");
+  const id = suffix ? await LT.deriveFor(answers, tid, (x) => LT.Restore.suffix(x) === suffix, gateRings.step) : await LT.deriveIdentity(answers, tid, { v: v || 2, onStep: gateRings.step });
+  if (!id) throw new Error("answers are a different identity");
+  return id;
+}
+
+/** While a key is being made: the three remembered things circle the whole screen and close in as the
+ *  work gets done. How far they are is how far it is; nothing here runs for show. */
+const gateRings = (() => {
+  const cv = document.getElementById("g-rings"), g = cv.getContext("2d"), still = () => matchMedia("(prefers-reduced-motion:reduce)").matches; let on = false, done = 0, seen = 0, t0 = 0, raf = 0;
+  const COL = ["255,194,122", "111,227,212", "176,196,255"];
+  function draw(t) {
+    raf = 0; if (!on) return;
+    const z = Math.min(2, devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== Math.round(w * z) || cv.height !== Math.round(h * z)) { cv.width = Math.round(w * z); cv.height = Math.round(h * z); }
+    seen += (done - seen) * 0.12; const u = (t - t0) / 1000, big = Math.hypot(w, h) / 2, near = Math.min(w, h) * 0.13;
+    g.setTransform(z, 0, 0, z, 0, 0); g.clearRect(0, 0, w, h); g.translate(w / 2, h / 2); g.lineCap = "round"; g.globalCompositeOperation = "lighter";
+    const N = 42, open = Math.min(1, u / 0.7), e = 1 - (1 - open) ** 3;
+    for (let i = 0; i < N; i++) {
+      const k = i / (N - 1), far = near + (big - near) * k ** 1.15, r = far + (near * (1 + k * 0.55) - far) * seen ** 1.6, dir = i % 2 ? -1 : 1, sp = (0.9 - k * 0.6) * dir * (1 + seen * 1.6), a0 = i * 2.399 + (still() ? 0 : u * sp), len = Math.PI * (0.35 + 1.55 * ((i * 0.618) % 1)) * (0.35 + 0.65 * Math.max(e, seen)), c = COL[i % 3];
+      g.strokeStyle = `rgba(${c},${(0.10 + 0.5 * seen * (1 - k * 0.6)) * e})`; g.lineWidth = 1 + (1 - k) * 2.2; g.beginPath(); g.arc(0, 0, r * (0.6 + 0.4 * e), a0, a0 + len); g.stroke();
+      g.fillStyle = `rgba(${c},${0.85 * e})`; g.beginPath(); g.arc(Math.cos(a0 + len) * r * (0.6 + 0.4 * e), Math.sin(a0 + len) * r * (0.6 + 0.4 * e), 1.2 + (1 - k) * 1.8, 0, 7); g.fill();
+    }
+    const s = g.createRadialGradient(0, 0, 0, 0, 0, near * (0.7 + 0.5 * seen)); s.addColorStop(0, `rgba(255,243,223,${0.25 + 0.7 * seen})`); s.addColorStop(1, "rgba(255,194,122,0)"); g.fillStyle = s; g.beginPath(); g.arc(0, 0, near * 1.4, 0, 7); g.fill();
+    g.globalCompositeOperation = "source-over"; raf = requestAnimationFrame(draw);
+  }
+  return { start() { on = true; done = seen = 0; t0 = performance.now(); if (!raf) raf = requestAnimationFrame(draw); }, step(x) { done = Math.max(done, x); }, stop() { on = false; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); } };
+})();
+
+/** One press, no questions: a random key. Used once, or kept here and opened by itself from now on. */
+async function gateRandom(keep) {
+  if (gateBusy) return;
+  errEl.textContent = ""; disarmGuest(); beginCreate();
+  let id = null;
+  try {
+    id = await LT.deriveIdentity(randomGuestSeed(), (document.getElementById("tid").value || "").trim() || freshTraceId());
+    if (!keep) id._guest = true;
+    autoEl.checked = !!keep;
+    if (await startKernel(id, "", { fromCreate: true })) id = null;
+  } catch (e) { errEl.textContent = String((e && e.message) || e); LT.Identity.wipe(id); console.error(e); }
+  finally { if (gateBusy) endCreate(); }
+}
+async function gateGo() {
+  if (gateBusy) return;
+  errEl.textContent = "";
+  const pkg = selectedPkg();
+  const v = (id) => document.getElementById(id).value;
+  let fromAnswers = null;
+  let fromPin = null;
+  try {
+    const pin = (useKeyEl && useKeyEl.checked) ? "" : ((pinEl.value || "").trim() ? pinEl.value : "");
+    let answers = [v("q1"), v("q2"), v("q3")];
+    const hasAnswers = !blankTriple(answers);
+
+    if (pkg && !(useKeyEl && useKeyEl.checked) && !pin && autoSecret(pkg.suffix) && autoSuffix() === pkg.suffix) {
+      fromPin = await LT.Vault.unlock(autoSecret(pkg.suffix), pkg.suffix);
+      if (!(await startKernel(fromPin, ""))) return;
+      fromPin = null;
+      return;
+    }
+    if (pkg) {
+      const tid = pkg.tid || (v("tid") || "").trim();
+      if (pin) {
+        if (!pkg.vault) throw new Error("this identity has no PIN — use answers");
+        fromPin = await LT.Vault.unlock(pin, pkg.suffix);
+        if (LT.Restore.suffix(fromPin) !== pkg.suffix) throw new Error("PIN is for another identity");
+        if (hasAnswers) {
+          if (!tid) throw new Error("need traceid");
+          fromAnswers = await identityFromAnswers(answers, tid, pkg.suffix);
+          if (fromPin.pubHex !== fromAnswers.pubHex) throw new Error("PIN and answers do not match");
+          LT.Identity.wipe(fromAnswers);
+          fromAnswers = null;
+        }
+        if (!(await startKernel(fromPin, pin))) return;
+        fromPin = null;
+        return;
+      }
+      if (hasAnswers) {
+        if (!tid) throw new Error("need traceid");
+        fromAnswers = await identityFromAnswers(answers, tid, pkg.suffix);
+        if (LT.Restore.suffix(fromAnswers) !== pkg.suffix) throw new Error("answers are a different identity");
+      }
+      if (fromAnswers) {
+        if (!(await startKernel(fromAnswers, ""))) return;
+        fromAnswers = null;
+        return;
+      }
+      throw new Error(pkg.vault ? "need PIN or answers" : "need answers for this identity");
+    }
+
+    let tid = (v("tid") || "").trim();
+    let guest = false;
+    if (!hasAnswers) {
+      if (!guestArmed) {
+        guestArmed = true;
+        const warn = document.getElementById("warn");
+        warn.style.display = "block";
+        warn.textContent = G("Three answers, or press again for a random identity used once.");
+        warn.focus?.();
+        return;
+      }
+      answers = randomGuestSeed();
+      guest = true;
+    }
+    if (!tid) tid = freshTraceId();
+    beginCreate();
+    disarmGuest();
+    const old = document.getElementById("g-old"), id = guest ? await LT.deriveIdentity(answers, tid) : await identityFromAnswers(answers, tid, "", old && old.checked ? 1 : 2); gateRings.step(1);
+    const sfx = LT.Restore.suffix(id);
+    const hit = packages.find((p) => p.suffix === sfx);
+    if (hit) {
+      if (hasAnswers && hit.tid && tid && tid !== hit.tid) throw new Error("this identity exists as " + hit.tid);
+      id.setTraceid(hit.tid || tid);
+      if (guest) throw new Error("that identity already exists");
+    }
+    if (guest) id._guest = true;
+    if (!(await startKernel(id, "", { offerPin: !guest, fromCreate: true }))) return;
+  } catch (e) {
+    if (gateBusy) endCreate();
+    LT.Identity.wipe(fromAnswers);
+    LT.Identity.wipe(fromPin);
+    await LT.ui.fail(e);
+    console.error(e);
+  } finally {
+    if (gateBusy) endCreate();
+  }
+}
+
+function pickIdentityFile() {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = ".json,application/json,.eus-identity.json";
+    inp.style.display = "none";
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; inp.remove(); resolve(v); };
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return finish(null);
+      const r = new FileReader();
+      r.onload = () => finish(String(r.result || ""));
+      r.onerror = () => finish(null);
+      r.readAsText(f);
+    };
+    inp.addEventListener("cancel", () => finish(null));
+    document.body.appendChild(inp);
+    inp.click();
+  });
+}
+const importClipNoteEl = document.getElementById("import-clip-note");
+function showClipEmptied() {
+  if (!importClipNoteEl) return;
+  importClipNoteEl.textContent = "Clipboard emptied.";
+}
+function clearClipNote() {
+  if (importClipNoteEl) importClipNoteEl.textContent = "";
+}
+async function emptyClipboard() {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return false;
+  try {
+    await navigator.clipboard.writeText("");
+    return true;
+  } catch {
+    try { await navigator.clipboard.writeText(" "); return true; }
+    catch { return false; }
+  }
+}
+async function readClipboardIdentity() {
+  if (!navigator.clipboard || !navigator.clipboard.readText)
+    throw new Error("clipboard not available");
+  const text = await navigator.clipboard.readText();
+  showClipEmptied();
+  await emptyClipboard().catch(() => {});
+  return String(text || "");
+}
+async function importIdentity() {
+  errEl.textContent = "";
+  clearClipNote();
+  const via = await LT.ui.choice("Import identity from?", [
+    { id: "file", label: "File" },
+    { id: "clipboard", label: "Clipboard (emptied after read)" },
+  ]);
+  if (via == null) return;
+  let fromClip = via === "clipboard";
+  let text = null;
+  try {
+    if (fromClip) text = await readClipboardIdentity();
+    else text = await pickIdentityFile();
+    if (!text) return;
+    let doc;
+    try { doc = JSON.parse(text); }
+    catch { await LT.ui.fail(new Error("not an identity file")); return; }
+    text = "";
+    let password;
+    if (doc && doc.enc) {
+      password = await LT.ui.password("Password for this identity");
+      if (password == null) return;
+      if (!password) { await LT.ui.fail(new Error("need password")); return; }
+    }
+    let id = null;
+    try {
+      id = await LT.Identity.openPack(doc, password);
+      const packs = await LT.Restore.packages();
+      if (packs.length) {
+        const first = await LT.ui.confirm("This device already has an identity. Continuing uses the import as the identity you open. Your other files stay until you remove that identity.");
+        if (!first) { LT.Identity.wipe(id); id = null; return; }
+        const second = await LT.ui.confirm("Replace the identity you open with this import?");
+        if (!second) { LT.Identity.wipe(id); id = null; return; }
+      }
+      if (!(await startKernel(id, "", { offerPin: true, fromCreate: true }))) return;
+      id = null;
+    } catch (e) {
+      LT.Identity.wipe(id);
+      await LT.ui.fail(e);
+    }
+  } catch (e) {
+    await LT.ui.fail(e);
+  } finally {
+    if (fromClip) clearClipNote();
+  }
+}
+document.getElementById("import-id").onclick = () => importIdentity();
+
+slotEl.onchange = () => {
+  if (useKeyEl) useKeyEl.checked = false;
+  clearGateSecrets();
+  disarmGuest();
+  syncSlot();
+};
+goEl.onclick = () => gateGo();
+if (useKeyEl) useKeyEl.onchange = () => syncSlot();
+dropEl.onclick = async () => {
+  const pkg = selectedPkg();
+  if (!pkg) return;
+  await LT.dropNow(window.kernel, pkg.suffix);
+};
+document.getElementById("warn").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); gateGo(); }
+});
+for (const id of ["q1", "q2", "q3", "tid", "pin"]) {
+  const el = document.getElementById(id);
+  // Enter goes on to the next thing still unsaid, and opens when nothing is.
+  el.addEventListener("keydown", (e) => { if (e.key !== "Enter") return; e.preventDefault(); const next = id === "pin" ? null : ["q1", "q2", "q3"].map((x) => document.getElementById(x)).find((x) => !x.value.trim() && x !== el); if (next && el.value.trim()) next.focus(); else gateGo(); });
+  el.addEventListener("input", () => { disarmGuest(); paintLight(); });
+}
+for (const b of document.querySelectorAll("[data-eye]")) b.onclick = (e) => {
+  e.preventDefault(); const on = document.getElementById("q3").type === "password";
+  for (const id of ["q1", "q2", "q3"]) document.getElementById(id).type = on ? "text" : "password"; b.style.color = on ? "var(--sun)" : "";
+};
+document.getElementById("g-once").onclick = () => gateRandom(false);
+document.getElementById("g-keep").onclick = () => gateRandom(true);
+// Digits for thumbs, wheels and remotes; a keyboard types into the same field.
+(function padMount() {
+  const pad = document.getElementById("g-pad"); if (matchMedia("(pointer:coarse)").matches) pinEl.setAttribute("inputmode", "none");
+  for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "abc", "0", "⌫"]) { const b = document.createElement("button"); b.type = "button"; b.textContent = k; pad.appendChild(b); b.onclick = () => { if (k === "abc") { pinEl.setAttribute("inputmode", "text"); pinEl.blur(); pinEl.focus(); return; } pinEl.value = k === "⌫" ? pinEl.value.slice(0, -1) : pinEl.value + k; }; }
+})();
+// The corner: language, servers, region. Nothing here has to be opened to begin.
+(function cornerMount() {
+  const sheet = document.getElementById("g-sheet"), H = document.getElementById("g-sheet-h"), langs = document.getElementById("g-langs"), net = document.getElementById("g-netbox"), nets = document.getElementById("g-nets"), N = LT._net; let back = null;
+  const open = (what) => { back = document.activeElement; H.textContent = G(what); langs.style.display = what === "Language" ? "grid" : "none"; net.style.display = what === "Network" ? "grid" : "none"; sheet.classList.add("on"); document.getElementById("g-sheet-x").focus(); }, close = () => { sheet.classList.remove("on"); if (back && back.focus) back.focus(); };
+  document.getElementById("g-sheet-x").onclick = close; sheet.onclick = (e) => { if (e.target === sheet) close(); }; sheet.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  const opt = (host, on, title, sub, fn, dot) => { const b = document.createElement("button"), u = document.createElement("u"), t = document.createElement("b"), m = document.createElement("small"); b.type = "button"; b.className = "g-opt"; b.setAttribute("aria-pressed", String(on)); t.textContent = title; m.textContent = sub; if (!dot) u.style.display = "none"; b.append(u, t, document.createElement("span"), m); if (!sub) m.remove(); b.onclick = fn; host.appendChild(b); return b; };
+  function paintNets() {
+    nets.innerHTML = "";
+    for (const n of N.list) { const on = N.pick ? N.pick === n || N.pick.signals.join() === n.signals.join() : n.from === "Official", b = opt(nets, on, n.name, G(n.from) + " · " + n.signals[0].replace(/^wss?:\/\//, ""), () => { N.use(n); paintNets(); gateWords(); }, true), s = b.children[2], u = b.children[0]; s.textContent = G("checking"); s.style.fontSize = ".8em"; N.probe(n).then((ms) => { u.className = ms < 0 ? "n" : "y"; s.textContent = ms < 0 ? G("not reached") : G("reached in") + " " + ms + " ms"; }); }
+  }
+  document.getElementById("g-net").onclick = () => { open("Network"); paintNets(); };
+  const take = (d) => { const n = N.add(d, "Set on this device"); if (!n) { LT.ui.alert("wss://"); return; } N.use(n); paintNets(); gateWords(); };
+  document.getElementById("g-net-add").onclick = () => { const u = document.getElementById("g-ws").value.trim(); if (u) take({ signals: [/^wss?:\/\//i.test(u) ? u : "wss://" + u] }); };
+  document.getElementById("g-net-file").onclick = async () => { const t = await pickIdentityFile(); if (!t) return; try { take(JSON.parse(t)); } catch (e) { LT.ui.fail(e); } };
+  document.getElementById("g-lang").onclick = () => {
+    langs.innerHTML = ""; const all = [["", G("Automatic")], ...((LT.Lang && LT.Lang.list) || [["en", "English"], ["zh-TW", "繁體中文"], ["zh-CN", "简体中文"]])];
+    for (const [c, l] of all) opt(langs, gateLang() === c, l, "", async () => { try { if (c) localStorage.setItem("eus-lang", c); else localStorage.removeItem("eus-lang"); } catch {} if (LT.Lang && LT.Lang.use) await LT.Lang.use(c).catch(() => {}); gateWords(); syncSlot(); close(); });
+    open("Language");
+  };
+  if (N.offered) { open("Network"); paintNets(); }
+  // Remote controls and steering wheels: arrows move to the nearest thing in that direction.
+  if (/\b(TV|SmartTV|SMART-TV|Web0S|WebOS|Tizen|AFT[A-Z]|BRAVIA|GoogleTV|HbbTV)\b/i.test(navigator.userAgent)) gateEl.classList.add("far");
+  gateEl.addEventListener("keydown", (e) => {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+    const a = document.activeElement; if (a && /^(INPUT|SELECT)$/.test(a.tagName) && a.type !== "checkbox" && d[0]) return;
+    const r = a && a !== document.body ? a.getBoundingClientRect() : { left: innerWidth / 2, top: 0, width: 0, height: 0 }, cx = r.left + r.width / 2, cy = r.top + r.height / 2, scope = sheet.classList.contains("on") ? sheet : gateEl; let best = null, bs = 1e9;
+    for (const x of scope.querySelectorAll("button,input,select")) { if (x === a || !x.offsetParent || x.disabled) continue; const q = x.getBoundingClientRect(), dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 - cy, f = dx * d[0] + dy * d[1], o = Math.abs(dx * d[1]) + Math.abs(dy * d[0]); if (f < 4) continue; const sc = f + o * 2.2; if (sc < bs) { bs = sc; best = x; } }
+    if (best) { e.preventDefault(); best.focus(); }
+  });
+})();
+autoEl.onchange = () => { const pkg = selectedPkg(); if (pkg && !autoEl.checked) { setAuto(pkg.suffix, false); syncSlot(); } };
+
+function hostLog(line) {
+  window.hostLog = hostLog;
+  try {
+    if (typeof process === "undefined" || !process.env || !process.env.EUS_DATA) return;
+    require("node:fs").appendFileSync(require("node:path").join(process.env.EUS_DATA, "host.log"), new Date().toISOString() + " " + line + "\n");
+  } catch {}
+}
+async function hostPinSources(db) {
+  const boot = window.LT && LT.hostBoot;
+  if (boot && boot.pin) await boot.pin(db);
+}
+async function startHostServices(kernel) {
+  const boot = window.LT && LT.hostBoot;
+  if (boot && boot.start) {
+    try { await boot.start(kernel); }
+    catch (e) { hostLog("services " + String((e && e.message) || e)); }
+  }
+}
+async function bootFromHost() {
+  let env = null;
+  try {
+    if (typeof process !== "undefined" && process.env && process.env.EUS_IDENTITY) env = process.env;
+  } catch {}
+  if (!env) return false;
+  hostLog("identity");
+  const fs = require("node:fs");
+  const text = fs.readFileSync(env.EUS_IDENTITY, "utf8");
+  const id = await LT.Identity.openPack(text, env.EUS_IDENTITY_PASS ? env.EUS_IDENTITY_PASS : undefined);
+  document.getElementById("gate").style.display = "none";
+  hideBuildLine();
+  hostLog("kernel");
+  await startKernel(id, "", { thawed: true, host: true });
+  hostLog("ready");
+  return true;
+}
+paintBuildLine();
+bootFromHost().then((ok) => { if (!ok) showGate({ boot: true }); }).catch((e) => {
+  hostLog("boot " + String((e && e.message) || e));
+  const err = document.getElementById("err");
+  if (err) err.textContent = String((e && e.message) || e);
+  showGate({ boot: true });
+});
+</script>
+</body>
+</html>

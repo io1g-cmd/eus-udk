@@ -1,0 +1,376 @@
+// core/place.js — one place scope for every feed scoped by location (Market, Agents, Topic, LIVE).
+// A scope is an anchor (my spot, or a point picked on the map) with a reach from it, or a named
+// place — a city or a community's own name ("火星東城") read from what people post on the square,
+// never from a geocoder. Each app keeps its own scope on this device.
+//   const s = await LT.Place.picker(kernel, anchorEl, { key: "market", tiers: LT.Place.WIDE })
+//   LT.Place.match(s, item, { here }) · query(s, here) · text(s) · load(kernel, key, def) · resolve(kernel, s)
+(function __lt_core_place(){
+  const TIERS = [0.5, 1, 3, 10, 30, 100, 300, 1000];
+  const WIDE = TIERS.concat([3000, 10000]);
+  const START = { lat: 22.2819, lng: 114.1582 };
+  // Words people leave on a pin when they did not name it; never a place of their own.
+  const GENERIC = new Set(["here", "my location", "current location", "on the map", "near me", "nearby", "pinned", "a", "b",
+    "這裡", "这里", "我的位置", "目前位置", "地圖上", "地图上", "附近", "我的範圍", "我的范围"]);
+  const STYLE_ID = "lt-place-style";
+
+  function L(en, hant, hans) {
+    if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
+    const nav = typeof navigator !== "undefined" ? navigator : {};
+    const l = String((nav.languages && nav.languages[0]) || nav.language || "en").toLowerCase();
+    if (/^zh-(hant|hk|tw|mo)/.test(l)) return hant;
+    return l.startsWith("zh") ? (hans || hant) : en;
+  }
+  const t = () => ({
+    where: L("Where", "地點", "地点"), anywhere: L("Anywhere", "不限地點", "不限地点"), nearby: L("Nearby", "附近", "附近"),
+    pinned: L("Pinned spot", "地圖選點", "地图选点"), me: L("My location", "我的位置", "我的位置"), pin: L("Pick on map", "地圖選點", "地图选点"),
+    reach: L("How far", "範圍", "范围"), names: L("Places nearby", "附近地方", "附近地方"),
+    namesSub: L("cities and names people here use", "城市及社群自訂地名", "城市及社群自订地名"),
+    none: L("No named places around yet — type one below.", "附近未有命名地方 — 可在下面輸入。", "附近未有命名地方 — 可在下面输入。"),
+    type: L("Any place name", "任何地名", "任何地名"), use: L("Use", "使用", "使用"), city: L("city", "城市", "城市"),
+    cancel: L("Cancel", "取消", "取消"), show: L("Show", "顯示", "显示"), drag: L("Drag the map to move the pin", "拖動地圖移動圖釘", "拖动地图移动图钉"),
+    noGeo: L("Location unavailable — pick on the map", "無法取得位置 — 請在地圖選點", "无法取得位置 — 请在地图选点"),
+  });
+
+  function km(a, b) {
+    const R = 6371, r = Math.PI / 180;
+    const x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+  }
+  const kmText = (d) => (d < 1 ? Math.round(d * 1000) + " m" : (d < 10 ? +d.toFixed(1) : Math.round(d)).toLocaleString("en") + " km");
+  function geo(v) {
+    if (!v || typeof v !== "object" || v.lat == null || v.lng == null) return null;
+    const lat = Number(v.lat), lng = Number(v.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    const g = { lat: +lat.toFixed(5), lng: +lng.toFixed(5) };
+    if (v.label) g.label = String(v.label).slice(0, 80);
+    return g;
+  }
+  /** One spelling per name: width, case, spaces and punctuation do not make two places. */
+  const key = (s) => String(s == null ? "" : s).normalize("NFKC").toLowerCase().replace(/[\s.,·・、，。()（）"'`_\-]+/g, " ").trim();
+  const generic = (s) => { const k = key(s); return !k || GENERIC.has(k) || /^[\d\s.,°nsew+-]+$/i.test(k); };
+
+  /** {me, at, km, name}: km null and no name = anywhere; a name scopes by that name or its region (at + km). */
+  function scope(v) {
+    const o = v && typeof v === "object" ? v : {};
+    const name = String(o.name || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const k = Number(o.km);
+    return { me: !name && !!o.me, at: geo(o.at), km: k > 0 ? Math.min(20000, k) : null, name };
+  }
+  const isAny = (s) => !s.name && s.km == null;
+  const anchor = (s, here) => (s.me ? geo(here) || s.at : s.at);
+
+  function pointsOf(x) {
+    if (!x || typeof x !== "object") return [];
+    const out = [];
+    for (const g of [x.at, x.place, x.event && x.event.geo, x.route && x.route.a, x.route && x.route.b, x.area]) { const p = geo(g); if (p) out.push(p); }
+    return out;
+  }
+  function labelsOf(x) {
+    if (!x || typeof x !== "object") return [];
+    const o = (v) => (v && typeof v === "object" ? v : {});
+    return [o(x.at).label, o(x.at).city, o(x.place).label, o(x.place).city, o(x.event).place, o(o(x.route).a).label, o(o(x.route).b).label, o(x.area).label, x.city]
+      .filter((l) => typeof l === "string" && l);
+  }
+  /** Does the item carry this name (or a longer name holding it: "火星東城北門" is in "火星東城")? */
+  function named(x, name) {
+    const n = key(name);
+    return !!n && labelsOf(x).some((l) => { const k = key(l); return k === n || (n.length >= 2 && k.includes(n)); });
+  }
+  function distance(s0, x, here) {
+    const s = scope(s0);
+    const at = s.name ? s.at : anchor(s, here);
+    if (!at) return null;
+    let d = null;
+    for (const g of pointsOf(x)) { const v = km(at, g); if (d == null || v < d) d = v; }
+    return d;
+  }
+  /** In scope? Placeless items are out unless {placeless: true}. */
+  function match(s0, x, o) {
+    const s = scope(s0);
+    if (isAny(s)) return true;
+    if (s.name && named(x, s.name)) return true;
+    if (!pointsOf(x).length) return !!(o && o.placeless);
+    const d = distance(s, x, o && o.here);
+    return d != null && s.km != null && d <= s.km + (Number(x.r) || 0);
+  }
+  /** market.feed fields for a scope. */
+  function query(s0, here) {
+    const s = scope(s0);
+    if (isAny(s)) return {};
+    const at = s.name ? s.at : anchor(s, here);
+    return { near: at || undefined, km: at && s.km ? s.km : undefined, place: s.name || undefined, remote: false };
+  }
+  function text(s0) {
+    const s = scope(s0);
+    const T = t();
+    if (s.name) return s.name;
+    if (s.km == null) return T.anywhere;
+    return (s.me ? T.nearby : (s.at && s.at.label) || T.pinned) + " · " + kmText(s.km);
+  }
+
+  async function load(kernel, k, def) {
+    const v = kernel && kernel.local ? await kernel.local.get(["place", k || "scope"]).catch(() => null) : null;
+    return scope(v && typeof v === "object" ? v : def);
+  }
+  function save(kernel, k, s) {
+    return kernel && kernel.local ? kernel.local.set(["place", k || "scope"], scope(s)).catch(() => {}) : Promise.resolve();
+  }
+  /** A "near me" scope takes where the device is now; the last spot stands in when it cannot tell. */
+  async function resolve(kernel, s0) {
+    const s = scope(s0);
+    if (!s.me) return s;
+    try { const p = await kernel.call("geo.once"); s.at = geo(p) || s.at; } catch {}
+    return s;
+  }
+
+  /**
+   * Named places around a point, most used and closest first: what the square's posts and duty
+   * areas call places (market.places), whatever the app adds from its own feed (opts.extra: list
+   * or function → [{name, lat, lng, n, r, kind}]), and the device's own city when the bridge gives one.
+   */
+  async function places(kernel, at, o) {
+    const opt = o || {};
+    const a = geo(at);
+    const lists = await Promise.all([
+      kernel.call("market.places", { at: a || undefined, km: opt.km || 1000, limit: 40 }).catch(() => []),
+      Promise.resolve().then(() => (typeof opt.extra === "function" ? opt.extra() : opt.extra)).catch(() => []),
+    ]);
+    const all = [].concat(...lists.map((l) => (Array.isArray(l) ? l : [])));
+    if (opt.city && a) all.unshift({ name: opt.city, lat: a.lat, lng: a.lng, n: 1, r: 10, kind: "city" });
+    const by = new Map();
+    for (const p of all) {
+      const g = geo(p);
+      if (!g || !p || generic(p.name)) continue;
+      const k = key(p.name), n = Math.max(1, Number(p.n) || 1);
+      const x = by.get(k);
+      if (!x) { by.set(k, { name: String(p.name).trim().slice(0, 80), lat: g.lat, lng: g.lng, n, r: Number(p.r) || 0, city: p.kind === "city" }); continue; }
+      x.lat = +((x.lat * x.n + g.lat * n) / (x.n + n)).toFixed(5);
+      x.lng = +((x.lng * x.n + g.lng * n) / (x.n + n)).toFixed(5);
+      x.n += n;
+      x.r = Math.max(x.r, Number(p.r) || 0);
+      x.city = x.city || p.kind === "city";
+    }
+    const rank = (x) => Math.log2(2 + x.n) * (x.city ? 1.5 : 1) / (1 + (x.km == null ? 50 : x.km) / 20);
+    return [...by.values()].map((x) => Object.assign(x, { km: a ? +km(a, x).toFixed(1) : null }))
+      .filter((x) => x.km == null || x.km <= (opt.km || 1000))
+      .sort((p, q) => rank(q) - rank(p)).slice(0, opt.limit || 24);
+  }
+  /** How far a name reaches: its spread on the map, a city never smaller than a district. */
+  const regionKm = (p) => +Math.max(p.city ? 8 : 1, Math.min(300, (Number(p.r) || 0) * 1.3 + 0.5)).toFixed(1);
+
+  const CSS = `
+    .lt-place{position:fixed;inset:0;z-index:3000;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.32);font:14px var(--lt-font,system-ui);color:var(--lt-text,#1c1f24)}
+    .lt-place *{box-sizing:border-box}
+    .lt-place.pop{background:transparent}
+    .lt-place-in{width:100%;max-width:520px;max-height:92%;display:flex;flex-direction:column;background:var(--lt-surface,#fff);border-radius:18px 18px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.2);padding-bottom:var(--lt-sab,0px);overflow:hidden}
+    .lt-place.pop .lt-place-in{position:absolute;width:400px;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.25);padding-bottom:0}
+    .lt-place-hd{display:flex;align-items:center;gap:8px;padding:12px 14px 6px}
+    .lt-place-hd b{flex:1;font-size:16px}
+    .lt-place-x{flex:none;width:32px;height:32px;border:0;border-radius:50%;background:var(--lt-surface-2,#f2f4f6);color:inherit;font:18px/1 system-ui;cursor:pointer}
+    .lt-place-bd{flex:1;min-height:0;overflow:auto;padding:0 14px 10px;overscroll-behavior:contain}
+    .lt-place-seg{display:flex;gap:4px;padding:3px;border-radius:11px;background:var(--lt-surface-2,#f2f4f6)}
+    .lt-place-seg button{flex:1;min-width:0;border:0;background:transparent;border-radius:8px;padding:7px 6px;font:inherit;font-weight:600;color:var(--lt-muted,#5f6368);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .lt-place-seg button.on{background:var(--lt-surface,#fff);color:var(--lt-text,#1c1f24);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+    .lt-place-map{height:190px;margin:10px 0 2px;border-radius:14px}
+    .lt-place-map.any .leaflet-overlay-pane svg,.lt-place-map.any .lt-knob,.lt-place-map.any .lt-knob-l{display:none}
+    .lt-place-sum{font-size:12px;color:var(--lt-muted,#5f6368);min-height:16px;margin:2px 2px 0}
+    .lt-place-h{margin:12px 0 6px;font-size:12px;font-weight:700;color:var(--lt-muted,#5f6368)}
+    .lt-place-h small{font-weight:500;margin-left:4px}
+    .lt-place-chips{display:flex;flex-wrap:wrap;gap:6px}
+    .lt-place-chips button{border:1px solid var(--lt-border,#dadce0);background:var(--lt-surface,#fff);color:inherit;border-radius:999px;padding:6px 11px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:5px;align-items:baseline;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .lt-place-chips button.on{background:var(--lt-accent,#1a73e8);border-color:var(--lt-accent,#1a73e8);color:#fff}
+    .lt-place-chips small{font-weight:500;opacity:.72;font-size:11px}
+    .lt-place-empty{font-size:13px;color:var(--lt-muted,#5f6368)}
+    .lt-place-name{display:flex;gap:6px;margin-top:8px}
+    .lt-place-name input{flex:1;min-width:0;border:1px solid var(--lt-border,#dadce0);border-radius:10px;padding:8px 10px;background:var(--lt-surface-2,#f7f8fa);color:inherit;font:inherit;font-size:15px}
+    .lt-place-name button{flex:none;border:1px solid var(--lt-border,#dadce0);border-radius:10px;padding:0 14px;background:var(--lt-surface-2,#f7f8fa);color:inherit;font:inherit;font-weight:700;cursor:pointer}
+    .lt-place-ft{display:flex;gap:8px;padding:10px 14px 12px;border-top:1px solid var(--lt-border,#e3e5e8)}
+    .lt-place-ft button{flex:1;min-height:42px;border-radius:12px;border:1px solid var(--lt-border,#dadce0);background:var(--lt-surface-2,#f7f8fa);color:inherit;font:inherit;font-weight:700;cursor:pointer}
+    .lt-place-ft .pri{background:var(--lt-accent,#1a73e8);border-color:var(--lt-accent,#1a73e8);color:#fff}
+  `;
+  function css(doc) {
+    if (doc.getElementById(STYLE_ID)) return;
+    const s = doc.createElement("style");
+    s.id = STYLE_ID;
+    s.textContent = CSS;
+    doc.head.appendChild(s);
+  }
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+
+  /**
+   * Open the picker under anchorEl; resolves the chosen scope (saved under opts.key) or null.
+   * opts: key, value, def, here, tiers, tier (reach a pin starts with), anywhere:false, places (extra names), title, ok.
+   */
+  function picker(kernel, anchorEl, o) {
+    return new Promise((done) => { open(kernel, anchorEl, o || {}, done).catch((e) => { console.error("place", e); done(null); }); });
+  }
+  async function open(kernel, anchorEl, opt, done) {
+    const doc = (anchorEl && anchorEl.ownerDocument) || document;
+    const win = doc.defaultView || window;
+    css(doc);
+    const T = t();
+    const s0 = opt.value ? scope(opt.value) : await load(kernel, opt.key, opt.def);
+    const tiers = (opt.tiers || TIERS).slice();
+    let here = geo(opt.here);
+    // Reach and name are kept apart so leaving a name returns to the reach you had.
+    const st = {
+      me: s0.name ? !s0.at : s0.me || !s0.at, at: s0.name ? null : s0.at || here, km: s0.name ? 10 : s0.km,
+      name: s0.name, nat: s0.name ? s0.at : null, nr: s0.name ? s0.km : null, list: [], city: "",
+    };
+    if (!st.at) st.at = here;
+    if (opt.anywhere === false && st.km == null) st.km = opt.tier || 10;
+    const el = doc.createElement("div");
+    el.className = "lt-place";
+    el.innerHTML = `<div class="lt-place-in" role="dialog" aria-label="${esc(T.where)}">
+      <div class="lt-place-hd"><b>${esc(opt.title || T.where)}</b><button type="button" class="lt-place-x" data-x aria-label="${esc(T.cancel)}">×</button></div>
+      <div class="lt-place-bd">
+        <div class="lt-place-seg"><button type="button" data-from="me">◎ ${esc(T.me)}</button><button type="button" data-from="pin">⌖ ${esc(T.pin)}</button></div>
+        <div class="lt-place-map"></div><div class="lt-place-sum" data-sum></div>
+        <div class="lt-place-h">${esc(T.reach)}</div>
+        <div class="lt-place-chips" data-tiers>${tiers.map((n) => `<button type="button" data-km="${n}">${esc(kmText(n))}</button>`).join("")}${opt.anywhere === false ? "" : `<button type="button" data-km="">${esc(T.anywhere)}</button>`}</div>
+        <div class="lt-place-h">${esc(T.names)}<small>${esc(T.namesSub)}</small></div>
+        <div class="lt-place-chips" data-names><span class="lt-place-empty">…</span></div>
+        <div class="lt-place-name"><input type="text" maxlength="80" enterkeyhint="done" placeholder="${esc(T.type)}" value="${esc(st.name)}"><button type="button" data-typed>${esc(T.use)}</button></div>
+      </div>
+      <div class="lt-place-ft"><button type="button" data-x>${esc(T.cancel)}</button><button type="button" class="pri" data-ok>${esc(opt.ok || T.show)}</button></div></div>`;
+    (doc.body || doc.documentElement).appendChild(el);
+    const box = el.querySelector(".lt-place-in");
+    const r = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : null;
+    if (r && win.innerWidth >= 700) {
+      el.classList.add("pop");
+      box.style.left = Math.max(8, Math.min(win.innerWidth - 408, r.left)) + "px";
+      box.style.top = Math.min(r.bottom + 6, Math.max(8, win.innerHeight - 560)) + "px";
+      box.style.maxHeight = (win.innerHeight - Math.min(r.bottom + 6, Math.max(8, win.innerHeight - 560)) - 8) + "px";
+    }
+    const $ = (s) => el.querySelector(s);
+    const mapEl = $(".lt-place-map");
+    let v = null, gone = false, note = "";
+    const result = () => (st.name ? scope({ name: st.name, at: st.nat, km: st.nr }) : scope({ me: st.me, at: st.at, km: st.km }));
+    function paint() {
+      for (const b of el.querySelectorAll("[data-from]")) b.classList.toggle("on", !st.name && (b.dataset.from === "me") === st.me);
+      for (const b of el.querySelectorAll("[data-km]")) b.classList.toggle("on", !st.name && (b.dataset.km === "" ? st.km == null : Number(b.dataset.km) === st.km));
+      for (const b of el.querySelectorAll("[data-nm]")) b.classList.toggle("on", key(st.list[+b.dataset.nm].name) === key(st.name));
+      mapEl.classList.toggle("any", isAny(result()) || (!!st.name && !st.nat));
+      $("[data-sum]").textContent = note || text(result());
+      const reach = st.name ? st.nr : st.km;
+      if (v && reach) v.setRadius(reach);
+    }
+    function frame() {
+      if (!v) return;
+      const c = st.name ? st.nat : st.at;
+      const reach = st.name ? st.nr : st.km;
+      if (c) v.setCenter(c);
+      if (c && reach) v.zoomFor(reach);
+    }
+    let namesT = 0, namesSeq = 0;
+    async function loadNames() {
+      const seq = ++namesSeq;
+      const c = st.at || here || st.nat;
+      const list = await places(kernel, c, { extra: opt.places, city: st.city, km: Math.max(300, (st.km || 0) * 3) }).catch(() => []);
+      if (gone || seq !== namesSeq) return;
+      st.list = list;
+      $("[data-names]").innerHTML = list.length ? list.map((p, i) => `<button type="button" data-nm="${i}" title="${esc(p.name)}">${p.city ? "◉" : "⌖"} ${esc(p.name)}<small>${p.city ? esc(T.city) + " · " : ""}${p.km != null ? esc(kmText(p.km)) : p.n}</small></button>`).join("")
+        : `<span class="lt-place-empty">${esc(T.none)}</span>`;
+      for (const b of el.querySelectorAll("[data-nm]")) b.onclick = () => pickName(st.list[+b.dataset.nm]);
+      paint();
+    }
+    const namesSoon = () => { clearTimeout(namesT); namesT = setTimeout(loadNames, 350); };
+    function pickName(p) {
+      if (!p) return;
+      st.name = p.name;
+      st.nat = { lat: p.lat, lng: p.lng, label: p.name };
+      st.nr = regionKm(p);
+      note = "";
+      $(".lt-place-name input").value = p.name;
+      paint();
+      frame();
+    }
+    async function fromMe(auto) {
+      note = "";
+      try {
+        const p = await kernel.call("geo.once");
+        if (gone) return;
+        here = geo(p);
+        if (p && typeof p.city === "string") st.city = p.city.slice(0, 80);
+        if (auto && st.name) { namesSoon(); return; }
+        st.me = true; st.at = here; st.name = "";
+        if (v) v.me(here);
+        if (st.km == null && !auto) st.km = opt.tier || 10;
+        frame();
+        namesSoon();
+      } catch {
+        if (gone) return;
+        note = T.noGeo;
+        st.me = false;
+      }
+      paint();
+    }
+    const close = (res) => {
+      if (gone) return;
+      gone = true;
+      clearTimeout(namesT);
+      doc.removeEventListener("keydown", onKey, true);
+      try { if (v) v.destroy(); } catch {}
+      el.remove();
+      if (res && opt.key) save(kernel, opt.key, res);
+      done(res || null);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(null); } };
+    doc.addEventListener("keydown", onKey, true);
+    el.addEventListener("click", (e) => { if (e.target === el || e.target.closest("[data-x]")) close(null); });
+    $("[data-ok]").onclick = () => close(result());
+    for (const b of el.querySelectorAll("[data-from]")) b.onclick = () => {
+      if (b.dataset.from === "me") return fromMe(false);
+      st.me = false; st.name = ""; note = T.drag;
+      if (!st.at && v) st.at = v.center();
+      if (st.km == null) st.km = opt.tier || 10;
+      paint();
+    };
+    for (const b of el.querySelectorAll("[data-km]")) b.onclick = () => {
+      st.km = b.dataset.km === "" ? null : Number(b.dataset.km);
+      if (st.name) { st.me = false; st.at = st.nat || st.at; st.name = ""; $(".lt-place-name input").value = ""; }
+      note = "";
+      paint();
+      frame();
+      namesSoon();
+    };
+    const typed = () => {
+      const n = $(".lt-place-name input").value.replace(/\s+/g, " ").trim();
+      if (!n) { st.name = ""; return paint(); }
+      const hit = st.list.find((p) => key(p.name) === key(n));
+      if (hit) return pickName(hit);
+      st.name = n; st.nat = null; st.nr = null; note = "";
+      paint();
+    };
+    $("[data-typed]").onclick = typed;
+    $(".lt-place-name input").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); typed(); } };
+    paint();
+    loadNames();
+    if (st.me && !here) fromMe(true);
+    if (!(win.LT && win.LT.MapKit)) return;
+    const reach = (st.name ? st.nr : st.km) || opt.tier || 10;
+    v = await win.LT.MapKit.view(kernel, mapEl, {
+      center: (st.name && st.nat) || st.at || here || opt.center || START, pick: true, pinColor: "#1a73e8", me: here, locate: true,
+      radius: { km: reach, onChange: (k) => { if (st.name) { st.nr = k; } else st.km = k; paint(); } },
+      onLocate: (g) => { here = geo(g); st.me = true; st.at = here; st.name = ""; if (st.km == null) st.km = opt.tier || 10; note = ""; paint(); namesSoon(); },
+      onError: () => { note = T.noGeo; paint(); },
+    }).catch(() => null);
+    if (gone) { if (v) v.destroy(); return; }
+    if (!v) { mapEl.hidden = true; return; }
+    v.map.on("dragend", () => {
+      const c = v.center();
+      if (st.name && st.nat) { st.nat = Object.assign({}, c, { label: st.name }); }
+      else { st.me = false; st.at = c; if (st.km == null) st.km = opt.tier || 10; }
+      note = "";
+      paint();
+      namesSoon();
+    });
+    paint();
+    frame();
+  }
+
+  window.LT = Object.assign(window.LT || {}, {
+    Place: { TIERS, WIDE, scope, match, named, distance, query, text, kmText, key, generic, load, save, resolve, places, picker },
+  });
+  if (window.LT && LT.registerSource) LT.registerSource("core/place.js", __lt_core_place);
+})();

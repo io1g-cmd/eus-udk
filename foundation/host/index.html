@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>EUS</title></head>
+<body>
+<script>
+"use strict";
+// The package root is this folder. The OS page lives at the repo root, which NW will not
+// treat as the app, so mount that page here and keep this window's Node context.
+(function () {
+  const fs = require("fs");
+  const path = require("path");
+  const root = path.resolve(process.env.EUS_HOST_DIR || __dirname, "..", "..");
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const baseHref = pathToFileURL(root + path.sep);
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const native = window.EUSNative;
+  const hostFiles = window.__EUS_HOST_FILES;
+  const base = parsed.createElement("base");
+  base.href = baseHref;
+  parsed.head.insertBefore(base, parsed.head.firstChild);
+  const scripts = [...parsed.querySelectorAll("script")].map((s) => ({
+    src: s.getAttribute("src"),
+    text: s.textContent,
+  }));
+  const engines = [
+    "foundation/groups.js",
+    "foundation/kyc/personid.js",
+    "foundation/host/capture.js",
+    "foundation/kyc/engine.js",
+    "foundation/intake/engine.js",
+    "foundation/procedures.js",
+    "foundation/desk.js",
+  ].map((src) => ({ src, text: "" }));
+  const kernelAt = scripts.findIndex((s) => s.src && /(^|\/)kernel\.js$/.test(s.src));
+  if (kernelAt >= 0) scripts.splice(kernelAt, 0, ...engines);
+  const afterKernel = kernelAt >= 0 ? kernelAt + engines.length + 1 : scripts.length;
+  scripts.splice(afterKernel, 0,
+    { src: "foundation/host/boot-services.js", text: "" },
+    { src: "foundation/host/boot-engines.js", text: "" });
+  for (const s of parsed.querySelectorAll("script")) s.remove();
+  document.replaceChild(parsed.documentElement, document.documentElement);
+  window.EUSNative = native;
+  window.__EUS_HOST_FILES = hostFiles || {};
+  if (!window.__EUS_HOST_FILES["foundation/euss-protocol.js"]) {
+    try {
+      window.__EUS_HOST_FILES["foundation/euss-protocol.js"] = fs.readFileSync(path.join(root, "foundation", "euss-protocol.js"), "utf8");
+    } catch (_) {}
+  }
+  let i = 0;
+  function next() {
+    patchBlobUnb64();
+    if (i >= scripts.length) return;
+    const item = scripts[i++];
+    const n = document.createElement("script");
+    if (item.src) {
+      n.src = new URL(item.src, baseHref).href + "?host=1";
+      n.onload = next;
+      n.onerror = next;
+      document.body.appendChild(n);
+    } else {
+      // document.write from a script we inserted clears this document and drops the rest of the boot chain.
+      const injected = [];
+      const prevWrite = document.write;
+      const prevLn = document.writeln;
+      document.write = (...parts) => {
+        const html = parts.join("");
+        const re = /<script\s+src="([^"]+)"/gi;
+        let m;
+        while ((m = re.exec(html))) injected.push(m[1]);
+      };
+      document.writeln = document.write;
+      try {
+        n.textContent = item.text;
+        document.body.appendChild(n);
+      } finally {
+        document.write = prevWrite;
+        document.writeln = prevLn;
+      }
+      let at = i;
+      for (const src of injected) scripts.splice(at++, 0, { src, text: "" });
+      next();
+    }
+  }
+  next();
+  function patchBlobUnb64() {
+    const U = window.LT && window.LT.U;
+    if (!U || !U.unb64 || U.unb64.__eusBlob) return;
+    const orig = U.unb64.bind(U);
+    function unb64(s) {
+      const str = String(s || "");
+      if (str.slice(0, 8) === "eusblob:") {
+        const bag = window.__EUS_BLOBS;
+        const buf = bag && bag[str.slice(8)];
+        if (buf) {
+          delete bag[str.slice(8)];
+          const u = new Uint8Array(buf.length);
+          for (let i = 0; i < buf.length; i++) u[i] = buf[i];
+          return u;
+        }
+      }
+      return orig(str);
+    }
+    unb64.__eusBlob = true;
+    U.unb64 = unb64;
+  }
+  function pathToFileURL(p) {
+    // The same on every system: file:///opt/eus/ and file:///C:/eus/
+    const u = String(p).replace(/\\/g, "/").split("/").map((x) => (/^[A-Za-z]:$/.test(x) ? x : encodeURIComponent(x))).join("/");
+    return "file://" + (u[0] === "/" ? "" : "/") + u;
+  }
+})();
+</script>
+</body>
+</html>

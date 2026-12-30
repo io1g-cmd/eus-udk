@@ -1,0 +1,142 @@
+{
+  "id": "eus-kyc",
+  "version": 1,
+  "name": "EUS identity check",
+  "voterTag": "voter",
+  "conductor": {
+    "kind": "script",
+    "agent": {
+      "optional": true,
+      "instructions": "You conduct a short identity call for an older adult. One calm sentence at a time. Read the package prompt for the current beat. Do not decide whether they pass."
+    }
+  },
+  "messages": {
+    "closed": "Identity checks are not open right now. Please try again later.",
+    "queued": "You are number {n} in line. Please keep this chat open. We will call you when it is your turn.",
+    "calling": "We are calling you now. Please answer the video call. Sit in a bright place and have your identity document with you.",
+    "pass": "You are verified. You can vote on this node.",
+    "spoof": "We could not confirm that check. Please wait before you try again.",
+    "minor": "That check did not finish. You can try again in a little while.",
+    "noShow": "We called and did not see you join. Please wait before you try again.",
+    "ban": "We cannot offer another identity check.",
+    "review": "A person at this node will look at your check. We will write to you here."
+  },
+  "cooldowns": {
+    "minor": { "tries": 3, "windowMs": 86400000 },
+    "noShow": { "ms": 1200000 },
+    "spoof": { "ms": 1200000 },
+    "repeatSpoof": { "ban": true, "ms": 1200000 }
+  },
+  "steps": [
+    {
+      "type": "form",
+      "id": "consent",
+      "title": "Verify my identity",
+      "intro": "This is a short video call with this node. One person, one vote. You can stop before you answer the call.",
+      "chat": "direct",
+      "submitLabel": "I agree",
+      "consent": {
+        "required": true,
+        "text": "What we collect: a live video of you and your identity document while you follow a few simple steps. Why: to see that you are a real person and that the document belongs to you. Who looks: this node's check, and a person here if the check is not sure. How long: the pictures stay on this node's private files, not in your public profile and not in the shared catalog. How to withdraw: send a message in this chat saying you want the check removed. We stop using the pictures. A vote already given is a separate signature and is not the pictures."
+      },
+      "fields": [
+        {
+          "k": "ready",
+          "type": "check",
+          "label": "I am ready for a short video call, and I have my identity document with me.",
+          "required": true
+        }
+      ]
+    },
+    {
+      "type": "schedule",
+      "policy": {
+        "oneAtATime": true,
+        "sessionMs": 600000,
+        "arriveMs": 180000
+      }
+    },
+    {
+      "type": "live-capture",
+      "video": true,
+      "draw": { "max": 7 },
+      "fixed": [
+        {
+          "k": "doc_front",
+          "fixed": true,
+          "holdMs": 3500,
+          "say": "Hold the front of your identity document so it fills the picture.",
+          "spoken": "Please hold the front of your identity document up to the camera, so the whole card fills the picture. Take your time."
+        },
+        {
+          "k": "doc_back",
+          "fixed": true,
+          "holdMs": 3500,
+          "say": "Turn the document over and show the back.",
+          "spoken": "Please turn the document over and show the back. Keep it steady so the edges stay in the picture.",
+          "check": "The document is flipped to the back side. The back face and its edges are visible, not the portrait side."
+        },
+        {
+          "k": "doc_mrz",
+          "fixed": true,
+          "holdMs": 4000,
+          "say": "Move closer so the two lines of letters at the bottom are easy to read.",
+          "spoken": "Please move the document a little closer. We need the two lines of letters and numbers along the bottom."
+        }
+      ],
+      "actions": [
+        { "k": "turn_left", "group": "head_yaw", "holdMs": 2800, "say": "Turn your head to your left.", "spoken": "Please turn your head to your left. Hold still.", "check": "The head is yawed to the person's left. It is not a right turn or a tilt." },
+        { "k": "turn_right", "group": "head_yaw", "holdMs": 2800, "say": "Turn your head to your right.", "spoken": "Please turn your head to your right. Hold still.", "check": "The head is yawed to the person's right. It is not a left turn or a tilt." },
+        { "k": "tilt_left", "group": "head_tilt", "holdMs": 2800, "say": "Tilt your head toward your left shoulder.", "spoken": "Please tilt your head toward your left shoulder. Hold still.", "check": "The head is rolled toward the person's left shoulder, not turned left or right." },
+        { "k": "tilt_right", "group": "head_tilt", "holdMs": 2800, "say": "Tilt your head toward your right shoulder.", "spoken": "Please tilt your head toward your right shoulder. Hold still.", "check": "The head is rolled toward the person's right shoulder, not turned left or right." },
+        { "k": "look_up", "group": "gaze", "holdMs": 2600, "say": "Look up.", "spoken": "Please look up, toward the top of the screen. Hold still.", "check": "The eyes look upward. The head is not simply turned." },
+        { "k": "look_down", "group": "gaze", "holdMs": 2600, "say": "Look down.", "spoken": "Please look down a little. Hold still.", "check": "The eyes look downward. The head is not simply turned." },
+        { "k": "eyes_both", "group": "eyes", "holdMs": 2200, "say": "Close both eyes.", "spoken": "Please close both eyes and hold them closed.", "check": "Both eyes are closed at once. A wink of one eye does not pass." },
+        { "k": "wink_left", "group": "eyes", "holdMs": 2200, "say": "Close your left eye only.", "spoken": "Please close only your left eye. Keep the other eye open.", "check": "The person's left eye is closed and the other eye stays open." },
+        { "k": "mouth_open", "holdMs": 2400, "say": "Open your mouth wide.", "spoken": "Please open your mouth wide, then hold still.", "check": "The mouth is open wide. A closed-mouth smile does not pass." },
+        { "k": "smile_broad", "holdMs": 2400, "say": "Smile broadly.", "spoken": "Please give a big smile, with your teeth showing if you can. Hold still.", "check": "A broad smile is visible. The mouth is not opened wide as if speaking." },
+        { "k": "eyebrows", "holdMs": 2200, "say": "Raise your eyebrows.", "spoken": "Please raise your eyebrows and hold them up.", "check": "Both eyebrows are raised. The eyes are not closed." },
+        { "k": "cover_mouth", "holdMs": 2800, "say": "Cover your mouth with your hand.", "spoken": "Please cover your mouth with your hand. Keep your eyes visible.", "check": "A hand covers the mouth. The eyes stay visible." },
+        { "k": "touch_nose", "holdMs": 2800, "say": "Touch your nose with one index finger.", "spoken": "Please touch the tip of your nose with one index finger. Hold still.", "check": "One index finger touches the nose. The whole hand is not covering the mouth." },
+        { "k": "touch_ear", "holdMs": 3000, "say": "Touch your right ear with your left hand.", "spoken": "Please touch your right ear with your left hand. Hold still.", "check": "The left hand reaches across and touches the right ear." },
+        { "k": "show_palm", "holdMs": 3000, "say": "Hold up {n} fingers, palm toward the camera.", "spoken": "Please hold your palm toward the camera and show {n} fingers. Hold still.", "check": "An open palm faces the camera and shows exactly {n} fingers. It is not a thumbs-up, peace sign, or OK sign." },
+        { "k": "thumbs_up", "holdMs": 2400, "say": "Give a thumbs up.", "spoken": "Please give a thumbs up, where the camera can see it.", "check": "A thumbs-up is visible. It is not an open palm or a peace sign." },
+        { "k": "peace", "holdMs": 2400, "say": "Make a peace sign.", "spoken": "Please hold up two fingers in a peace sign. Hold still.", "check": "A peace sign, two fingers in a V, is visible. It is not a thumbs-up or an open palm." },
+        { "k": "ok_sign", "holdMs": 2400, "say": "Make an OK sign.", "spoken": "Please make an OK sign with your thumb and finger. Hold still.", "check": "An OK sign is visible: thumb and finger form a circle. It is not a thumbs-up or a peace sign." },
+        { "k": "cover_eye_left", "group": "eye_cover", "holdMs": 2600, "say": "Cover your left eye with your hand.", "spoken": "Please cover your left eye with your hand. Keep the other eye open.", "check": "A hand covers the person's left eye only. The other eye stays open." },
+        { "k": "cover_eye_right", "group": "eye_cover", "holdMs": 2600, "say": "Cover your right eye with your hand.", "spoken": "Please cover your right eye with your hand. Keep the other eye open.", "check": "A hand covers the person's right eye only. The other eye stays open." },
+        { "k": "doc_beside", "group": "document", "holdMs": 3500, "say": "Hold your document next to your face.", "spoken": "Please hold your identity document next to your cheek, so we see your face and the document together.", "check": "The face and the document are in the same frame, side by side. The document is not covering the face." },
+        { "k": "doc_tilt", "group": "document", "holdMs": 3500, "say": "Tilt the document so the shiny mark and the edges show.", "spoken": "Please tilt your document slowly so the shiny mark catches the light and we can see the edges.", "check": "The document is tilted. A hologram or shiny mark catches light, and the card edges are visible. A flat photocopy does not pass." },
+        { "k": "read_digits", "holdMs": 4000, "say": "Read these digits out loud, with your mouth visible: {nonce}", "spoken": "Please read these digits out loud, slowly, and keep your mouth in the picture: {nonce}", "check": "The mouth is visible and open as if speaking the on-screen digits. A closed mouth does not pass." },
+        { "k": "phone_arm", "holdMs": 3200, "say": "Hold the phone out at arm's length, then bring it close.", "spoken": "Please hold the phone out at arm's length so we see you smaller, then bring it close again.", "check": "The face becomes smaller, as if the phone moved to arm's length, in this beat compared with the face size of the other frames." }
+      ]
+    },
+    {
+      "type": "ai-judge",
+      "model": "openrouter/free",
+      "fallback": "google/gemma-4-31b-it:free",
+      "prompt": "You check a live identity call for an older adult. Reply with one JSON object and no other text. Decide only from the frames and the beat list. Score liveness (a real person moving), whether each beat matches its frame, whether the face matches the document portrait, and read the document fields. Do not invent a check digit: the mrzCheck object is already computed and is passed to you. Fields: liveHuman boolean, spoof boolean, confidence number from 0 to 1, actions object of beat key to boolean, faceMatch boolean, docConsistent boolean, fields object with name, dob, nationality, sex, docNumber, expiry, and mrz as two or three lines.",
+      "thresholds": {
+        "confidence": 0.8,
+        "requireLive": true,
+        "requireFace": true,
+        "requireMrz": true,
+        "requireActions": true
+      }
+    },
+    {
+      "type": "manual-approve",
+      "when": "review"
+    },
+    {
+      "type": "grant",
+      "role": "voter",
+      "enrol": true,
+      "note": "EUS identity check"
+    },
+    {
+      "type": "notify",
+      "text": "You are verified. You can vote on this node."
+    }
+  ]
+}

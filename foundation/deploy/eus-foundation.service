@@ -1,0 +1,26 @@
+[Unit]
+Description=EUS Foundation node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eus
+Group=eus
+WorkingDirectory=/opt/eus/current
+Environment=HOME=/var/lib/eus
+Environment=XDG_CACHE_HOME=/var/lib/eus/cache
+Environment=XDG_CONFIG_HOME=/var/lib/eus/config
+EnvironmentFile=/etc/eus/foundation.env
+# run-headless.sh calls xvfb-run when DISPLAY is unset.
+ExecStart=/bin/sh /opt/eus/current/scripts/run-headless.sh
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+ReadWritePaths=/var/lib/eus
+
+[Install]
+WantedBy=multi-user.target

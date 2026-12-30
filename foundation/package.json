@@ -1,0 +1,14 @@
+{
+  "name": "euss",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "bridge": "node ops-bridge.js",
+    "node": "sh ../scripts/run-headless.sh"
+  },
+  "dependencies": {
+    "eus-udk": "file:..",
+    "ws": "^8.18.0"
+  }
+}
