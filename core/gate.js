@@ -59,7 +59,10 @@
     "peer.send": "net", "peer.online": "read",
     "local.get": "local", "local.set": "local", "local.del": "local", "local.keys": "local",
   };
-  const CALL_CAPS = { "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  const CALL_CAPS = { "net.pace": "local", "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  /** Reads that show whom an app has on screen; net/pace.js lets those people through first. */
+  const LOOKS = /^(db\.(resolve\w*|list|meta|view)|trust\.peerInfo|people\.circle|topic\.(thread|get|person))$/;
+  const paceOf = (k) => (k.port && k.port.pace) || null;
   const EVENT_CAPS = { "geo.pos": "geo", "hw.msg": "hw" };
 
   const S = new WeakMap();
@@ -435,6 +438,10 @@
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : {}, { by: app.path.slice() });
       }
+      if (ref === "net.pace") {
+        const o = Array.isArray(params) ? params[0] : params;
+        params = Object.assign({}, o && typeof o === "object" ? o : {}, { by: app.key });
+      }
       if (ref.startsWith("mi.")) {
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o == null ? {} : { id: o }), { by: app.path.slice() });
@@ -528,6 +535,7 @@
     if (!t.startsWith(app.name + ".")) throw new Error("frame.t must start with “" + app.name + ".”");
     if (OS_FRAMES.has(app.name)) throw new Error("frame channel reserved by the OS: " + app.name);
     const o = opts && typeof opts === "object" ? opts : {};
+    if (paceOf(k)) await paceOf(k).onActiveWrite("", pub);
     const peer = o.live
       ? k.p2p && k.p2p.byPub.get(String(pub || "").toLowerCase())
       : await k.reach(pub, o.tid, o.ms);
@@ -643,6 +651,7 @@
     }
     if (!RECORDED.has(cap)) {
       count(k, app, label);
+      if (LOOKS.test(label) && paceOf(k)) paceOf(k).noteCall(app.key, op, a);
       return run();
     }
     try {
@@ -679,6 +688,7 @@
     let browserId = null;
     const emit = (pos) => {
       if (!pos || typeof pos.lat !== "number") return;
+      if (paceOf(k)) paceOf(k).setSelf("earth", pos);
       k.emit("geo.pos", { lat: pos.lat, lng: pos.lng, acc: pos.acc != null ? pos.acc : null, ts: pos.ts || Date.now() });
     };
     k.svc("geo", {

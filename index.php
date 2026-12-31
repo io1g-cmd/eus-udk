@@ -72,7 +72,6 @@ require_once __DIR__ . '/site/updates.php';
             <a class="btn btn--solid" id="enter-eus" href="index.html" title="Open the stable web build">Stable Web</a>
             <a class="btn btn--live" href="https://github.com/io1g-cmd/eus-udk" target="_blank" rel="noopener noreferrer" title="Live development on GitHub">Live dev</a>
           </span>
-          <a class="btn btn--ghost" href="#updates">Latest Update</a>
         </div>
         <p class="cite-line" lang="zh-Hans">
           <span class="cite-line__pixel">書 · 堯典</span>
@@ -335,7 +334,7 @@ require_once __DIR__ . '/site/updates.php';
   <dialog class="enter-warn" id="enter-warn" aria-labelledby="enter-warn-title">
     <p class="enter-warn__name">
       <img class="eyebrow__seal" src="site/brand/eus-cross-badge-64.png" width="18" height="18" alt="">
-      <span>POC 2 · Shallow Disciple</span>
+      <span>POC 2.1 · Shallow Disciple</span>
       <span class="enter-warn__art" aria-hidden="true" lang="zh-Hant">膚淺之</span>
     </p>
     <h2 id="enter-warn-title">Before you enter</h2>
@@ -362,7 +361,7 @@ Remote video ID check (US Eastern):
 • Your windows (ET): 
 
 Thanks."
-) ?>">TestFlight</a>, or run your own P2P shell (for example NW.js) so transfer can work normally on a restricted network.</p>
+) ?>">TestFlight</a>, or run it locally with npm start (NW.js remains an option) so transfer can work normally on a restricted network.</p>
     <div class="cta-row">
       <span class="enter-split">
         <a class="btn btn--solid" href="index.html" autofocus title="Open the stable web build">Stable Web</a>

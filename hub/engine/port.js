@@ -426,6 +426,7 @@ const CFG = [
     { k: "freqGraceMs", type: "int", min: 0, label: "freqGraceMs", hint: "slack before a freq is late" },
     { k: "claimRateMax", type: "int", min: 1, label: "claims / 10s", hint: "flood cap on incoming claims",
       from: (c) => (c.claimRateLimit || {}).max, to: (v) => ({ claimRateLimit: { windowMs: 10000, max: v } }) },
+    { k: "live", type: "int", min: 0, max: 100000, label: "live / min", hint: "new claims a minute, in and out, all apps together; 0 = off" },
     { k: "portAutoStart", type: "bool", label: "start port on boot" },
     { k: "trustDepth", type: "int", min: 0, max: 16, label: "trustDepth",
       hint: "hops an introduction may travel; 0 = only people I tagged myself" },

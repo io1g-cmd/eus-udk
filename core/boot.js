@@ -6,7 +6,7 @@
     "sys/paths.js", "sys/theme.js", "sys/lang.js",
     "core/local.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/ui.js", "core/cli.js", "core/camera.js", "core/sign.js", "core/qr.js",
     "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
-    "net/native.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
+    "net/native.js", "net/p2p.js", "net/greet.js", "net/pace.js", "net/live.js", "net/port.js", "kernel.js",
   ];
 
   const SEED_SYS_FILES = [
@@ -14,7 +14,7 @@
     "core/store.js", "core/local.js", "core/ledger.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/boot.js", "core/vault.js", "core/restore.js",
     "core/wire.js", "core/ui.js", "core/cli.js", "core/camera.js", "core/sign.js", "core/qr.js",
     "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
-    "net/native.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
+    "net/native.js", "net/p2p.js", "net/greet.js", "net/pace.js", "net/live.js", "net/port.js", "kernel.js",
   ];
   // Apps land on Start; modules are child program nodes (e.g. ConSense's Home/Setting) that are
   // seeded into the tree and versioned apart but never placed on Start on their own.

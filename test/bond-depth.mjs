@@ -23,7 +23,7 @@ for (const rel of [
   "core/pathdb.js", "core/node.js", "core/wire.js", "core/boot.js", "core/vault.js", "core/restore.js", "core/ui.js",
   "core/camera.js", "core/sign.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js",
   "core/activity.js", "core/pkg.js", "core/trend.js", "core/key.js", "core/rule.js", "core/bond.js", "core/devices.js",
-  "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
+  "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/pace.js", "net/live.js", "net/port.js", "kernel.js",
 ]) {
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, rel), "utf8"), { filename: rel });
 }

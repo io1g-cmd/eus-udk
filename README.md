@@ -1,7 +1,7 @@
 # EUS — UDK (United Development Kit)
 
-<img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/69f5f17c-fe77-4679-8dcc-2dcb36c348bb" />
-<img width="265" height="141" alt="image" src="https://github.com/user-attachments/assets/eb3b5352-9278-4986-99cd-f8a08969890a" />
+<img width="265" height="141" alt="image" src="site/media/readme-gate-zh.png" />
+<img width="265" height="141" alt="image" src="site/media/readme-gate-en.png" />
 
 [Stable [Web](https://myeus.com/index.html)] (lacks P2P transfer capabilities)
 

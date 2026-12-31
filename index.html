@@ -170,6 +170,7 @@
 <script src="net/native.js"></script>
 <script src="net/p2p.js"></script>
 <script src="net/greet.js"></script>
+<script src="net/pace.js"></script>
 <script src="net/live.js"></script>
 <script src="net/port.js"></script>
 <script src="kernel.js"></script>
@@ -660,6 +661,7 @@ async function thawIfNeeded(identity) {
 async function startKernel(identity, pin, opts) {
   const sfx = LT.Vault.suffix(identity);
   if (!sfx) throw new Error("need identity");
+  gateRings.step(1);
   try {
     if (!(opts && opts.thawed)) {
       if (!(await thawIfNeeded(identity))) {
@@ -895,7 +897,7 @@ const gateRings = (() => {
   function draw(t) {
     raf = 0; if (!on) return;
     const z = Math.min(2, devicePixelRatio || 1), w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== Math.round(w * z) || cv.height !== Math.round(h * z)) { cv.width = Math.round(w * z); cv.height = Math.round(h * z); }
-    seen += (done - seen) * 0.12; const u = (t - t0) / 1000, big = Math.hypot(w, h) / 2, near = Math.min(w, h) * 0.13;
+    seen = done >= 1 ? 1 : seen + (done - seen) * 0.12; const u = (t - t0) / 1000, big = Math.hypot(w, h) / 2, near = Math.min(w, h) * 0.13;
     g.setTransform(z, 0, 0, z, 0, 0); g.clearRect(0, 0, w, h); g.translate(w / 2, h / 2); g.lineCap = "round"; g.globalCompositeOperation = "lighter";
     const N = 42, open = Math.min(1, u / 0.7), e = 1 - (1 - open) ** 3;
     for (let i = 0; i < N; i++) {
@@ -904,7 +906,9 @@ const gateRings = (() => {
       g.fillStyle = `rgba(${c},${0.85 * e})`; g.beginPath(); g.arc(Math.cos(a0 + len) * r * (0.6 + 0.4 * e), Math.sin(a0 + len) * r * (0.6 + 0.4 * e), 1.2 + (1 - k) * 1.8, 0, 7); g.fill();
     }
     const s = g.createRadialGradient(0, 0, 0, 0, 0, near * (0.7 + 0.5 * seen)); s.addColorStop(0, `rgba(255,243,223,${0.25 + 0.7 * seen})`); s.addColorStop(1, "rgba(255,194,122,0)"); g.fillStyle = s; g.beginPath(); g.arc(0, 0, near * 1.4, 0, 7); g.fill();
-    g.globalCompositeOperation = "source-over"; raf = requestAnimationFrame(draw);
+    g.globalCompositeOperation = "source-over";
+    // Key made: hold the closed rings. Repainting a full screen through seed and boot starves every database read behind it.
+    if (done < 1) raf = requestAnimationFrame(draw);
   }
   return { start() { on = true; done = seen = 0; t0 = performance.now(); if (!raf) raf = requestAnimationFrame(draw); }, step(x) { done = Math.max(done, x); }, stop() { on = false; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); } };
 })();
@@ -987,7 +991,7 @@ async function gateGo() {
     if (!tid) tid = freshTraceId();
     beginCreate();
     disarmGuest();
-    const old = document.getElementById("g-old"), id = guest ? await LT.deriveIdentity(answers, tid) : await identityFromAnswers(answers, tid, "", old && old.checked ? 1 : 2); gateRings.step(1);
+    const old = document.getElementById("g-old"), id = guest ? await LT.deriveIdentity(answers, tid) : await identityFromAnswers(answers, tid, "", old && old.checked ? 1 : 2);
     const sfx = LT.Restore.suffix(id);
     const hit = packages.find((p) => p.suffix === sfx);
     if (hit) {

@@ -43,7 +43,14 @@
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
     const g = { lat: +lat.toFixed(5), lng: +lng.toFixed(5) };
     if (v.label) g.label = String(v.label).slice(0, 80);
+    if (v.alt != null && v.alt !== "" && Number.isFinite(Number(v.alt))) g.alt = +Number(v.alt).toFixed(1);
+    if (v.space) g.space = String(v.space).slice(0, 32);
     return g;
+  }
+  /** Height and space count: a tower and the mine below it are apart, another space is no distance at all (null). */
+  function distKm(a, b) {
+    if (!a || !b || (a.space || "earth") !== (b.space || "earth")) return null;
+    return Math.hypot(km(a, b), ((Number(a.alt) || 0) - (Number(b.alt) || 0)) / 1000);
   }
   /** One spelling per name: width, case, spaces and punctuation do not make two places. */
   const key = (s) => String(s == null ? "" : s).normalize("NFKC").toLowerCase().replace(/[\s.,·・、，。()（）"'`_\-]+/g, " ").trim();
@@ -370,7 +377,7 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Place: { TIERS, WIDE, scope, match, named, distance, query, text, kmText, key, generic, load, save, resolve, places, picker },
+    Place: { TIERS, WIDE, geo, km, distKm, scope, match, named, distance, query, text, kmText, key, generic, load, save, resolve, places, picker },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/place.js", __lt_core_place);
 })();

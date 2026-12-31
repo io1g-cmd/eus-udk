@@ -20,6 +20,10 @@
   const RATE_MAX = 100000;
   const SENT_MAX = 8192;
   const RELAY_MAX = 4096;
+  const SLICE_MS = 4;          // verifying far traffic never holds a frame longer than this
+  const SLICE_GAP_MS = 12;
+  const LATER_MAX = 512;
+  const HOLD_MAX = 256;
 
   class Live {
     constructor(port) {
@@ -32,6 +36,11 @@
       this._win = new Map();
       this._sent = new Map();
       this._relayed = new Map();
+      this._later = [];          // claims from low-weight peers, waiting to be verified
+      this._laterT = null;
+      this._busy = new Map();    // verification under way: promise → peer pub
+      this._hold = new Map();    // link → { peer, at, q: Map(path \0 pub → item) }, sent on a slower beat
+      this._holdT = null;
       this._unwatch = null;
       if (this.k.db && this.k.db.watch) {
         this._unwatch = this.k.db.watch("", (path, pub, rec) => this._onLedger(path, pub, rec));
@@ -54,6 +63,9 @@
     }
 
     stop() {
+      clearTimeout(this._laterT); clearTimeout(this._holdT);
+      this._laterT = this._holdT = null;
+      this._later = []; this._hold.clear();
       if (this._timer) { clearTimeout(this._timer); this._timer = null; }
       if (this._unwatch) { this._unwatch(); this._unwatch = null; }
     }
@@ -118,19 +130,28 @@
         this._q.delete(this._q.keys().next().value);
         this.port.stats.liveSkipped++;
       }
-      this._arm();
+      this._arm(this.port.pace && this.port.pace.hot(claim.path) ? 0 : FLUSH_MS);
     }
 
-    _arm() {
-      if (this._timer || this._run) return;
+    _w(pub, path) { return this.port.pace ? this.port.pace.weight(pub, path) : 1; }
+    _fast(w) { return !this.port.pace || w >= LT.Pace.FAST; }
+    queued() { return this._later.length; }
+    held() { let n = 0; for (const h of this._hold.values()) n += h.q.size; return n; }
+
+    _arm(ms = FLUSH_MS) {
+      if (this._run) return;
+      if (this._timer) { if (ms) return; clearTimeout(this._timer); }
       this._timer = setTimeout(() => {
         this._timer = null;
         this._flush().catch((e) => this.port._log("live: " + (e && e.message)));
-      }, FLUSH_MS);
+      }, ms);
     }
 
-    async _flush() {
-      if (this._run) return;
+    _flush() {
+      if (!this._run) this._runP = this._flushAll();
+      return this._runP;
+    }
+    async _flushAll() {
       this._run = true;
       try {
         while (this._q.size) {
@@ -161,27 +182,25 @@
       return false;
     }
 
-    _rank(pub) {
+    /** Attention first, then an open session, then who holds what I need. */
+    _rank(pub, w) {
       const s = this.port._sessions.get(pub);
       let r = 0;
       if (s && !s.done) r += 2;
       if (this.port._needHashes.size && this.port._peerHoldsNeed(pub)) r += 1;
       const last = (this.port._holderScore.get(pub) || {}).last || 0;
-      return r * 1e15 + last;
+      return w * 1e17 + r * 1e15 + last;
     }
 
+    /** Count what was sent, not what is left: a rate that moves with the weight must not refill the budget. */
     _take(pub, rate) {
       const now = U.now();
       let b = this._bucket.get(pub);
-      if (!b || b.rate !== rate) {
-        b = { rate, tokens: rate, ts: now };
-        this._bucket.set(pub, b);
-      } else {
-        b.tokens = Math.min(rate, b.tokens + rate * (now - b.ts) / WINDOW_MS);
-        b.ts = now;
-      }
-      if (b.tokens < 1) return false;
-      b.tokens -= 1;
+      if (!b) { b = { used: 0, ts: now }; this._bucket.set(pub, b); }
+      b.used = Math.max(0, b.used - rate * (now - b.ts) / WINDOW_MS);
+      b.ts = now;
+      if (rate - b.used < 1) return false;
+      b.used += 1;
       return true;
     }
 
@@ -192,23 +211,63 @@
       return b;
     }
 
-    async _flushItems(items) {
+    /** Far peers get the same claims on a slower beat; a newer claim replaces the one it supersedes. */
+    _holdFor(peer, lk, it) {
+      const w = this._w(peer.pub, it.claim.path);
+      if (this._fast(w)) return false;
+      let h = this._hold.get(lk);
+      if (!h) { h = { peer, at: U.now() + FLUSH_MS / LT.Pace.share(w), q: new Map() }; this._hold.set(lk, h); }
+      h.peer = peer;
+      const key = it.claim.path + "\0" + it.claim.pub, old = h.q.get(key);
+      if (!old || old.claim.ts <= it.claim.ts) { h.q.delete(key); h.q.set(key, it); }
+      while (h.q.size > HOLD_MAX) { h.q.delete(h.q.keys().next().value); this.port.stats.liveSkipped++; }
+      this._armHold();
+      return true;
+    }
+    _armHold() {
+      if (this._holdT || !this._hold.size) return;
+      const at = Math.min(...[...this._hold.values()].map((h) => h.at));
+      this._holdT = setTimeout(() => { this._holdT = null; this._release().catch((e) => this.port._log("live: " + (e && e.message))); }, Math.max(0, at - U.now()));
+    }
+    async _release(pub) {
+      const now = U.now();
+      for (const [lk, h] of [...this._hold]) {
+        if (pub ? h.peer.pub !== pub : h.at > now) continue;
+        this._hold.delete(lk);
+        await this._flushItems([...h.q.values()], lk);
+      }
+      this._armHold();
+    }
+    /** They came into view: held claims leave now. */
+    wake(pub) {
+      for (const h of this._hold.values()) if (h.peer.pub === pub) { this._release(pub).catch(() => null); return; }
+    }
+    async flushOut(pub) {
+      clearTimeout(this._timer); this._timer = null;
+      await this._flush();
+      if (pub) await this._release(pub);
+    }
+
+    async _flushItems(items, only) {
       const me = this.k.id.pubHex;
       const selfOn = !!(this.port._selfMeshOn && this.port._selfMeshOn());
       const authed = [];
       for (const p of this._authedPeers()) {
         if (!p || !p.authed || !p.pub) continue;
         if (p.pub === me && !selfOn) continue;
+        if (only && this._linkKey(p) !== only) continue;
         authed.push(p);
       }
       const hits = [];
       for (const peer of authed) {
         const lk = this._linkKey(peer);
-        if (items.some((it) => it.from !== lk && this._covers(peer.pub, it.claim.path))) hits.push(peer);
+        let w = -1;
+        for (const it of items) if (it.from !== lk && this._covers(peer.pub, it.claim.path)) w = Math.max(w, this._w(peer.pub, it.claim.path));
+        if (w >= 0) hits.push({ peer, r: this._rank(peer.pub, w) });
       }
-      hits.sort((a, b) => this._rank(b.pub) - this._rank(a.pub));
-      const chosen = hits.slice(0, FANOUT);
-      const rest = new Set(hits.slice(FANOUT).map((p) => this._linkKey(p)));
+      hits.sort((a, b) => b.r - a.r);
+      const chosen = hits.slice(0, FANOUT).map((h) => h.peer);
+      const rest = new Set(hits.slice(FANOUT).map((h) => this._linkKey(h.peer)));
       const byPeer = new Map();
       for (const it of items) {
         if (!it.bodyChecked) {
@@ -223,6 +282,7 @@
           if (!this._covers(peer.pub, it.claim.path)) continue;
           if (rest.has(lk)) { this.port.stats.liveSkipped++; continue; }
           if (this._sent.has(lk + "\0" + it.claim.sig)) continue;
+          if (!only && this._holdFor(peer, lk, it)) continue;
           const jobs = this.port._jobsFor(peer.pub).filter((j) =>
             j.canSup && (it.claim.path === j.path || it.claim.path.startsWith(j.path + "\n")));
           if (!(await this.port._serveClaimOk(peer.pub, it.claim, jobs))) continue;
@@ -233,6 +293,7 @@
           if (isSelf && rate > 0) rate = Math.max(rate, 2400);
           const g = this.port._groups && this.port._groups();
           if (g && typeof g.liveSendRate === "function") rate = Math.min(g.liveSendRate(peer.pub, this.advertise()), their);
+          if (rate > 0 && this.port.pace) rate = Math.max(1, Math.floor(rate * LT.Pace.share(this._w(peer.pub, it.claim.path))));
           if (rate <= 0 || !this._take(lk, rate)) {
             this.port.stats.liveSkipped++;
             continue;
@@ -328,8 +389,54 @@
       // Record that this link already holds these claims so we never echo them back during flush.
       for (const c of kept) if (c && c.sig) this._touch(this._sent, lk + "\0" + c.sig, SENT_MAX);
       const hop = Math.max(0, h.hop | 0);
-      let stored = false;
       const bytes = payload && payload.length ? U.toU8(payload) : null;
+      // Whom I watch may be the author as well as the link that carried it.
+      const now = [], later = [];
+      for (const c of kept) (this._fast(Math.max(this._w(peer.pub, c && c.path), c && c.pub !== peer.pub && this.port.pace ? this._authorW(c.pub) : 0)) ? now : later).push(c);
+      for (const c of later) this._later.push({ peer, c, hop, bytes });
+      while (this._later.length > LATER_MAX) { this._later.shift(); this.port.stats.liveDropped++; }
+      if (this._later.length) this._armLater();
+      if (now.length) await this._admitted(peer, now, hop, bytes);
+    }
+    /** An unknown author says nothing about a far link; only one I really follow lifts it. */
+    _authorW(pub) { const w = this._w(pub); return w > LT.Pace.FAST ? w : 0; }
+    _armLater() {
+      if (this._laterT || !this._later.length) return;
+      this._laterT = setTimeout(async () => {
+        const end = performance.now() + SLICE_MS;
+        do {
+          const x = this._later.shift();
+          if (!x) break;
+          await this._admitted(x.peer, [x.c], x.hop, x.bytes).catch((e) => this.port._log("live: " + (e && e.message)));
+        } while (performance.now() < end);
+        this._laterT = null;
+        this._armLater();
+      }, SLICE_GAP_MS);
+    }
+    /** Everything already received from pub, or under path, verified and stored. Null when nothing waits. */
+    drain(pub, path) {
+      const hit = (p, c) => (pub && (p === pub || c.pub === pub)) || (path && (c.path === path || String(c.path || "").startsWith(path + "\n")));
+      const mine = [], rest = [], wait = [];
+      for (const x of this._later) (x.c && hit(x.peer.pub, x.c) ? mine : rest).push(x);
+      for (const [p, b] of this._busy) if (b.claims.some((c) => c && hit(b.pub, c))) wait.push(p);
+      if (!mine.length && !wait.length) return null;
+      this._later = rest;
+      return (async () => {
+        await Promise.allSettled(wait);
+        for (const x of mine) await this._admitted(x.peer, [x.c], x.hop, x.bytes).catch(() => null);
+        return mine.length;
+      })();
+    }
+    _admitted(peer, claims, hop, bytes) {
+      const p = this._ingest(peer, claims, hop, bytes);
+      this._busy.set(p, { pub: peer.pub, claims });
+      const end = () => this._busy.delete(p);
+      p.then(end, end);
+      return p;
+    }
+    async _ingest(peer, kept, hop, bytes) {
+      const lk = this._linkKey(peer);
+      let stored = false;
       if (bytes && bytes.length <= INLINE_MAX && kept.length === 1 && kept[0].hash) {
         const hash = U.hex(await U.sha256(bytes));
         if (hash === kept[0].hash && await this.port._keepLiveBody(peer.pub, kept[0], bytes.length)) {

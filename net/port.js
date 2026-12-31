@@ -547,6 +547,7 @@
           this._onSelfPeer(peer).catch(() => {});
         });
       }
+      this.pace = (window.LT && LT.Pace) ? new LT.Pace(this) : null;
       this.live = (window.LT && LT.Live) ? new LT.Live(this) : null;
     }
 
@@ -2511,7 +2512,8 @@
       for (const j of this._jobs.values()) {
         if (j.peer !== peerPub || !j.canReq) continue;
         const floor = this._jobIntervalMs(peerPub, j.path, "req") || this._dwell();
-        const wait = Math.max((j.freq | 0) * 1000, floor);
+        const law = Math.max((j.freq | 0) * 1000, floor);
+        const wait = this.pace ? this.pace.wait(j, law) : law;
         j.nextDue = Math.max(j.nextDue, now + wait);
       }
     }

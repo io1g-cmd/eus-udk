@@ -136,8 +136,13 @@
       return b === undefined ? undefined : U.text(b);
     }
 
+    /** Port's barrier (net/pace.js): claims already waiting for this path are read before I sign over it. */
+    _before(path) {
+      try { return this.beforeWrite ? this.beforeWrite(toSegs(path)) : null; } catch { return null; }
+    }
     // store bytes + sign claim; meta (JSON) hashed & stored separately per spec
     async write(path, bytes, meta = null, opts = null) {
+      await this._before(path);
       const u8 = U.toU8(bytes);
       const hash = await this.blobs.put(u8);
       // Declared size lets a fetcher pick an eligible lane before spending a byte, and lets it
@@ -199,6 +204,7 @@
 
     /** Large payload: stream into blobs (chunked) then sign claim — avoids one giant RAM buffer. */
     async writeStream(path, source, meta = null, opts = null) {
+      await this._before(path);
       let reader = null;
       if (source && typeof source.read === "function") reader = source;
       else if (source && typeof source.getReader === "function") reader = source.getReader();

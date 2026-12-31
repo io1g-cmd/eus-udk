@@ -429,6 +429,9 @@
           }
           return port && port.live ? port.live.advertise() : v;
         },
+        pace: (o) => (port.pace ? port.pace.set(o, o && o.by) : null),
+        flush: (o) => (port.pace ? port.pace.flush(o) : null),
+        paceStats: () => (port.pace ? port.pace.status() : null),
       }, {
         _hint: "port / need / peers (need ≠ app.ask)",
         self: { hint: "how this device reaches the network: color green|blue|yellow|red + radio links up", sig: "", readOnly: true },
@@ -457,6 +460,9 @@
         config: { hint: "net config parts, where each is stored", sig: "", readOnly: true },
         live: { hint: "live claims/min this device accepts (0 = off)", sig: "", readOnly: true },
         setLive: { hint: "set live claims/min (0 = off)", sig: "<n>" },
+        pace: { hint: "who and where this app is looking at {space?, at?, nearKm?, farKm?, focus?: [pub|{pub,w}], peers?: [{pub,at}], ttlMs?, clear?} or a place scope", sig: "<json>" },
+        flush: { hint: "read what waits from a peer or path, then send mine at once {pub?, path?}", sig: "<json>" },
+        paceStats: { hint: "attention per peer, spaces, claims waiting, flushes", sig: "", readOnly: true },
       });
     }
     _mountCarry() {
@@ -2344,6 +2350,7 @@
       const text = String(textStr == null ? "" : textStr);
       if (!text) throw new Error("empty message");
       const t = typeof to === "string" ? { pub: to } : (to || null);
+      if (this.port && this.port.pace) await this.port.pace.onActiveWrite(toSegs(path), t && t.pub);
       const msgId = String(U.now()).padStart(14, "0") + "-" + U.uid();
       const body = { from: this.id.traceid, text, ts: U.now() };
       const claim = await this.db.writeJSON([...toSegs(path), msgId], body);
@@ -2361,6 +2368,7 @@
     /** Re-send my signed post at path live (idempotent merge on the other side). */
     async pushClaim(path, to) {
       const segs = toSegs(path);
+      if (this.port && this.port.pace) await this.port.pace.onActiveWrite(segs, to && (to.pub || to));
       const rec = await this.db.claimOf(segs, this.id.pubHex).catch(() => null);
       if (!rec || !rec.hash) return false;
       // An endorsement names someone else's bytes; their author holds them, so the claim alone is enough.
