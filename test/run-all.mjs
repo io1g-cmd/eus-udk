@@ -20,7 +20,7 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
-const files = readdirSync(testDir).filter((f) => f.endsWith(".mjs") && f !== "run-all.mjs").sort();
+const files = readdirSync(testDir).filter((f) => f.endsWith(".mjs") && f !== "run-all.mjs" && f !== "busy.mjs").sort();
 const WANT_BROWSER = /^(1|true|yes)$/i.test(process.env.EUS_BROWSER || "");
 
 // A suite is a browser suite if it imports Playwright.

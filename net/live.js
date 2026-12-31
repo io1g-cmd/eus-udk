@@ -302,10 +302,38 @@
       hits.sort((a, b) => b.r - a.r);
       const chosen = hits.slice(0, FANOUT).map((h) => h.peer);
       const rest = new Set(hits.slice(FANOUT).map((h) => this._linkKey(h.peer)));
-      // Dynamic claims (events, keys, votes, messages) always leave ahead of bulk .pkg catalog claims.
-      const ordered = items.length > 1
-        ? items.slice().sort((a, b) => (PKG_SEG_RE.test(String(a.claim.path || "")) ? 1 : 0) - (PKG_SEG_RE.test(String(b.claim.path || "")) ? 1 : 0))
-        : items;
+      // Co-ship <path>/.cosign rules right beside any public path claims so the rule arrives in the same live flush!
+      const expanded = items.slice();
+      const cosignRe = /(^|\n)\.cosign$/;
+      const seenLiveSig = new Set(expanded.map((x) => x.claim && x.claim.sig).filter(Boolean));
+      const checkedLiveCosign = new Set();
+      if (this.k.ledger && typeof this.k.ledger.at === "function") {
+        for (const it of items) {
+          const cp = String((it.claim && it.claim.path) || "");
+          if (!cp || cosignRe.test(cp)) continue;
+          if (!cp.startsWith("hub\n") && !cp.startsWith("topic\n") && !cp.startsWith("public\n")) continue;
+          const nodeKey = cp + "\n.cosign";
+          if (checkedLiveCosign.has(nodeKey)) continue;
+          checkedLiveCosign.add(nodeKey);
+          const cClaims = await this.k.ledger.at(nodeKey.split("\n")).catch(() => []);
+          const picks = cClaims.filter((x) => x && x.hash && x.sig)
+            .sort((a, b) => ((a.pub === it.claim.pub ? 0 : 1) - (b.pub === it.claim.pub ? 0 : 1)) || ((b.ts || 0) - (a.ts || 0)))
+            .slice(0, 4);
+          for (const rc of picks) {
+            if (seenLiveSig.has(rc.sig)) continue;
+            seenLiveSig.add(rc.sig);
+            expanded.unshift({
+              claim: this._plain({ path: nodeKey, pub: rc.pub, hash: rc.hash, meta: rc.meta, ts: rc.ts, sig: rc.sig }),
+              hop: it.hop, from: it.from, selfOnly: it.selfOnly,
+            });
+          }
+        }
+      }
+      // .cosign rules FIRST, then dynamic claims, ahead of bulk .pkg catalog claims.
+      const rankPath = (p) => (cosignRe.test(p) ? 0 : (PKG_SEG_RE.test(p) ? 2 : 1));
+      const ordered = expanded.length > 1
+        ? expanded.slice().sort((a, b) => rankPath(String(a.claim.path || "")) - rankPath(String(b.claim.path || "")))
+        : expanded;
       const byPeer = new Map();
       for (const it of ordered) {
         if (!it.bodyChecked) {

@@ -1495,8 +1495,9 @@ try {
   ok(concIns.ok && peakInFlight <= 2 && peakInFlight >= 1, `core/github.js respects maxConcurrent=2 (peak in-flight=${peakInFlight})`);
   await rk.call("github.remove", { path: concIns.path });
 
-  // Test hours pauses background `need` queue in core/github.js
-  const closedH0 = (new Date().getHours() + 2) % 24;
+  // Test hours pauses background `need` queue, arms ONE timer (no polling), auto-resumes when allowed, AND resumes after restart!
+  const nowDate = new Date();
+  const closedH0 = (nowDate.getHours() + 2) % 24;
   const closedH1 = (closedH0 + 1) % 24;
   await rk.call("pkg.settings", { downCapBps: 0, maxConcurrent: 3, sources: { peer: true, http: true, ipfs: true, native: true }, allowedHours: { start: closedH0, end: closedH1 }, metered: "allow" });
   const cHrs = mkCommit("hrs-v1");
@@ -1504,11 +1505,44 @@ try {
   const hrsMan = mock.buildManifest({ name: "HoursApp", version: "1.0.0", start: ["app.js"], need: [".pkg/bg.bin"] }, hrsFiles);
   mock.putRepo("caporg", "hoursapp", { tags: [{ name: "v1.0.0", sha: cHrs }], commits: new Map([[cHrs, mock.makeCommitSpec(Object.assign({ "eus.json": hrsMan }, hrsFiles))]]) });
   const hrsIns = await rk.call("github.install", { repo: "caporg/hoursapp" });
-  await U.sleep(150);
+  await U.sleep(120);
   const hrsRow = (await rk.call("pkg.status", { path: hrsIns.path })).items[0];
   ok(hrsIns.ok && hrsIns.openable && hrsRow.got === realJs.length && !(await rk.blobs.has(sha256Hex(hrsFiles["bg.bin"]))),
     "core/github.js pauses background need fetch outside allowedHours");
+  ok(!!GH._state(rk).resumeTimer && GH._state(rk).resumeAt > Date.now(),
+    "paused background need arms ONE exact timer for next allowed hour (no polling)");
+
+  // Set synthetic clock 120 ms before allowedHours.start so the ONE real timer fires and resumes bg.bin by itself!
+  const baseBoundary = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), closedH0, 0, 0, 0).getTime();
+  const boundaryMs = baseBoundary > Date.now() ? baseBoundary : baseBoundary + 86400000;
+  const wallStart = Date.now();
+  GH._setClock(rk, () => (boundaryMs - 120) + (Date.now() - wallStart));
+  // Re-evaluate schedule once with clock at boundary - 120 ms -> arms 170ms one-shot timer!
+  await rk.call("pkg.settings", { allowedHours: { start: closedH0, end: closedH1 } });
+  const autoResumedByTimer = await waitUntil(() => rk.blobs.has(sha256Hex(hrsFiles["bg.bin"])), 2500);
+  ok(autoResumedByTimer, "one-shot timer auto-resumes paused background need when allowedHours opens");
+  GH._setClock(rk, () => Date.now());
   await rk.call("github.remove", { path: hrsIns.path });
+
+  // Test metered pause + auto-resume across simulated restart!
+  const origMetered = rk.port._meteredDown;
+  rk.port._meteredDown = () => true;
+  await rk.call("pkg.settings", { allowedHours: null, metered: "pause", downCapBps: 0, maxConcurrent: 3 });
+  const cMet = mkCommit("metered-v1");
+  const metFiles = { "app.js": realJs, "bg_met.bin": Buffer.from("BG-METERED-" + "m".repeat(800)) };
+  const metMan = mock.buildManifest({ name: "MeteredApp", version: "1.0.0", start: ["app.js"], need: [".pkg/bg_met.bin"] }, metFiles);
+  mock.putRepo("caporg", "meteredapp", { tags: [{ name: "v1.0.0", sha: cMet }], commits: new Map([[cMet, mock.makeCommitSpec(Object.assign({ "eus.json": metMan }, metFiles))]]) });
+  const metIns = await rk.call("github.install", { repo: "caporg/meteredapp" });
+  await U.sleep(120);
+  ok(metIns.ok && !(await rk.blobs.has(sha256Hex(metFiles["bg_met.bin"]))), "background need pauses when metered=pause on metered link");
+  // Simulate restart: clear in-memory state, switch back to unmetered Wi-Fi, re-mount GH on same persistent storage!
+  rk.port._meteredDown = origMetered;
+  if (GH._state(rk).resumeTimer) { clearTimeout(GH._state(rk).resumeTimer); GH._state(rk).resumeTimer = null; }
+  GH.mount(rk);
+  bindMock(rk);
+  const resumedAfterRestart = await waitUntil(() => rk.blobs.has(sha256Hex(metFiles["bg_met.bin"])), 3000);
+  ok(resumedAfterRestart, "paused background need resumes automatically after restart once allowed again");
+  await rk.call("github.remove", { path: metIns.path });
   await rk.call("pkg.settings", { allowedHours: null, metered: "allow", downCapBps: 0, maxConcurrent: 3 });
 
   // ---- Peer serving by hash: Peer A holds a GitHub file blob, Peer B fetches it over Port even when HTTP is 404! ----

@@ -120,6 +120,9 @@
         onDemandActive: 0,
         needInflight: new Map(), // pathKey -> Promise
         bgJobs: new Map(), // pathKey -> { ctrl, done }
+        resumeTimer: null,
+        resumeAt: 0,
+        connOff: null,
         active: new Map(), // pathKey -> live progress snapshot
       };
       S.set(k, s);
@@ -825,6 +828,75 @@
       if (cfg.metered === "wifi-only" && (sizeBytes == null || sizeBytes > cfg.wifiMinBytes)) return "metered";
     }
     return "";
+  }
+
+  /** Exact milliseconds until the next allowedHours.start boundary (0 if already allowed). One-shot timer; no polling. */
+  function nextAllowedHourDelayMs(allowedHours, now) {
+    const C = L().Carry;
+    if (!allowedHours || (C && typeof C.inAllowedHours === "function" && C.inAllowedHours(allowedHours, now))) return 0;
+    const stH = Math.floor(Number(allowedHours.start));
+    if (!Number.isInteger(stH) || stH < 0 || stH > 23) return 0;
+    const d = new Date(now);
+    const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), stH, 0, 0, 50);
+    if (next.getTime() <= now) next.setDate(next.getDate() + 1);
+    return Math.max(50, Math.min(24 * 3600 * 1000 + 1000, next.getTime() - now));
+  }
+
+  function clearResumeTimer(k) {
+    const s = st(k);
+    if (s.resumeTimer) { clearTimeout(s.resumeTimer); s.resumeTimer = null; s.resumeAt = 0; }
+  }
+
+  /** Resume any installed GitHub programs with pending background `need` files, or arm ONE timer for next allowed hour. */
+  async function scheduleResumeNeed(k) {
+    if (!k) return { resumed: 0, scheduledMs: 0, reason: "" };
+    const s = st(k);
+    clearResumeTimer(k);
+    const map = await readInstalled(k);
+    const pending = [];
+    for (const rec of Object.values(map)) {
+      if (!rec || !Array.isArray(rec.needFiles) || !rec.needFiles.length) continue;
+      const key = pathKey(rec.path);
+      if (s.bgJobs.has(key)) continue;
+      const byPath = new Map((Array.isArray(rec.files) ? rec.files : []).map((f) => [f.path, f]));
+      let missingSize = 0, hasMissing = false;
+      for (const np of rec.needFiles) {
+        const f = byPath.get(np);
+        if (!f) continue;
+        if (!(await k.blobs.has(f.sha256).catch(() => false))) {
+          hasMissing = true;
+          missingSize = Math.max(missingSize, Number(f.size) || 0);
+        }
+      }
+      if (hasMissing) pending.push({ rec, missingSize });
+    }
+    if (!pending.length) return { resumed: 0, scheduledMs: 0, reason: "" };
+
+    const cfg = await readRuntimeSettings(k);
+    if (cfg.sources && cfg.sources.http === false && cfg.sources.peer === false) {
+      return { resumed: 0, scheduledMs: 0, reason: "source_disabled" };
+    }
+    const maxMiss = pending.reduce((m, x) => Math.max(m, x.missingSize), 0);
+    const blocked = isBackgroundBlocked(k, cfg, maxMiss);
+    if (!blocked) {
+      for (const item of pending) startBackgroundNeed(k, item.rec.path);
+      return { resumed: pending.length, scheduledMs: 0, reason: "" };
+    }
+    if (blocked === "hours") {
+      const delay = nextAllowedHourDelayMs(cfg.allowedHours, nowMs(k));
+      if (delay > 0) {
+        s.resumeAt = nowMs(k) + delay;
+        s.resumeTimer = setTimeout(() => {
+          s.resumeTimer = null;
+          s.resumeAt = 0;
+          scheduleResumeNeed(k).catch(() => {});
+        }, delay);
+        if (s.resumeTimer && typeof s.resumeTimer.unref === "function") s.resumeTimer.unref();
+      }
+      return { resumed: 0, scheduledMs: delay, reason: "hours" };
+    }
+    // Blocked by metered link: wait for navigator.connection 'change' or 'pkg.settings' event (zero polling)
+    return { resumed: 0, scheduledMs: 0, reason: "metered" };
   }
 
   function makeDownConsumer(k, cfg) {
@@ -2324,6 +2396,10 @@
           if (blocked) {
             st(k).active.delete(key);
             if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, rec0.path);
+            // Release bgJobs slot first so scheduleResumeNeed sees this record as pending & arms one timer
+            const cur = st(k).bgJobs.get(key);
+            if (cur && cur.ctrl === ctrl) st(k).bgJobs.delete(key);
+            scheduleResumeNeed(k).catch(() => {});
             return;
           }
           if (cfg.sources && cfg.sources.http === false && cfg.sources.peer === false) return;
@@ -3742,8 +3818,25 @@
           if (f && f.sha256 && await k.blobs.has(f.sha256).catch(() => false)) registerPublicBlob(k, f.sha256);
         }
       }
+      // Resume any background `need` paused by hours/metered before restart (or arm ONE timer)
+      await scheduleResumeNeed(k).catch(() => {});
     }).catch(() => {});
-    if (k.on) k.on("identity", () => S.delete(k));
+    const onSettingsOrNet = () => { scheduleResumeNeed(k).catch(() => {}); };
+    if (k.on) {
+      k.on("pkg.settings", onSettingsOrNet);
+      k.on("config", onSettingsOrNet);
+      k.on("identity", () => {
+        clearResumeTimer(k);
+        const s = st(k);
+        if (s.connOff) { try { s.connOff(); } catch {} s.connOff = null; }
+        S.delete(k);
+      });
+    }
+    const conn = typeof navigator !== "undefined" && (navigator.connection || navigator.mozConnection || navigator.webkitConnection);
+    if (conn && typeof conn.addEventListener === "function") {
+      conn.addEventListener("change", onSettingsOrNet);
+      st(k).connOff = () => { try { conn.removeEventListener("change", onSettingsOrNet); } catch {} };
+    }
     k.svc("github", {
       parse: (p) => parseSource(p),
       open: (p) => { if (!L().GitHubPanel) throw new Error("no screen here"); return L().GitHubPanel.open(k, p); },

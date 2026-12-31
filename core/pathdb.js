@@ -40,12 +40,22 @@
       return latest;
     }
 
-    /** Latest effective claim by one pub at path (undefined if none / revoked). */
+    async _filterCosign(key, claims) {
+      if (!claims || !claims.length) return claims || [];
+      if (window.LT && LT.Cosign && typeof LT.Cosign.filterClaims === "function") {
+        return LT.Cosign.filterClaims(this, key, claims).catch(() => claims);
+      }
+      return claims;
+    }
+
+    /** Latest effective claim by one pub at path (undefined if none / revoked / ignored by self-restraint cosign rule). */
     async claimOf(path, pub) {
       const key = toSegs(path);
       const p = String(pub || "");
       if (!p) return null;
-      const latest = this._latestByPub(await this.ledger.at(key));
+      const raw = await this.ledger.at(key);
+      const claims = await this._filterCosign(key, raw);
+      const latest = this._latestByPub(claims);
       return latest.get(p) || null;
     }
 
@@ -55,7 +65,7 @@
      */
     async inspect(path, opts = {}) {
       const key = toSegs(path);
-      const claims = await this.ledger.at(key);
+      const claims = await this._filterCosign(key, await this.ledger.at(key));
       const { voters, scope } = await this.trust.votersFor(key);
       const latest = this._latestByPub(claims);
       const allLatest = [...latest.values()];
@@ -240,7 +250,8 @@
       const k = segs.join("\n");
       if (memo && memo.has(k)) return memo.get(k);
       let live = false;
-      for (const c of await this.ledger.at(segs)) if (c.hash) { live = true; break; }
+      const claims = await this._filterCosign(segs, await this.ledger.at(segs));
+      for (const c of claims) if (c.hash) { live = true; break; }
       if (!live) {
         for (const name of await this.ledger.childrenOf(segs)) {
           if (await this._hasLive([...segs, name], memo)) { live = true; break; }

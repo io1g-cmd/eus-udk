@@ -1,5 +1,24 @@
 {
   "v": 1,
   "lang": "zh-CN",
-  "strings": {}
+  "strings": {
+    "Before: {0} like this, {1} answered this way": "以前：{0} 件符合，{1} 件是这样答",
+    "Now: {0} are answered at once": "现在：{0} 件会立即这样答",
+    "Show ": "展开 ",
+    "Show {0}": "展开 {0}",
+    "This device now runs ": "这台设备现在使用 ",
+    "c. {0} BCE": "约公元前 {0} 年",
+    "c. {0} CE": "约公元 {0} 年",
+    "in ": "内 ",
+    "in {0} days": "{0} 天内",
+    "{0} I trust know them": "{0} 个我信任的人认识",
+    "{0} answered": "已答复 {0} 件",
+    "{0} behind": "还差 {0} 项",
+    "{0} can confirm me": "{0} 人可为我确认",
+    "{0} chosen": "已选 {0} 人",
+    "{0} here now": "{0} 部在线",
+    "{0} lines": "共 {0} 行",
+    "{0} more needed": "还差 {0}",
+    "{0} of {1} confirmed": "{0} 人中已有 {1} 人确认"
+  }
 }

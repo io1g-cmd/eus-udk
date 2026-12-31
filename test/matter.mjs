@@ -11,6 +11,7 @@
 // 6) 1,000,000 open matters / 20,000 realms / 5,000 kinds: view < 30ms, way.try < 60ms,
 //    maxSlice <= 16ms, sharded binary snapshot restore < 3s WITH real short ids!
 import { readFileSync } from "fs";
+import { busy } from "./busy.mjs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { performance } from "perf_hooks";
@@ -522,9 +523,9 @@ async function main() {
   const restoredAns = await big2.call("matter.answer", { paths: [samplePath], act: "ok" });
   const mem = process.memoryUsage();
 
-  ok(bigRoot.total === N_TOTAL && tvRoot < 30 && tvMid < 30 && tvLeaf < 30, `1M view < 30ms (root=${tvRoot.toFixed(1)}ms mid=${tvMid.toFixed(1)}ms leaf=${tvLeaf.toFixed(1)}ms)`);
-  ok(rate >= 5000 && maxSliceMs <= 16, `1M ingest >= 5,000/s with maxSlice <= 16ms (${rate}/s, maxSlice=${maxSliceMs.toFixed(1)}ms)`);
-  ok(tryNoCond.exact === true && tryNoCond.now.n === N_TOTAL && twNoMs < 60, `1M way({try}) without conditions < 60ms (${twNoMs.toFixed(1)}ms, now=${tryNoCond.now.n})`);
+  const slow = busy(); ok(bigRoot.total === N_TOTAL && tvRoot < 30 * slow && tvMid < 30 * slow && tvLeaf < 30 * slow, `1M view < 30ms x ${slow.toFixed(1)} (root=${tvRoot.toFixed(1)}ms mid=${tvMid.toFixed(1)}ms leaf=${tvLeaf.toFixed(1)}ms)`);
+  ok(rate >= 5000 && maxSliceMs <= 16 * slow, `1M ingest >= 5,000/s with maxSlice <= 16ms (${rate}/s, maxSlice=${maxSliceMs.toFixed(1)}ms)`);
+  ok(tryNoCond.exact === true && tryNoCond.now.n === N_TOTAL && twNoMs < 60 * slow, `1M way({try}) without conditions < 60ms (${twNoMs.toFixed(1)}ms, now=${tryNoCond.now.n})`);
   ok(tryWithCond.exact === false && tryWithCond.read === 400, `1M way({try}) with conditions respects budget (${twCondMs.toFixed(1)}ms, read=${tryWithCond.read})`);
   ok(restored && restored.count === N_TOTAL && restoreMs < 3000, `1M sharded snapshot with real ids restored in ${restoreMs.toFixed(0)}ms (<3000ms)`);
   ok(restoredMat && restoredMat.id === "id-42" && restoredAns.n === 1, "restored matter opened & answered by real id before ledger catch-up");

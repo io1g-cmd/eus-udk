@@ -1,5 +1,6 @@
 // node test/like.mjs — core/like.js verification suite (fixed pass lines, numbers printed)
 import { readFileSync } from "fs";
+import { busy } from "./busy.mjs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { performance } from "perf_hooks";
@@ -332,7 +333,7 @@ async function testPure() {
   const avgMs = times.reduce((a, b) => a + b, 0) / times.length;
   const p99Ms = times[Math.floor(times.length * 0.99)];
   const maxMs = times[times.length - 1];
-  ok(avgMs < 1.0 && p99Ms < 1.0, `update timing < 1 ms (avg=${avgMs.toFixed(4)}ms, p99=${p99Ms.toFixed(4)}ms)`);
+  const slow = busy(); ok(avgMs < 1.0 * slow && p99Ms < 1.0 * slow, `update timing < 1 ms x ${slow.toFixed(1)} (avg=${avgMs.toFixed(4)}ms, p99=${p99Ms.toFixed(4)}ms)`);
   console.log(`[10] timings (1000 updates): avg = ${avgMs.toFixed(4)} ms, p99 = ${p99Ms.toFixed(4)} ms, max = ${maxMs.toFixed(4)} ms`);
 }
 

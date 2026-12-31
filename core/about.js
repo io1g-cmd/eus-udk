@@ -265,11 +265,14 @@
     const segs = checkNodePath(o.path || p, true);
     if (isSysPath(segs)) return { path: segs, settle: null, versions: [] };
     const now = Number.isFinite(Number(o.now)) ? Number(o.now) : Date.now();
-    const [settle, flow, claims] = await Promise.all([
+    const [settle, flow, rawClaims] = await Promise.all([
       readSettle(k, segs),
       getFlow(k),
       k.ledger.at(segs).catch(() => []),
     ]);
+    const claims = (window.LT && LT.Cosign && typeof LT.Cosign.filterClaims === "function")
+      ? await LT.Cosign.filterClaims(k, segs, rawClaims).catch(() => rawClaims)
+      : rawClaims;
     const latest = new Map();
     for (const c of claims) {
       const pub = lc(c.pub);
@@ -520,10 +523,13 @@
     const hash = lc(o.hash);
     if (!HASH_RE.test(hash)) throw new Error("propose requires a 64-hex hash");
     if (!k._svc || !k._svc.has("topic") || !k._svc.has("matter")) throw new Error("topic and matter services required");
-    const [claims, best] = await Promise.all([
+    const [rawClaims, best] = await Promise.all([
       k.ledger.at(segs).catch(() => []),
       k.trust.best(segs).catch(() => null),
     ]);
+    const claims = (window.LT && LT.Cosign && typeof LT.Cosign.filterClaims === "function")
+      ? await LT.Cosign.filterClaims(k, segs, rawClaims).catch(() => rawClaims)
+      : rawClaims;
     let author = lc(k.id.pubHex), firstTs = Infinity, metaHash = "", metaTs = -1;
     for (const c of claims) {
       if (c.hash !== hash) continue;

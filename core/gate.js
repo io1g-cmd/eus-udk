@@ -31,7 +31,7 @@
     reach: "touch data outside its reach",
     kiosk: "hide the multitask button. Kiosk stays on either way — you can turn it off in Services" };
   /** Shell-only calls: an app must never grant itself a stance. */
-  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import", "wallet.providers", "wallet.request", "wallet.complete", "wallet.link", "wallet.rotate", "wallet.revoke", "wallet.confirm", "wallet.object", "wallet.bondEvidence", "chain.enable", "github.inspect", "github.check", "github.updates", "github.install", "github.update", "github.remove", "github.updatePolicy", "github.clearCache"]);
+  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import", "wallet.providers", "wallet.request", "wallet.complete", "wallet.link", "wallet.rotate", "wallet.revoke", "wallet.confirm", "wallet.object", "wallet.bondEvidence", "chain.enable", "lock.status", "lock.set", "lock.change", "lock.remove", "lock.rotate", "lock.makeKeyFile", "lock.ingestPairing", "lock.shareWith", "lock.syncPeers", "lock.applyOwnRotation", "lock.confirmDevice", "lock.move.plan", "lock.move.start", "lock.move.status", "lock.move.cancel", "lock.requestReset", "lock.receiveReset", "lock.confirmReset", "lock.objectReset", "lock.verifyReset", "lock.receiveRecovery", "lock.items", "lock.journal", "lock.reseal", "cosign.rule", "cosign.sign", "cosign.signPile", "cosign.allow", "cosign.cancel", "github.inspect", "github.check", "github.updates", "github.install", "github.update", "github.rollback", "github.remove", "github.updatePolicy", "github.clearCache"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
   const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
@@ -267,7 +267,7 @@
   // affairs unasked, since only that program acts on them. Anywhere else it is a guest: the system
   // asks, for this once or for that realm until a day. A voice given as me is pressed by me: a
   // program never holds it, except a helper of mine inside a realm I gave it.
-  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer", ".programs", ".roster", ".chain", ".lang"]);
+  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer", ".programs", ".roster", ".chain", ".cosign", ".lang"]);
   const REALM_DAYS = 40, REALM_MAX = 64, NO_MS = 10 * 60000;
   const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "round.roster", "layer.set", "layer.acceptProgram", "layer.revokeProgram", "chain.setContracts"]);
   const VOICE = new Set(["matter.answer", "matter.pass", "matter.undo", "matter.way"]);
@@ -912,7 +912,7 @@
         clean._chain = serving && serving.length ? uniqueCallers(serving, app.key).map((x) => x.path.slice()) : [];
         params = clean;
       }
-      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("wallet.") || ref.startsWith("chain.") || ref.startsWith("github.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "lang.offer" || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("wallet.") || ref.startsWith("lock.") || ref.startsWith("cosign.") || ref.startsWith("chain.") || ref.startsWith("github.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "lang.offer" || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
           const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
           opts._by = app.path.slice();

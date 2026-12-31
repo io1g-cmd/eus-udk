@@ -1771,7 +1771,11 @@
     }
 
     async _tally(path, voters, requireOwnIfSolo = true) {
-      const claims = await this.ledger.at(path);
+      const rawClaims = await this.ledger.at(path);
+      if (!rawClaims.length) return null;
+      const claims = (window.LT && LT.Cosign && typeof LT.Cosign.filterClaims === "function")
+        ? await LT.Cosign.filterClaims(this, path, rawClaims).catch(() => rawClaims)
+        : rawClaims;
       if (!claims.length) return null;
       const latest = new Map();
       for (const c of claims) {

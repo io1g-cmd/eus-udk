@@ -547,7 +547,7 @@
         relaySlow: new Map(), holdStats: new Map(),
         myLandmarks: new Map(), lmSeq: 0, lmMerkle: null, peerCoords: new Map(), coordTimer: 0,
         policy: { maxHops: PROBE_TTL_MAX, maxFeePct: DEFAULT_MAX_FEE_PCT },
-        renewOut: null, renewIn: new Map(), renewIgnored: new Map(), renewMovePending: new Map(),
+        renewOut: null, renewIn: new Map(), renewIgnored: new Map(), renewMoving: new Set(), renewMovePending: new Map(),
         renewMoveWait: new Map(), renewPeerQ: new Map(), renewGlobalQ: { n: 0, t0: 0 },
         histDirty: false, histTimer: 0, histSince: 0, dirtyLanes: new Map(), pathQ: new Map(), pathTs: new Map(),
         prevPathBlob: new Map(), prevPathMeta: new Map(), gcQueue: new Map(), gcTimer: 0, laneTimer: 0, laneSince: 0,
@@ -2630,6 +2630,64 @@
     if (k.trust) k.trust.invalidateTagIndex();
     return edge;
   }
+  function hasPendingMoveForOld(s, oldPub, allowNewPub) {
+    for (const p of s.renewMovePending.values()) {
+      if (p && p.oldPub === oldPub && p.newPub !== allowNewPub) return true;
+    }
+    return false;
+  }
+
+  async function executeBondMove(k, oldEdge, req) {
+    const s = st(k), me = k.id.pubHex;
+    if (!oldEdge || oldEdge.moved || s.edges.has(req.pub)) return { ok: false, why: "Old bond already moved" };
+    // One move is proposed once. Asked again, the very same proposal goes out again: a second one with another time would
+    // never match the one the new key may already have signed, and the bond would stay with one side only.
+    const said = s.renewMovePending.get(req.pub);
+    if (said && said.oldPub === req.old) {
+      const p = livePeer(k, req.pub);
+      if (p && p.authed) try { p.send({ t: "bond.renew.move.propose", id: said.id, gen: said.gen, sig: said.sigMe, tid: k.id.traceid }); } catch {}
+      return { ok: true, yes: true, pending: true, edge: said.gen.edge };
+    }
+    if (s.renewMoving.has(req.pub)) return { ok: true, yes: true, pending: true };
+    if (hasPendingMoveForOld(s, req.old, req.pub)) return { ok: false, why: "Old bond move already pending for another key" };
+    if (!oldEdge.faded && (activeLocksOf(oldEdge, me).length || activeLocksOf(oldEdge, req.old).length)) {
+      return { ok: false, why: "Pending locks on old bond" };
+    }
+    if (L().Wallet && typeof L().Wallet.isIdentityFrozen === "function" && L().Wallet.isIdentityFrozen(k, req.old)) {
+      return { ok: false, why: "Bond frozen due to conflicting L1+L2 claims" };
+    }
+
+    s.renewMoving.add(req.pub);
+    try {
+    const today = utcDay(), [a, b] = me < req.pub ? [me, req.pub] : [req.pub, me];
+    const newEid = await edgeId(me, req.pub);
+    // From here the old bond stands still, so what is carried is what it holds.
+    oldEdge.paused = true;
+    const netMe = oldEdge.faded ? 0n : computeEdge(oldEdge, me).net;
+    const gen = {
+      v: 1, edge: newEid, a, b, day: today, ts: nowMs(), from: oldEdge.genesis.edge, old: req.old,
+      first: oldEdge.genesis.first != null ? oldEdge.genesis.first : oldEdge.genesis.day,
+      n: oldEdge.base ? (oldEdge.base.n | 0) : 0, net: Number(me === a ? netMe : -netMe), moveDay: today, baseDay: today,
+    };
+    const sigMe = U().hex(await k.id.sign(genesisPayload(gen)));
+    s.renewMovePending.set(req.pub, { id: req.id, oldPub: req.old, oldEdgeId: oldEdge.genesis.edge, newPub: req.pub, newTid: req.tid, gen, sigMe, ts: nowMs() });
+    s.renewIn.delete(req.id);
+    await saveRenewLocal(k);
+    await saveEdge(k, oldEdge);
+    emitBond(k, { t: "kin" });
+
+    let peer = livePeer(k, req.pub);
+    if (!peer && k.reach) peer = await k.reach(req.pub, req.tid || undefined).catch(() => null);
+    if (!peer || !peer.authed) return { ok: true, yes: true, pending: true, edge: newEid };
+    return new Promise((resolve) => {
+      const timer = unref(setTimeout(() => { s.renewMoveWait.delete(req.pub); resolve({ ok: true, yes: true, pending: true, edge: newEid }); }, 3000));
+      s.renewMoveWait.set(req.pub, { resolve, timer });
+      try { peer.send({ t: "bond.renew.move.propose", id: req.id, gen, sig: sigMe, tid: k.id.traceid }); }
+      catch { clearTimeout(timer); s.renewMoveWait.delete(req.pub); resolve({ ok: true, yes: true, pending: true, edge: newEid }); }
+    });
+    } finally { s.renewMoving.delete(req.pub); }
+  }
+
   async function onRenewReq(k, peer, h) {
     const s = st(k), pub = lc(peer.pub), now = nowMs(), req = obj(h.req);
     const oldPub = lc(req.old), newPub = lc(req.new);
@@ -2637,12 +2695,33 @@
     if (!Number.isFinite(req.ts) || Math.abs(now - req.ts) > RENEW_TTL_MS || !SIG_RE.test(lc(h.sigNew))) return;
     const oldEdge = s.edges.get(oldPub);
     if (!oldEdge || oldEdge.moved || s.edges.has(newPub) || s.renewIgnored.has(oldPub + ":" + newPub)) return;
+    if (hasPendingMoveForOld(s, oldPub, newPub)) return;
     pruneExpiredRenewIn(k, now);
     const id = await renewIdOf(oldPub, newPub);
     if (s.renewIn.has(id) || s.renewIn.size >= RENEW_MAX_PENDING || !takeRenewQuota(k, pub, now)) return;
     const payload = renewPayload(req);
     if (!(await verifyFast(newPub, payload, lc(h.sigNew)))) return;
     const cosigned = !!(h.sigOld && SIG_RE.test(lc(h.sigOld)) && await verifyFast(oldPub, payload, lc(h.sigOld)));
+
+    // Row (a) / (f) mechanical check via unified core/wallet.js resolver!
+    if (L().Wallet && typeof L().Wallet.verifyLockCarry === "function") {
+      const carry = await L().Wallet.verifyLockCarry(k, oldPub, newPub, h.lockClaim, h.lockPairings, h.at).catch(() => null);
+      if (carry && carry.frozen) return;
+      if (carry && carry.auto) {
+        if (!(await hasOwnWord(k))) return;
+        await executeBondMove(k, oldEdge, {
+          id, old: oldPub, pub: newPub, tid: str(req.newTid || peer.traceid || "", 120),
+          name: oldEdge.name || (oldEdge.tid ? oldEdge.tid.split("@")[0] : oldPub.slice(0, 8)),
+          ts: Math.min(now, Math.floor(req.ts)), cosigned,
+        });
+        return;
+      }
+    }
+
+    // Zero-noise rule: at most ONE pending renewal item per oldPub identity (update in place)
+    for (const [eid, existing] of [...s.renewIn.entries()]) {
+      if (existing && existing.old === oldPub) s.renewIn.delete(eid);
+    }
     s.renewIn.set(id, {
       id, old: oldPub, pub: newPub, tid: str(req.newTid || peer.traceid || "", 120),
       name: oldEdge.name || (oldEdge.tid ? oldEdge.tid.split("@")[0] : oldPub.slice(0, 8)),
@@ -2688,10 +2767,10 @@
     const oldEdge = s.edges.get(pend.oldPub);
     if (!oldEdge || oldEdge.moved) { s.renewMovePending.delete(pub); await saveRenewLocal(k); return; }
 
-    oldEdge.moved = true; oldEdge.movedTo = pub; oldEdge.movedAt = nowMs();
-    await saveEdge(k, oldEdge);
     const newEdge = createMovedEdgeRecord(k, full, pub, pend.newTid || h.tid || peer.traceid, oldEdge.name, { gridDay: oldEdge.gridDay, gridBits: oldEdge.gridBits });
+    oldEdge.moved = true; oldEdge.movedTo = pub; oldEdge.movedAt = nowMs();
     await saveEdge(k, newEdge);
+    await saveEdge(k, oldEdge);
     s.renewMovePending.delete(pub);
     s.renewIn.delete(pend.id);
     await saveRenewLocal(k);
@@ -2717,7 +2796,7 @@
     if (h.t === "bond.renew.move.accept") return onRenewMoveAccept(k, peer, h);
 
     let edge = s.edges.get(pub);
-    if (edge && edge.moved) return;
+    if (edge && (edge.moved || hasPendingMoveForOld(s, pub))) return;
     if (!edge) {
       if (h.t !== "bond.open.propose" && h.t !== "bond.open.accept" && h.t !== "bond.open.hello") return;
       if (s.echoes.has(pub) || !(await isDirectPerson(k, pub)) || !(await hasOwnWord(k))) return;
@@ -3718,6 +3797,12 @@
 
     const targets = new Map();
     for (const [pub, edge] of s.edges) if (pub !== oldPub && !edge.moved) targets.set(pub, edge.tid || "");
+    if (Array.isArray(o.peers)) {
+      for (const rawP of o.peers) {
+        const pub = lc(rawP);
+        if (PUB_RE.test(pub) && pub !== k.id.pubHex && pub !== oldPub && !targets.has(pub)) targets.set(pub, "");
+      }
+    }
     if (k.trust && k.trust.directory) {
       const dir = await k.trust.directory().catch(() => null);
       const list = Array.isArray(dir) ? dir : (dir && Array.isArray(dir.people) ? dir.people : []);
@@ -3736,7 +3821,13 @@
       if (prevConfirmed.includes(pub)) continue;
       let peer = livePeer(k, pub);
       if (!peer && k.reach) peer = await k.reach(pub, tid || undefined).catch(() => null);
-      if (peer && peer.authed && typeof peer.send === "function") try { peer.send({ t: "bond.renew.req", req, sigNew, sigOld }); } catch {}
+      if (peer && peer.authed && typeof peer.send === "function") {
+        const frame = { t: "bond.renew.req", req, sigNew, sigOld };
+        if (o.lockClaim) frame.lockClaim = o.lockClaim;
+        if (Array.isArray(o.lockPairings)) frame.lockPairings = o.lockPairings;
+        if (o.at != null) frame.at = o.at;
+        try { peer.send(frame); } catch {}
+      }
     }
     return { ok: true, old: oldPub, of: asked.length, yes: prevConfirmed.length, cosigned: !!sigOld, path: renewPath(k, oldPub), hash: claim.hash };
   }
@@ -3774,6 +3865,24 @@
     if (!req && PUB_RE.test(lc(o.old)) && PUB_RE.test(lc(o.pub))) {
       req = s.renewIn.get(await renewIdOf(o.old, o.pub));
     }
+    // Check mechanical row (a)/(f) proof via core/wallet.js (allows auto carry-over without asking!)
+    let carry = null;
+    const oldCand = req ? req.old : lc(o.old);
+    const pubCand = req ? req.pub : lc(o.pub);
+    if (yes && PUB_RE.test(oldCand) && PUB_RE.test(pubCand) && L().Wallet && typeof L().Wallet.verifyLockCarry === "function") {
+      carry = await L().Wallet.verifyLockCarry(k, oldCand, pubCand, o.lockClaim, o.lockPairings, o.at).catch(() => null);
+      if (carry && carry.frozen) return { ok: false, why: carry.why || "Bond frozen due to conflicting L1+L2 claims" };
+      if (!req && carry && carry.auto) {
+        const oe = s.edges.get(oldCand);
+        if (oe) {
+          req = {
+            id: await renewIdOf(oldCand, pubCand),
+            old: oldCand, pub: pubCand, tid: str(o.tid || "", 120),
+            name: oe.name || oe.tid || oldCand.slice(0, 8), ts: now, cosigned: true, exp: now + RENEW_TTL_MS,
+          };
+        }
+      }
+    }
     if (!req) return { ok: false, why: "Request not found or expired" };
 
     if (!yes) {
@@ -3789,46 +3898,25 @@
     if (!oldEdge) return { ok: false, why: "No bond with old key" };
     if (oldEdge.moved) return { ok: false, why: "Old bond already moved" };
     if (s.edges.has(req.pub)) return { ok: false, why: "Already bonded with new key" };
+    if (hasPendingMoveForOld(s, req.old, req.pub)) return { ok: false, why: "Old bond move already pending for another key" };
     if (!oldEdge.faded && (activeLocksOf(oldEdge, me).length || activeLocksOf(oldEdge, req.old).length)) return { ok: false, why: "Pending locks on old bond" };
 
-    const oldLive = !!livePeer(k, req.old);
-    const whoLabel = req.name || oldEdge.name || oldEdge.tid || req.old.slice(0, 12);
-    const appLabel = Array.isArray(o._by) && o._by.length ? "/" + o._by.join("/") : "This device";
-    const lines = [
-      `${appLabel}: Move bond with ${whoLabel} to key ${req.pub.slice(0, 12)}.`,
-      "Only this bond moves.",
-    ];
-    if (oldLive) lines.push("Status: the old key is connected.");
-    if (req.cosigned) lines.push("Status: request is co-signed by the old key.");
-    if (!(await confirmOS(k, "_bondConfirmKnow", { kind: "know", id: req.id, name: whoLabel, old: req.old, pub: req.pub, tid: req.tid, oldLive, cosigned: !!req.cosigned, app: appLabel, prompt: lines.join("\n\n") }))) {
-      return { ok: false, why: "Cancelled" };
+    // Row (a): valid aged L1+L2 proof -> carry over mechanically without asking the person!
+    if (!(carry && carry.auto)) {
+      const oldLive = !!livePeer(k, req.old);
+      const whoLabel = req.name || oldEdge.name || oldEdge.tid || req.old.slice(0, 12);
+      const appLabel = Array.isArray(o._by) && o._by.length ? "/" + o._by.join("/") : "This device";
+      const lines = [
+        `${appLabel}: Move bond with ${whoLabel} to key ${req.pub.slice(0, 12)}.`,
+        "Only this bond moves.",
+      ];
+      if (oldLive) lines.push("Status: the old key is connected.");
+      if (req.cosigned) lines.push("Status: request is co-signed by the old key.");
+      if (!(await confirmOS(k, "_bondConfirmKnow", { kind: "know", id: req.id, name: whoLabel, old: req.old, pub: req.pub, tid: req.tid, oldLive, cosigned: !!req.cosigned, app: appLabel, prompt: lines.join("\n\n") }))) {
+        return { ok: false, why: "Cancelled" };
+      }
     }
-    if (oldEdge.moved || s.edges.has(req.pub)) return { ok: false, why: "Old bond already moved" };
-    if (!oldEdge.faded && (activeLocksOf(oldEdge, me).length || activeLocksOf(oldEdge, req.old).length)) return { ok: false, why: "Pending locks on old bond" };
-
-    const today = utcDay(), [a, b] = me < req.pub ? [me, req.pub] : [req.pub, me];
-    const newEid = await edgeId(me, req.pub);
-    const netMe = oldEdge.faded ? 0n : computeEdge(oldEdge, me).net;
-    const gen = {
-      v: 1, edge: newEid, a, b, day: today, ts: nowMs(), from: oldEdge.genesis.edge, old: req.old,
-      first: oldEdge.genesis.first != null ? oldEdge.genesis.first : oldEdge.genesis.day,
-      n: oldEdge.base ? (oldEdge.base.n | 0) : 0, net: Number(me === a ? netMe : -netMe), moveDay: today, baseDay: today,
-    };
-    const sigMe = U().hex(await k.id.sign(genesisPayload(gen)));
-    s.renewMovePending.set(req.pub, { id: req.id, oldPub: req.old, oldEdgeId: oldEdge.genesis.edge, newPub: req.pub, newTid: req.tid, gen, sigMe, ts: nowMs() });
-    s.renewIn.delete(req.id);
-    await saveRenewLocal(k);
-    emitBond(k, { t: "kin" });
-
-    let peer = livePeer(k, req.pub);
-    if (!peer && k.reach) peer = await k.reach(req.pub, req.tid || undefined).catch(() => null);
-    if (!peer || !peer.authed) return { ok: true, yes: true, pending: true, edge: newEid };
-    return new Promise((resolve) => {
-      const timer = unref(setTimeout(() => { s.renewMoveWait.delete(req.pub); resolve({ ok: true, yes: true, pending: true, edge: newEid }); }, 3000));
-      s.renewMoveWait.set(req.pub, { resolve, timer });
-      try { peer.send({ t: "bond.renew.move.propose", id: req.id, gen, sig: sigMe, tid: k.id.traceid }); }
-      catch { clearTimeout(timer); s.renewMoveWait.delete(req.pub); resolve({ ok: true, yes: true, pending: true, edge: newEid }); }
-    });
+    return executeBondMove(k, oldEdge, req);
   }
 
   // ---- load, one-time k.local migration, policy fences & mount ------------------------------
@@ -4207,6 +4295,7 @@
         HOLD_HALF_LIFE_MS, HOLD_FREE_SHARE, HOLD_FREE_COUNT, HOLD_RAMP_COUNT, HOLD_MIN_ROOM_FRAC, HOLD_SLOW_FAIL_MS,
       },
       UNIT, UNIT_N, DAY_MS, RIPE, LIFE, DEFAULT_CAP, DEFAULT_CAP_N, PACE_FLOOR, LM_MAX, TREE_K: LM_MAX,
+      _state: st, _onFrame: onFrame,
     },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/bond.js", __lt_core_bond);

@@ -1,5 +1,9 @@
 {
   "v": 1,
   "lang": "zh-TW",
-  "strings": {}
+  "strings": {
+    "Show ": "展開 ",
+    "This device now runs ": "這台裝置現在使用 ",
+    "in ": "內 "
+  }
 }

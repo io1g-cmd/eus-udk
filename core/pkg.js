@@ -290,8 +290,16 @@
   // is tracked per-claim in builtinPubs, so if someone independently signs the exact same hash
   // without meta.builtin, their vote counts separately alongside the builtin badge.
   const RISE_MS = 40 * 86400000;
+  async function validClaimsAt(k, segs) {
+    const raw = await k.ledger.at(segs).catch(() => []);
+    if (!raw.length) return raw;
+    if (window.LT && LT.Cosign && typeof LT.Cosign.filterClaims === "function") {
+      return LT.Cosign.filterClaims(k, segs, raw).catch(() => raw);
+    }
+    return raw;
+  }
   async function tallyClaims(k, segs, since, me) {
-    const claims = await k.ledger.at(segs).catch(() => []);
+    const claims = await validClaimsAt(k, segs);
     const latest = new Map();
     for (const c of claims) {
       const cur = latest.get(c.pub);
@@ -548,7 +556,7 @@
     return best ? { root: best, spec: obj(map[best]) } : null;
   }
   async function claimForHash(k, segs, hash) {
-    const claims = await k.ledger.at(segs).catch(() => []);
+    const claims = await validClaimsAt(k, segs);
     const c = claims.filter((x) => x && x.hash === hash).sort((a, b) => b.ts - a.ts)[0];
     if (c) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts };
     return null;
@@ -559,12 +567,13 @@
     if (Object.keys(map).length) {
       const hit = trackHit(map, segs);
       if (hit) {
-        const claims = await k.ledger.at(segs).catch(() => []);
+        const claims = await validClaimsAt(k, segs);
         const live = (c) => c && c.hash;
         if (hit.spec.hash && segs.join("\n") === hit.root) {
           const c = claims.filter((x) => live(x) && x.hash === hit.spec.hash).sort((a, b) => b.ts - a.ts)[0];
           if (c) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts, tracked: "hash" };
-          if (await k.blobs.has(hit.spec.hash)) {
+          const rawHad = (await k.ledger.at(segs).catch(() => [])).some((x) => live(x) && x.hash === hit.spec.hash);
+          if (!rawHad && await k.blobs.has(hit.spec.hash)) {
             return { hash: hit.spec.hash, meta: hit.spec.meta || "", votes: 1, pub: "", ts: hit.spec.at || 0, tracked: "hash" };
           }
         }
@@ -586,7 +595,10 @@
         if (await k.blobs.has(direct.hash)) {
           const c = await claimForHash(k, segs, direct.hash);
           if (c) return Object.assign(c, { active: true });
-          return { hash: direct.hash, meta: direct.meta || "", votes: 1, pub: "", ts: direct.at || 0, active: true };
+          // If raw ledger had claims for direct.hash that were invalidated by a newly arrived .cosign rule,
+          // treat it as withdrawn and do NOT override the valid community verdict v!
+          const rawHad = (await k.ledger.at(segs).catch(() => [])).some((x) => x && x.hash === direct.hash);
+          if (!rawHad) return { hash: direct.hash, meta: direct.meta || "", votes: 1, pub: "", ts: direct.at || 0, active: true };
         }
       }
       // Also serve the committed hash for closure members of an active app so a running v1 never mixes with v2 files
@@ -622,7 +634,7 @@
       if (hash && !/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad hash");
       if (pub && !/^[0-9a-f]{64}$/.test(pub)) throw new Error("bad pub");
       if (!hash && !pub) throw new Error("track needs hash or pub");
-      const matched = (await k.ledger.at(base)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
+      const matched = (await validClaimsAt(k, base)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
       if (!matched) throw new Error("nobody signed that version here");
       const what = hash ? "run version " + hash.slice(0, 12) + "…" : "follow " + pub.slice(0, 12) + "…'s latest";
       if (!(await confirmFor(spec.by, "wants this identity to " + what + " of /" + base.join("/") + ". Others are not affected."))) throw new Error("cancelled");
@@ -740,6 +752,53 @@
     const version = String(spec.version || "").trim().slice(0, 40);
     if (!version) throw new Error("publish needs a version");
     const before = await k.trust.best(path).catch(() => null);
+    // Self-restraint shared-signing guard (core/cosign.js): a rule binds ONLY the keys that signed it!
+    // Unrelated community members are untouched; a bound key must satisfy EVERY active rule binding it.
+    const bindingRules = window.LT && LT.Cosign && typeof LT.Cosign.resolveRulesBinding === "function"
+      ? await LT.Cosign.resolveRulesBinding(k, path, "pkg.publish", k.id.pubHex).catch(() => []) : [];
+    let verifiedCosign = undefined;
+    if (bindingRules.length) {
+      const srcHash = U.hex(await U.sha256(U.utf8(src)));
+      const provided = [];
+      if (Array.isArray(spec.cosign)) provided.push(...spec.cosign);
+      else if (spec.cosign && typeof spec.cosign === "object") provided.push(spec.cosign);
+      if (Array.isArray(spec.cosigns)) provided.push(...spec.cosigns);
+      if (!provided.length) {
+        if (bindingRules.length === 1) {
+          const res = await k.call("cosign.start", {
+            path, act: "pkg.publish", rule: bindingRules[0],
+            body: { name, version, srcHash },
+            size: src.length,
+          });
+          return Object.assign({ pendingCosign: true, path, version, srcHash }, res);
+        }
+        const drafts = [];
+        for (const br of bindingRules) {
+          drafts.push(await k.call("cosign.start", {
+            path, act: "pkg.publish", rule: br,
+            body: { name, version, srcHash },
+            size: src.length,
+          }));
+        }
+        return Object.assign({ pendingCosign: true, path, version, srcHash, drafts }, drafts[0]);
+      }
+      const matched = [];
+      for (const br of bindingRules) {
+        if (Array.isArray(br.base) && br.base.includes(srcHash)) continue;
+        let okProof = null;
+        for (const cand of provided) {
+          if (!cand || String(cand.ruleHash || "").toLowerCase() !== String(br.hash || "").toLowerCase()) continue;
+          const cv = await LT.Cosign.verifyDone(cand, br, { ignoreExp: true });
+          if (cv.ok && cand.body && String(cand.body.srcHash || cand.body.hash || "").toLowerCase() === srcHash && cand.body.version === version) {
+            okProof = cand;
+            break;
+          }
+        }
+        if (!okProof) throw new Error("cosign verification failed for pkg.publish: missing valid proof for rule " + String(br.hash || "").slice(0, 12));
+        matched.push(okProof);
+      }
+      verifiedCosign = matched.length === 1 ? matched[0] : (matched.length > 1 ? matched : undefined);
+    }
     const meta = {
       kind: "app", name,
       description: String(spec.description || "").trim().slice(0, 400),
@@ -747,6 +806,7 @@
       notes: String(spec.notes || "").trim().slice(0, 600) || undefined,
       shelf: Array.isArray(spec.shelf) ? spec.shelf.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 4) : undefined,
       base: before && before.hash ? before.hash : undefined,
+      cosign: verifiedCosign,
       mime: "text/javascript",
       need: undefined,
     };
@@ -1201,10 +1261,11 @@
   async function resolveCommunityTarget(k, segs, trSpec) {
     if (trSpec && trSpec.pub) {
       const pub = String(trSpec.pub).toLowerCase();
-      const claims = await k.ledger.at(segs).catch(() => []);
+      const claims = await validClaimsAt(k, segs);
       const c = claims.filter((x) => x && x.hash && String(x.pub || "").toLowerCase() === pub).sort((a, b) => b.ts - a.ts)[0];
       return c ? { hash: c.hash, meta: c.meta || "", votes: 1, pub: c.pub, ts: c.ts } : null;
     }
+    // k.trust.best(segs) and LT.About.standing BOTH go through THE ONE LT.Cosign.filterClaims function!
     const best = await k.trust.best(segs).catch(() => null);
     if (!best || !best.hash) return null;
     if (window.LT && LT.About && typeof LT.About.standing === "function") {
@@ -1280,8 +1341,73 @@
       return out;
     };
 
-    if (!target || !target.hash) return baseOut("up-to-date");
     const { byHash } = await tallyClaims(k, segs, now - RISE_MS, me);
+
+    // Late-arriving cosign rule (withdrawn version): if currently active hash was invalidated by a self-restraint
+    // cosign rule, quietly return to the last good version with ZERO alerts and ONE journal line!
+    if (act && act.hash && !byHash.has(act.hash)) {
+      const rawAt = await k.ledger.at(segs).catch(() => []);
+      const hadRaw = rawAt.some((c) => c && c.hash === act.hash);
+      if (hadRaw) {
+        const prevList = (Array.isArray(act.prevStack) && act.prevStack.length)
+          ? act.prevStack.slice()
+          : (act.prevGood && act.prevGood.hash ? [act.prevGood] : []);
+        let good = null;
+        let remainStack = [];
+        for (let i = 0; i < prevList.length; i++) {
+          const cand = prevList[i];
+          if (cand && cand.hash && byHash.has(cand.hash) && (await k.blobs.has(cand.hash))) {
+            good = cand;
+            remainStack = prevList.slice(i + 1);
+            break;
+          }
+        }
+        if (!good && target && target.hash && target.hash !== act.hash && (await k.blobs.has(target.hash))) {
+          const tm = target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+          good = { hash: target.hash, meta: target.meta || "", version: String(tm.version || "").slice(0, 40), files: { [key]: target.hash } };
+        }
+        if (good) {
+          const invalidHash = act.hash;
+          const goodMeta = good.meta ? obj(await k.blobs.getJSON(good.meta).catch(() => null)) : {};
+          const goodVer = good.version || String(goodMeta.version || "").slice(0, 40);
+          actAll[key] = {
+            hash: good.hash,
+            meta: good.meta || "",
+            version: goodVer,
+            at: now,
+            files: good.files && Object.keys(good.files).length ? good.files : { [key]: good.hash },
+            prevGood: remainStack[0] || null,
+            prevStack: remainStack,
+          };
+          await saveActive(k, actAll);
+          if (rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+          rec.toHash = good.hash;
+          rec.firstSeenAt = 0; rec.settleUntil = 0; rec.readyAt = 0; rec.vetoStartAt = 0;
+          rec.demanded = false; rec.deferred = false; rec.lastFiles = [];
+          const runInfo = getRunningInfo(k, segs);
+          if (runInfo.running) rec.reloadOnReturn = true;
+          await logActivity(k, {
+            path: segs, action: "revert", by: "auto", reason: "cosign_withdrawn",
+            fromHash: invalidHash, toHash: good.hash, undo: null,
+          });
+          emitUpdate(k, {
+            t: "reverted", path: segs.slice(),
+            from: { version: fromVersion, hash: invalidHash },
+            to: { version: goodVer, hash: good.hash },
+            reason: "cosign_withdrawn",
+          });
+          emitStatus(k, segs);
+          return baseOut("up-to-date", {
+            from: { version: goodVer, hash: good.hash },
+            to: { version: goodVer, hash: good.hash, votes: (byHash.get(good.hash) || {}).votes || 0, notes: "" },
+            revertedFrom: invalidHash,
+            behind: 0,
+          });
+        }
+      }
+    }
+
+    if (!target || !target.hash) return baseOut("up-to-date");
     const toRow = byHash.get(target.hash) || {};
     const toMeta = target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
     const toVersion = String(toMeta.version || toRow.version || "").slice(0, 40);
@@ -1760,6 +1886,7 @@
     applySettingsToPort(k, merged);
     if (merged.diskBudgetBytes > 0) await enforceDiskBudget(k).catch(() => null);
     applySettingsToPort(k, merged);
+    if (k && typeof k.emit === "function") k.emit("pkg.settings", Object.assign({}, merged));
     return Object.assign({}, merged, { sources: Object.assign({}, merged.sources), sourceOrder: merged.sourceOrder.slice() });
   }
 
@@ -2793,7 +2920,7 @@
           if (hash && !/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad hash");
           if (pub && !/^[0-9a-f]{64}$/.test(pub)) throw new Error("bad pub");
           if (!hash && !pub) throw new Error("pin needs hash or pub");
-          const matched = (await k.ledger.at(segs)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
+          const matched = (await validClaimsAt(k, segs)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
           const heldLocally = !matched && hash ? await k.blobs.has(hash) : false;
           if (!matched && !heldLocally) throw new Error("nobody signed that version here");
           const entry = { at: nowMs(k) };
@@ -2968,6 +3095,7 @@
         if (!ps || ps === "hub" || ps.startsWith("hub\nsys\n") || ps === "hub\nsys") return;
         const segs = ps.split("\n").filter(Boolean);
         if (segs.length < 2) return;
+        if (segs[segs.length - 1] === ".cosign") s.rising = null;
         if (rec && rec.hash) {
           if (rec.meta) {
             k.blobs.getJSON(rec.meta).then((m) => noteSeenVersion(k, ps, rec.hash, m)).catch(() => noteSeenVersion(k, ps, rec.hash, null));

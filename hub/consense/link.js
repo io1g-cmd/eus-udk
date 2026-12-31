@@ -189,6 +189,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     const myThread = (peer) => kernel.trust.chatRoot(normPub(peer.pub), peer.traceid);
 
     let closed = false;
+    const BLANK = Object.freeze({ read: {}, blocked: {}, remarks: {}, dismissed: {}, hiddenMsgs: {}, favorites: [], pinned: {}, muted: {}, clearedAt: {}, drafts: {}, groups: {}, remoteSeen: {}, apps: {}, readReceipts: true }); // before my own settings are read
     let stateCache = null;
     let stateQueue = Promise.resolve();
     let ownStateWrites = 0;
@@ -788,7 +789,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     }
     async function refreshTags() {
       const cat = await kernel.call("people.tags").catch(() => []);
-      const st = stateCache || normState(null);
+      const st = stateCache || BLANK;
       const counts = new Map();
       for (const p of rosterMap.values()) {
         if (isBlocked(st, p.pub)) continue;
@@ -837,7 +838,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     }
 
     function buildPeopleSync() {
-      const st = stateCache || normState(null);
+      const st = stateCache || BLANK;
       const my = mePub();
       const myT = meTid();
       const rows = [];

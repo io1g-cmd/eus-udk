@@ -18,7 +18,8 @@
   const SELF_FACT_ROOTS = new Set(["contact", "profile", "activity", "key"]);
   const SELF_CATALOG_ROOTS = new Set(["hub", "store", "topic"]);
   const SELF_FREQ = 300;
-  const SMALL_FACT_RE = /(^|\n)(\.ask|\.r|\.round|\.result)(\n|$)/;
+  const SMALL_FACT_RE = /(^|\n)(\.ask|\.r|\.round|\.result|\.cosign)(\n|$)/;
+  const COSIGN_LEAF_RE = /(^|\n)\.cosign$/;
   const INLINE_MAX = 16 * 1024;
   const VIOLATIONS_BAN = 8;
   const POLICY_SIG_MAX = 4096; // peers whose held terms we remember across meetings
@@ -1095,7 +1096,7 @@
       if (p !== "hub" && !p.startsWith("hub\n")) return 0;
       this._schedEpoch();
       const nh = this._needHashes.get(hash);
-      if ((nh && nh.meta) || this._demand.has(hash) || this._pathNeeded(p)) return 1;
+      if ((nh && nh.meta) || this._demand.has(hash) || this._pathNeeded(p) || COSIGN_LEAF_RE.test(p)) return 1;
       if (LT.Node ? LT.Node.closureCovers(this._instClosure, p) : false) return 1;
       return 2;
     }
@@ -2294,6 +2295,7 @@
           this._noteHashPeer(c.hash, peer.pub, c.path, peer.sid);
           const wantBlob = autoRoots.has(c.path) || [...autoRoots].some((r) => c.path.startsWith(r + "\n"))
             || (isSelf && this._isSmallFactPath(c.path))
+            || COSIGN_LEAF_RE.test(String(c.path || ""))
             || this._pathNeeded(c.path) || this._needHashes.has(c.hash);
           if (wantBlob) {
             if (await this.k.blobs.has(c.hash)) {
@@ -3472,7 +3474,40 @@
               }
             });
           }
-          // Own-device priority: small core facts first, then .ask/.r/.round, then catalog — newest first.
+          // Co-ship <path>/.cosign rules right beside any public path claims (even on delta syncs!)
+          // and send .cosign claims FIRST in the batch so viewers see the rule with the path's claims.
+          if (claims.length) {
+            const seenSig = new Set(claims.map((c) => c && c.sig).filter(Boolean));
+            const checkedCosign = new Set();
+            const extraCosign = [];
+            for (const c of claims) {
+              const cp = String((c && c.path) || "");
+              if (!cp || COSIGN_LEAF_RE.test(cp)) continue;
+              if (!cp.startsWith("hub\n") && !cp.startsWith("topic\n") && !cp.startsWith("public\n")) continue;
+              const nodeKey = cp + "\n.cosign";
+              if (checkedCosign.has(nodeKey)) continue;
+              checkedCosign.add(nodeKey);
+              const cClaims = await this.k.ledger.at(nodeKey.split("\n")).catch(() => []);
+              if (!cClaims.length) continue;
+              // Prioritize signer's own .cosign claim, bounded to 8 per path so floods never bloat a pull.
+              const prioritized = cClaims.filter((x) => x && x.hash).sort((a, b) => ((a.pub === c.pub ? 0 : 1) - (b.pub === c.pub ? 0 : 1)) || ((b.ts || 0) - (a.ts || 0))).slice(0, 8);
+              for (const rc of prioritized) {
+                const full = Object.assign({ path: nodeKey }, rc);
+                if (seenSig.has(full.sig)) continue;
+                if (isSelf || await this._serveClaimOk(peer.pub, full, coverJobs)) {
+                  seenSig.add(full.sig);
+                  extraCosign.push(full);
+                  if (full.hash) this._hashPaths.set(full.hash, full.path);
+                  if (full.meta) this._hashPaths.set(full.meta, full.path);
+                }
+              }
+            }
+            if (extraCosign.length) claims.unshift(...extraCosign);
+            else if (!isSelf && claims.length > 1) {
+              claims.sort((a, b) => (COSIGN_LEAF_RE.test(String(a.path || "")) ? 0 : 1) - (COSIGN_LEAF_RE.test(String(b.path || "")) ? 0 : 1));
+            }
+          }
+          // Own-device priority: small core facts first, then .ask/.r/.round/.cosign, then catalog — newest first.
           if (isSelf && claims.length > 1) {
             const tierOf = (p) => {
               const i = p.indexOf("\n");

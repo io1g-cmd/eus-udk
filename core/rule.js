@@ -409,12 +409,44 @@
     }).join("\n");
   }
 
+  /** Validate a general cosign rule (`eus.cosign.rule/1`): act on path needs min of keys. Not a group vote (use core/round.js). */
+  const COSIGN_KEY_RE = /^(?:[0-9a-f]{64}|0x[0-9a-f]{40})$/i;
+  const COSIGN_VOTE_RE = /^(?:vote|ballot|poll|round|election|referendum|tally)(?:\.|$|_|-)/i;
+  function validateCosignRule(rule) {
+    if (!isObj(rule) || rule.v !== "eus.cosign.rule/1") return { ok: false, why: "bad cosign rule version" };
+    if (!Array.isArray(rule.path) || !rule.path.length || rule.path.length > 32) return { ok: false, why: "bad cosign rule path" };
+    if (typeof rule.act !== "string" || !rule.act.trim() || rule.act.length > 64) return { ok: false, why: "bad cosign rule act" };
+    if (COSIGN_VOTE_RE.test(rule.act.trim())) return { ok: false, why: "not_a_vote: use core/round.js for group votes" };
+    if (!Array.isArray(rule.keys) || !rule.keys.length || rule.keys.length > 64) return { ok: false, why: "bad cosign rule keys" };
+    const uniq = new Set();
+    for (const k of rule.keys) {
+      const s = lc(k);
+      if (!COSIGN_KEY_RE.test(s) || uniq.has(s)) return { ok: false, why: "invalid or duplicate signer key" };
+      uniq.add(s);
+    }
+    const min = Math.floor(Number(rule.min));
+    if (!Number.isSafeInteger(min) || min < 1 || min > uniq.size) return { ok: false, why: "min must be between 1 and keys.length" };
+    if (rule.keyAgeMs != null && (!isFin(rule.keyAgeMs) || rule.keyAgeMs < 0)) return { ok: false, why: "bad keyAgeMs" };
+    if (rule.expiryMs != null && (!isFin(rule.expiryMs) || rule.expiryMs < 0)) return { ok: false, why: "bad expiryMs" };
+    if (rule.base != null) {
+      if (!Array.isArray(rule.base) || rule.base.length > 64) return { ok: false, why: "bad cosign rule base" };
+      const bu = new Set();
+      for (const h of rule.base) {
+        const hs = lc(h);
+        if (!HASH_RE.test(hs) || bu.has(hs)) return { ok: false, why: "invalid or duplicate base hash" };
+        bu.add(hs);
+      }
+    }
+    if (!Number.isSafeInteger(rule.seq) || rule.seq < 1) return { ok: false, why: "bad cosign rule seq" };
+    return { ok: true };
+  }
+
   window.LT = Object.assign(window.LT || {}, {
     Rule: {
       SHIPPED_PATH, SHIPPED_RULE, WORD_TEXT, RULE_INLINE_MAX,
       LINE_DOMAIN, PROOF_DOMAIN, OPS, ONE_LINE_OPS,
       verifyStrict, lineShapeOk, linePayload,
-      matchRealm, getField, validateRule, ruleHash, canonLines,
+      matchRealm, getField, validateRule, validateCosignRule, ruleHash, canonLines,
       evalCheck, verifyWordClaim, proofIdOf, verifyProof, buildProof, describeRule,
     },
   });

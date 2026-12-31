@@ -108,6 +108,7 @@
       if (window.LT.Market) await window.LT.Market.mount(k);
       if (window.LT.Key) await window.LT.Key.mount(k);
       if (window.LT.Bond) await window.LT.Bond.mount(k);
+      if (window.LT.Cosign) await window.LT.Cosign.mount(k);
       if (window.LT.Outer) window.LT.Outer.mount(k);
       if (window.LT.OuterNet) await window.LT.OuterNet.mount(k);
       if (window.LT.Wallet) await window.LT.Wallet.mount(k);
@@ -1403,6 +1404,50 @@
       this.id = null;
       if (window.kernel === this) window.kernel = null;
       try { if (window.LT.cli && window.LT.cli.detach) window.LT.cli.detach(); } catch {}
+    }
+
+    /** Switch this live kernel in-place to a new identity + core WITHOUT losing open windows (#root). */
+    async switchIdentityInPlace(newId, newCore, opts = {}) {
+      if (!newId || !newCore || !newCore.ledger || !newCore.blobs || !newCore.local) {
+        throw new Error("switchIdentityInPlace requires newId and newCore");
+      }
+      const oldId = this.id;
+      const oldLedger = this.ledger, oldBlobs = this.blobs, oldLocal = this.local;
+      try { if (this.trust && this.trust._stanceTimer) { clearTimeout(this.trust._stanceTimer); this.trust._stanceTimer = null; } } catch {}
+      try { if (this.port && this.port.live) this.port.live.stop(); } catch {}
+      try { if (this.port && this.port.running) this.port.stop(); } catch {}
+      try { if (this.p2p && this.p2p._helloTimer) clearInterval(this.p2p._helloTimer); } catch {}
+      try { if (this.p2p && this.p2p.close) this.p2p.close(); else if (this.p2p && this.p2p.signal) this.p2p.signal.close(); } catch {}
+
+      this.id = newId;
+      this.ledger = newCore.ledger;
+      this.blobs = newCore.blobs;
+      this.local = newCore.local;
+      this.trust = newCore.trust;
+      this.db = newCore.db;
+      this.db.onMiss = (segs, hash) => {
+        if (segs[0] === PATHS.HUB[0] && this.port && this.port.demand) this.port.demand(hash, segs);
+      };
+
+      this.config = await this.resolveConfig();
+      this.port = new window.LT.Port(this);
+      this.greet = new window.LT.Greet(this);
+      this.emit("identity", { pub: newId.pubHex, tid: newId.traceid, movedFrom: oldId.pubHex });
+
+      // Reload stateful OS modules on the new stores without disturbing #root open windows
+      if (window.LT.Pkg) window.LT.Pkg.mount(this);
+      if (window.LT.GitHub) window.LT.GitHub.mount(this);
+      if (window.LT.Bond) await window.LT.Bond.mount(this).catch(() => {});
+      if (window.LT.Wallet) await window.LT.Wallet.mount(this).catch(() => {});
+      if (window.LT.Mine) window.LT.Mine.mount(this);
+      if (window.LT.Cosign) await window.LT.Cosign.mount(this).catch(() => {});
+
+      if (!opts.skipP2P) await this._rebuildP2P().catch(() => {});
+      try { if (oldLedger && oldLedger.tree && oldLedger !== newCore.ledger) oldLedger.tree.close(); } catch {}
+      try { if (oldBlobs && oldBlobs.tree && oldBlobs !== newCore.blobs) oldBlobs.tree.close(); } catch {}
+      try { if (oldLocal && oldLocal.tree && oldLocal !== newCore.local) oldLocal.tree.close(); } catch {}
+      if (!opts.keepOldSeed) { try { window.LT.Identity.wipe(oldId); } catch {} }
+      return { ok: true, oldPub: oldId.pubHex, newPub: newId.pubHex, newTid: newId.traceid };
     }
 
     _shellPath() {
