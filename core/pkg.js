@@ -1700,6 +1700,11 @@
     k.config.carry.downCapBps = cfg.downCapBps;
     k.config.carry.upCapBps = cfg.upCapBps;
     k.config.carry.peerOff = !(cfg.sources && cfg.sources.peer !== false);
+    k.config.carry.sources = Object.assign({}, cfg.sources);
+    k.config.carry.allowedHours = cfg.allowedHours ? Object.assign({}, cfg.allowedHours) : null;
+    k.config.carry.metered = cfg.metered;
+    k.config.carry.wifiMinBytes = cfg.wifiMinBytes;
+    k.config.carry.keepOld = cfg.keepOld;
     if (k.port && typeof k.port.setLimits === "function") {
       k.port.setLimits({
         downCapBps: cfg.downCapBps,
@@ -2180,7 +2185,8 @@
     const can = [];
     if (!installed) can.push("install");
     if (installed && meas.openable) can.push("open");
-    if (installed && !meas.complete && phase !== "paused") can.push("get-now", "pause", "cancel");
+    if (installed && !meas.complete && phase !== "paused") can.push("get-now", "keep-offline", "pause", "cancel");
+    else if (installed && !meas.complete) can.push("keep-offline");
     if (phase === "paused") can.push("resume", "cancel");
     if (installed && newestHash && runsHash !== newestHash && !needsAbi) can.push("switch");
     if (backedMine) can.push("unback");
@@ -2210,6 +2216,9 @@
       phaseReason,
       bytes: meas.bytes,
       got: meas.got,
+      bytesSoFar: meas.got,
+      totalBytes: meas.bytes,
+      complete: meas.complete,
       startBytes: meas.startBytes,
       startGot: meas.startGot,
       speed,
@@ -2241,6 +2250,9 @@
       phaseReason: String(raw.phaseReason || ""),
       bytes: Number(raw.bytes) || 0,
       got: Number(raw.got) || 0,
+      bytesSoFar: Number(raw.got) || 0,
+      totalBytes: Number(raw.bytes) || 0,
+      complete: raw.complete != null ? !!raw.complete : (Number(raw.bytes) > 0 ? Number(raw.got) >= Number(raw.bytes) : true),
       startBytes: Number(raw.startBytes) || 0,
       startGot: Number(raw.startGot) || 0,
       speed: Number(raw.speed) || 0,
@@ -2390,7 +2402,8 @@
   async function pkgPlan(k, p) {
     const o = obj(p);
     const segs = toSegs(o.path);
-    const action = String(o.action || "").trim().toLowerCase();
+    let action = String(o.action || "").trim().toLowerCase();
+    if (action === "keep-all-offline") action = "keep-offline";
     if (!segs.length || !action) throw new Error("pkg.plan requires path and action");
     if (!isHostOrHub(o.by) && !samePath(o.by, segs)) throw deniedErr("sandboxed app may only plan for its own path");
 
@@ -2421,7 +2434,7 @@
     let bytesToFetch = 0, bytesFreed = 0, savedDataKept = true, voteChanged = false, voteAction = "none";
     let askCodes = [], undoable = false, undoAction = null, allowed = true, reason = "";
 
-    if (action === "install" || action === "get-now" || action === "resume") {
+    if (action === "install" || action === "get-now" || action === "resume" || action === "keep-offline") {
       bytesToFetch = Math.max(0, row.bytes - row.got);
       undoable = action === "install" && !row.installed;
       undoAction = undoable ? "remove" : (action === "resume" ? "pause" : null);
@@ -2472,6 +2485,9 @@
       action,
       allowed,
       reason,
+      startBytes: row.startBytes,
+      bytesSoFar: row.got,
+      totalBytes: row.bytes,
       bytesToFetch,
       bytesFreed,
       sharedWith,
@@ -2515,7 +2531,8 @@
   async function performAction(k, segsIn, actionIn, opts = {}) {
     const segs = toSegs(segsIn);
     const key = segs.join("\n");
-    const action = String(actionIn || "").trim().toLowerCase();
+    let action = String(actionIn || "").trim().toLowerCase();
+    if (action === "keep-all-offline") action = "keep-offline";
     const byApp = opts.by;
     const actor = opts.byAuto ? "auto" : "me";
 
@@ -2564,14 +2581,14 @@
         const s = state(k);
         const cfg = await loadSettings(k);
 
-        if (action === "install" || action === "get-now" || action === "resume") {
+        if (action === "install" || action === "get-now" || action === "resume" || action === "keep-offline") {
           const pausedMap = await loadPaused(k);
           if (pausedMap[key]) { delete pausedMap[key]; await savePaused(k, pausedMap); }
 
           const tr = (await trackMap(k))[key] || null;
           const target = await resolveCommunityTarget(k, segs, tr);
           const toMeta = target && target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
-          const tree = !!opts.tree;
+          const tree = !!opts.tree || action === "keep-offline";
 
           if (action === "install" && typeof k.install === "function" && !isShellPath(segs) && !isSysPath(segs)) {
             const name = String(opts.name || toMeta.name || segs[segs.length - 1]).slice(0, 80);
@@ -2580,7 +2597,7 @@
 
           await markKept(k, segs, tree);
           const meas = target ? await measureStartAndFull(k, segs, target, toMeta) : null;
-          const forceWifi = opts.wifi === false || opts.wifiOnly === false || action === "get-now";
+          const forceWifi = opts.wifi === false || opts.wifiOnly === false || action === "get-now" || action === "keep-offline";
 
           if (meas && !meas.complete) {
             const blockedBy = forceWifi ? "" : backgroundBlockedReason(k, cfg, meas.bytes);
@@ -3016,7 +3033,7 @@
       _hint: "Coherent Hub engine: single status row (codes only), pre-action plan, batch act, visible activity journal with undo, expert local settings & safe LRU eviction",
       status: { hint: "unified paged program status {path?|paths?|q?, filter?, sort?, limit?, after?} -> {items, total, next, summary} (codes only)", sig: "<json>", readOnly: true },
       plan: { hint: "preview an action before running {path, action, ...} -> bytesToFetch, bytesFreed, sharedWith, savedDataKept, voteChanged, askCodes, undoable", sig: "<json>", readOnly: true },
-      act: { hint: "execute one or batch actions {path|paths, action: install|open-ready|get-now|pause|resume|cancel|switch|back|unback|pin|unpin|rollback|remove|remove-data|undo}", sig: "<json>" },
+      act: { hint: "execute one or batch actions {path|paths, action: install|open-ready|get-now|keep-offline|pause|resume|cancel|switch|back|unback|pin|unpin|rollback|remove|remove-data|undo}", sig: "<json>" },
       activity: { hint: "local journal of automatic and user actions + live summary {since?, limit?}", sig: "<json>", readOnly: true },
       settings: { hint: "device-local expert controls {downCapBps?, upCapBps?, maxConcurrent?, sources?, sourceOrder?, allowedHours?, metered?, diskBudgetBytes?, keepOld?}", sig: "<json>" },
       info: { hint: "name, description, version, icon, child apps, my usage {path}", sig: "<json>", readOnly: true },

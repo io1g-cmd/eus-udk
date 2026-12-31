@@ -491,6 +491,8 @@
       this._hashSids = new Map();    // hash → Set(sid) for multi-device own-identity holders
       this._hashPaths = new Map();   // hash → content path
       this._hashScope = new Map();   // hash → supplier roster tag at accept (relay fence)
+      this._publicHashes = new Set(); // verified public hashes (e.g. public GitHub repo files) eligible for sharePublic serving
+      this._directWants = new Map();  // hash -> Set({ peers, onDone }) for one-shot wantHash requests
       this._needsLoaded = false;
       this._capsCache = new Map(); // pub → normCaps + { ts, src }
       this._holderScore = new Map(); // pub → { ok, fail, bytes, last }
@@ -1212,13 +1214,13 @@
     _bwPeerOff() {
       return !!(this._bw.peerOff || this._carryCfg().peerOff);
     }
-    _bwRefill(dir, now) {
+    _bwRefill(dir, now, maxBurst) {
       const cap = this._bwCap(dir);
       if (cap <= 0) return Infinity;
       const kTok = dir + "Tokens", kAt = dir + "At";
       const dt = Math.max(0, now - (this._bw[kAt] || now));
       this._bw[kAt] = now;
-      const burst = CHUNK;
+      const burst = maxBurst != null ? maxBurst : CHUNK;
       this._bw[kTok] = Math.min(burst, (this._bw[kTok] || 0) + (dt / 1000) * cap);
       return this._bw[kTok];
     }
@@ -1239,6 +1241,17 @@
       }
       return false;
     }
+    _bwRecordStats(dir, bytes) {
+      const n = Math.max(0, bytes | 0);
+      if (!n) return;
+      const now = U.now();
+      const win = dir === "up" ? this._bw.upWin : this._bw.downWin;
+      win.push({ at: now, bytes: n });
+      const cut = now - 2000;
+      while (win.length && win[0].at < cut) win.shift();
+      if (dir === "up") this._bw.upTotal += n;
+      else this._bw.downTotal += n;
+    }
     _bwNote(dir, bytes) {
       const n = Math.max(0, bytes | 0);
       if (!n) return;
@@ -1247,12 +1260,99 @@
         this._bwRefill("down", now);
         this._bw.downTokens -= n;
       }
-      const win = dir === "up" ? this._bw.upWin : this._bw.downWin;
-      win.push({ at: now, bytes: n });
-      const cut = now - 2000;
-      while (win.length && win[0].at < cut) win.shift();
-      if (dir === "up") this._bw.upTotal += n;
-      else this._bw.downTotal += n;
+      this._bwRecordStats(dir, n);
+    }
+    /** Token-bucket consumer usable by HTTP/IPFS carriers even if P2P port is idle/stopped. */
+    async _bwConsume(dir, bytes, stoppedFn) {
+      const n = Math.max(0, bytes | 0);
+      if (!n) return true;
+      this._bwRecordStats(dir, n);
+      const cap = this._bwCap(dir);
+      if (cap <= 0) return !(stoppedFn && stoppedFn());
+      const kTok = dir + "Tokens";
+      const smallBurst = Math.min(CHUNK, Math.max(4096, Math.floor(cap * 0.12)));
+      this._bwRefill(dir, U.now(), smallBurst);
+      this._bw[kTok] -= n;
+      while (this._bw[kTok] < 0) {
+        if (stoppedFn && stoppedFn()) return false;
+        const waitMs = Math.max(5, Math.min(40, Math.ceil((-this._bw[kTok] / cap) * 1000)));
+        await U.sleep(waitMs);
+        this._bwRefill(dir, U.now(), smallBurst);
+      }
+      return !(stoppedFn && stoppedFn());
+    }
+    registerPublicHash(hash) {
+      const h = String(hash || "").toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(h)) this._publicHashes.add(h);
+    }
+    unregisterPublicHash(hash) {
+      this._publicHashes.delete(String(hash || "").toLowerCase());
+    }
+    /** Ask connected authenticated peers for one content-addressed blob by SHA-256 hash. */
+    async wantHash(hash, segs, opts = {}) {
+      const h = String(hash || "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(h)) return { ok: false, reason: "bad_hash" };
+      if (await this.k.blobs.has(h).catch(() => false)) return { ok: true, source: "cache" };
+      if (this._bwPeerOff()) return { ok: false, reason: "peer_off" };
+      const holders = new Set(this._hashPeers.get(h) || []);
+      const peers = [];
+      for (const [pub, peer] of this.k.p2p.byPub) {
+        if (!peer || !peer.authed || this._claimsOnly(peer)) continue;
+        if (holders.has(pub)) peers.unshift(peer);
+        else peers.push(peer);
+      }
+      if (!peers.length) return { ok: false, reason: "no_peers" };
+      const path = Array.isArray(segs) ? segs.join("\n") : String(segs || "");
+      const timeoutMs = Math.max(200, Number(opts.timeoutMs) || 2500);
+      const signal = opts.signal;
+      if (signal && signal.aborted) return { ok: false, reason: "aborted" };
+      this._registerNeedHash(h, path);
+      const prog = await this.k.blobs.progress(h).catch(() => null);
+      const have = (prog && Array.isArray(prog.have)) ? prog.have : [];
+      const pendingPeers = new Set(peers.map((p) => this._sessKey(p)));
+      let offStored = null;
+      let timer = null;
+      let onAbort = null;
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          if (offStored) { try { offStored(); } catch {} }
+          if (signal && onAbort) { try { signal.removeEventListener("abort", onAbort); } catch {} }
+          const set = this._directWants.get(h);
+          if (set) { set.delete(waiter); if (!set.size) this._directWants.delete(h); }
+          if (!res.ok) this._dropNeedHash(h);
+          resolve(res);
+        };
+        const waiter = {
+          onPeerDone(sk, served) {
+            if (!served) {
+              pendingPeers.delete(sk);
+              if (!pendingPeers.size) finish({ ok: false, reason: "miss" });
+            }
+          },
+        };
+        let set = this._directWants.get(h);
+        if (!set) { set = new Set(); this._directWants.set(h, set); }
+        set.add(waiter);
+        if (typeof this.k.blobs.onStored === "function") {
+          offStored = this.k.blobs.onStored((storedHash) => {
+            if (storedHash === h) finish({ ok: true, source: "peer" });
+          });
+        }
+        if (signal) {
+          onAbort = () => finish({ ok: false, reason: "aborted" });
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
+        for (const peer of peers) {
+          try { peer.send({ t: "port.want", wants: [{ hash: h, have }] }); }
+          catch { pendingPeers.delete(this._sessKey(peer)); }
+        }
+        if (!pendingPeers.size) finish({ ok: false, reason: "no_peers" });
+      });
     }
     transferStats() {
       const now = U.now();
@@ -1312,6 +1412,13 @@
     schedStatus() { return this.sched.status(this._needHashes.keys()); }
     /** User/system: need blobs for path (or subtree). Works under listen (L) too. */
     async need(path, opts = {}) {
+      const segs = Array.isArray(path) ? path.map(String).filter(Boolean) : String(path || "").split(/[\n/]/).filter(Boolean);
+      if (Port._needHooks && Port._needHooks.size) {
+        for (const fn of Port._needHooks) {
+          const r = await fn(this.k, segs, opts || {});
+          if (r && r.handled) return r;
+        }
+      }
       await this._ensureNeeds();
       const p = Array.isArray(path) ? path.join("\n") : String(path || "");
       this._needs.set(p, { path: p, subtree: !!opts.subtree, ts: U.now() });
@@ -1827,6 +1934,7 @@
           const sealed = !!(meta && meta.sealed);
           const wireHash = sealed ? String(meta.cipherHash || "").toLowerCase() : hash;
           const got = await LT.Carry.fetchEntry(entry, lane, {
+            k: this.k, force: this.sched.clsOf(hash) !== 2,
             timeoutMs: tmo, signal: sig, contentHash: wireHash || undefined, blobs: this.k.blobs,
           });
           if (!got.ok) {
@@ -3482,27 +3590,30 @@
               }
               if (contentPath) this._hashPaths.set(w.hash, contentPath);
             }
-            if (!contentPath) continue;
-            let allowed = false;
-            const at = await this.k.ledger.at(contentPath);
-            const theirs = this._peerPolicy.get(peer.pub);
-            for (const row of at || []) {
-              if (row.hash !== w.hash && row.meta !== w.hash) continue;
-              const c = Object.assign({ path: contentPath }, row);
-              for (const j of cover) {
-                if (!(contentPath === j.path || contentPath.startsWith(j.path + "\n"))) continue;
-                const scopeTag = await this._scopeTagForServe(c.hash || w.hash, contentPath, c.pub);
-                const aud = await this.k.trust.auditClaim(c, peer.pub, {
-                  dir: "sup", jobRoot: j.path, peerMode: j.theirMode || j.myMode || "E", job: j,
-                  theirPolicy: theirs,
-                  scopeTag,
-                });
-                if (aud.ok && this._relayOk(c, peer.pub)) { allowed = true; break; }
+            const pubShare = !!(share && this._publicHashes && this._publicHashes.has(w.hash) && await this.k.blobs.has(w.hash));
+            if (!contentPath && !pubShare) continue;
+            let allowed = pubShare;
+            if (!allowed && contentPath) {
+              const at = await this.k.ledger.at(contentPath);
+              const theirs = this._peerPolicy.get(peer.pub);
+              for (const row of at || []) {
+                if (row.hash !== w.hash && row.meta !== w.hash) continue;
+                const c = Object.assign({ path: contentPath }, row);
+                for (const j of cover) {
+                  if (!(contentPath === j.path || contentPath.startsWith(j.path + "\n"))) continue;
+                  const scopeTag = await this._scopeTagForServe(c.hash || w.hash, contentPath, c.pub);
+                  const aud = await this.k.trust.auditClaim(c, peer.pub, {
+                    dir: "sup", jobRoot: j.path, peerMode: j.theirMode || j.myMode || "E", job: j,
+                    theirPolicy: theirs,
+                    scopeTag,
+                  });
+                  if (aud.ok && this._relayOk(c, peer.pub)) { allowed = true; break; }
+                }
+                if (allowed) break;
               }
-              if (allowed) break;
             }
-            let viaShare = false;
-            if (!allowed && share) {
+            let viaShare = pubShare;
+            if (!allowed && share && contentPath) {
               viaShare = await this._shareHubOk(w.hash, contentPath);
               allowed = viaShare;
             }
@@ -3611,6 +3722,12 @@
           }
         }
       } else if (h.t === "port.wantdone") {
+        if (this._directWants && this._directWants.size) {
+          for (const set of [...this._directWants.values()]) {
+            for (const w of [...set]) w.onPeerDone(sk, h.served | 0);
+          }
+        }
+        if (!s) return;
         if (h.cut) s.halted = true;
         const halted = !!s.halted;
         const asked = s.wanting ? s.wanting.slice() : [];
@@ -3641,9 +3758,14 @@
           if (s.initiator) this._finishPull(peer, s);
         }
       } else if (h.t === "port.refuse") {
+        if (this._directWants && this._directWants.size) {
+          for (const set of [...this._directWants.values()]) {
+            for (const w of [...set]) w.onPeerDone(sk, 0);
+          }
+        }
         this._holderMiss(peer.pub);
         this._log(`refused by ${peer.pub.slice(0, 8)}: ${h.reason || ""} ${h.path || ""}`);
-        if (s.initiator) this._end(peer);
+        if (s && s.initiator) this._end(peer);
       }
     }
 
@@ -3675,6 +3797,13 @@
       this._end(peer);
     }
   }
+
+  Port._needHooks = new Set();
+  Port.registerNeedHook = (fn) => {
+    if (typeof fn !== "function") throw new Error("registerNeedHook requires fn");
+    Port._needHooks.add(fn);
+    return () => Port._needHooks.delete(fn);
+  };
 
   window.LT.BUNDLED_SOURCES = window.LT.BUNDLED_SOURCES || [
     { prefix: ["hub", "engine", "knowledge"], dir: "packs/knowledge" },

@@ -419,63 +419,316 @@
   }
 
   const STREAM_FETCH_MIN = 512 * 1024;
+  const _semState = new WeakMap(); // key object -> { active, queue }
+  const _globalSem = { active: 0, queue: [] };
+  let _defaultSettings = null;
+
+  function setSettings(cfg) { _defaultSettings = cfg && typeof cfg === "object" ? Object.assign({}, cfg) : null; }
+  function getSettings() { return _defaultSettings ? Object.assign({}, _defaultSettings) : null; }
+
+  function inAllowedHours(hours, ts) {
+    if (!hours || typeof hours !== "object") return true;
+    const stH = Math.floor(Number(hours.start)), enH = Math.floor(Number(hours.end));
+    if (!Number.isInteger(stH) || !Number.isInteger(enH) || stH < 0 || stH > 23 || enH < 0 || enH > 23) return true;
+    if (stH === enH) return true;
+    const h = new Date(ts || U.now()).getHours();
+    return stH < enH ? (h >= stH && h < enH) : (h >= stH || h < enH);
+  }
+
+  function isMeteredLink(opts) {
+    if (opts && opts.metered != null) return !!opts.metered;
+    const k = opts && opts.k;
+    if (k && k.port && typeof k.port._meteredDown === "function") return !!k.port._meteredDown();
+    const c = typeof navigator !== "undefined" && (navigator.connection || navigator.mozConnection || navigator.webkitConnection);
+    if (!c) return false;
+    return String(c.type || "").toLowerCase() === "cellular" || !!c.saveData;
+  }
+
+  function effectiveSettings(opts) {
+    const o = opts || {};
+    const kCfg = o.k && o.k.config && o.k.config.carry ? o.k.config.carry : null;
+    const base = o.settings || kCfg || _defaultSettings || {};
+    return {
+      downCapBps: Math.max(0, Math.floor(Number(o.downCapBps != null ? o.downCapBps : base.downCapBps) || 0)),
+      maxConcurrent: Math.max(1, Math.min(8, Math.floor(Number(o.maxConcurrent != null ? o.maxConcurrent : (base.maxConcurrent != null ? base.maxConcurrent : 3))) || 3)),
+      sources: base.sources && typeof base.sources === "object" ? base.sources : null,
+      allowedHours: base.allowedHours || null,
+      metered: base.metered || "allow",
+      wifiMinBytes: Number(base.wifiMinBytes) > 0 ? Math.floor(Number(base.wifiMinBytes)) : (2 << 20),
+    };
+  }
+
+  function checkPolicy(kind, cfg, opts) {
+    const o = opts || {};
+    const lk = String(kind || "").toLowerCase();
+    const cls = (lk === "ipfs" || lk === "s3ipfs") ? "ipfs" : (lk === "http" ? "http" : (lk === "rtc" || lk === "station" ? "peer" : "native"));
+    if (cfg.sources && Object.prototype.hasOwnProperty.call(cfg.sources, cls) && cfg.sources[cls] === false) {
+      return { ok: false, reason: "source_disabled" };
+    }
+    if (!o.force) {
+      if (cfg.allowedHours && !inAllowedHours(cfg.allowedHours, o.now || U.now())) {
+        return { ok: false, reason: "hours" };
+      }
+      if (isMeteredLink(o)) {
+        if (cfg.metered === "pause") return { ok: false, reason: "metered" };
+        if (cfg.metered === "wifi-only" && (o.size == null || o.size > cfg.wifiMinBytes)) {
+          return { ok: false, reason: "metered" };
+        }
+      }
+    }
+    return { ok: true, reason: "" };
+  }
+
+  function createDownPacer(capBps) {
+    const cap = Math.max(0, Math.floor(Number(capBps) || 0));
+    let tokens = 0;
+    let at = U.now();
+    const burst = Math.min(32768, Math.max(4096, Math.floor(cap * 0.15)));
+    return {
+      cap,
+      async consume(bytes, signal) {
+        if (cap <= 0) return true;
+        const n = Math.max(0, bytes | 0);
+        if (!n) return true;
+        const now0 = U.now();
+        tokens = Math.min(burst, tokens + ((Math.max(0, now0 - at)) / 1000) * cap);
+        at = now0;
+        tokens -= n;
+        while (tokens < 0) {
+          if (signal && signal.aborted) return false;
+          const waitMs = Math.max(5, Math.min(40, Math.ceil((-tokens / cap) * 1000)));
+          await U.sleep(waitMs);
+          const now1 = U.now();
+          tokens = Math.min(burst, tokens + ((Math.max(0, now1 - at)) / 1000) * cap);
+          at = now1;
+        }
+        return !(signal && signal.aborted);
+      },
+    };
+  }
+
+  function makeDownConsumer(cfg, opts) {
+    const o = opts || {};
+    const k = o.k;
+    const explicitCap = o.downCapBps != null || (o.settings && o.settings.downCapBps != null);
+    if (!explicitCap && k && k.port && typeof k.port._bwConsume === "function") {
+      return async (n, signal) => {
+        if (!n) return true;
+        if (typeof o.onBytes === "function") o.onBytes(n);
+        return k.port._bwConsume("down", n, () => !!(signal && signal.aborted));
+      };
+    }
+    const pacer = o.pacer || (cfg.downCapBps > 0 ? createDownPacer(cfg.downCapBps) : null);
+    return async (n, signal) => {
+      if (!n) return true;
+      if (typeof o.onBytes === "function") o.onBytes(n);
+      if (k && k.port && typeof k.port._bwRecordStats === "function") k.port._bwRecordStats("down", n);
+      if (!pacer) return !(signal && signal.aborted);
+      return pacer.consume(n, signal);
+    };
+  }
+
+  function wrapPacedReader(reader, consume, signal) {
+    return {
+      async read() {
+        const res = await reader.read();
+        if (!res.done && res.value) {
+          const ok = await consume(res.value.byteLength || res.value.length || 0, signal);
+          if (!ok) throw new Error("aborted");
+        }
+        return res;
+      },
+      cancel(r) { return reader.cancel(r); },
+      releaseLock() { return reader.releaseLock(); },
+    };
+  }
+
+  function semBucket(k) {
+    if (!k) return _globalSem;
+    let s = _semState.get(k);
+    if (!s) { s = { active: 0, queue: [] }; _semState.set(k, s); }
+    return s;
+  }
+
+  async function withConcurrency(k, limit, signal, fn) {
+    const cap = Math.max(1, limit | 0);
+    const s = semBucket(k);
+    if (s.active >= cap) {
+      await new Promise((resolve, reject) => {
+        if (signal && signal.aborted) { reject(new Error("aborted")); return; }
+        const waiter = { resolve, reject, onAbort: null };
+        if (signal) {
+          waiter.onAbort = () => {
+            const idx = s.queue.indexOf(waiter);
+            if (idx >= 0) s.queue.splice(idx, 1);
+            reject(new Error("aborted"));
+          };
+          signal.addEventListener("abort", waiter.onAbort, { once: true });
+        }
+        s.queue.push(waiter);
+      });
+    }
+    s.active++;
+    try { return await fn(); }
+    finally {
+      s.active--;
+      while (s.active < cap && s.queue.length) {
+        const next = s.queue.shift();
+        if (signal && next.onAbort) { try { signal.removeEventListener("abort", next.onAbort); } catch {} }
+        next.resolve();
+        break;
+      }
+    }
+  }
+
+  async function readBytesPaced(r, maxBytes, consume, signal) {
+    if (r.body && typeof r.body.getReader === "function") {
+      const reader = r.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = U.toU8(value);
+          total += chunk.length;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return { oversized: true };
+          }
+          const ok = await consume(chunk.length, signal);
+          if (!ok) {
+            await reader.cancel().catch(() => {});
+            return { aborted: true };
+          }
+          chunks.push(chunk);
+        }
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+      return { bytes: chunks.length === 1 ? chunks[0] : U.concat(...chunks) };
+    }
+    const bytes = U.toU8(await r.arrayBuffer());
+    if (bytes.length > maxBytes) return { oversized: true };
+    const ok = await consume(bytes.length, signal);
+    if (!ok) return { aborted: true };
+    return { bytes };
+  }
+
+  function ipfsGatewaysOpts(at, allowLocalHttp) {
+    if (!allowLocalHttp) return ipfsGateways(at);
+    const src = at || {};
+    const out = [];
+    const add = (g) => {
+      const s = String(g || "").trim().replace(/\/$/, "");
+      if (!s || out.includes(s)) return;
+      try { const u = new URL(s); if (u.protocol !== "https:" && u.protocol !== "http:") return; } catch { return; }
+      out.push(s);
+    };
+    if (Array.isArray(src.gateways)) for (const g of src.gateways) add(g);
+    add(src.gateway);
+    return out.slice(0, 8);
+  }
+
+  function ipfsLocateOpts(gateway, ref, allowLocalHttp) {
+    if (!allowLocalHttp) return ipfsLocate(gateway, ref);
+    const parts = ipfsRefParts(ref);
+    if (!parts.cid) return null;
+    const raw = !parts.path && ipfsRawCid(parts.cid);
+    const tail = parts.path ? "/" + parts.path.split("/").filter(Boolean).map(encodeURIComponent).join("/") : "";
+    return { url: gateway + "/ipfs/" + parts.cid + tail + (raw ? "?format=raw" : ""), headers: raw ? { Accept: "application/vnd.ipld.raw" } : {} };
+  }
+
+  function locateOpts(entry, lane, allowLocalHttp) {
+    if (!allowLocalHttp) return locate(entry, lane);
+    if (!entry || !lane) return null;
+    const adapter = get(entry.kind);
+    if (!adapter || adapter.cls !== "url") return null;
+    const at = lane.at || {};
+    if (adapter.ref === "url") {
+      const url = String(entry.ref || "").trim();
+      try { const u = new URL(url); if (u.protocol !== "https:" && u.protocol !== "http:") return null; } catch { return null; }
+      return { url, headers: {} };
+    }
+    if (adapter.ref === "key") {
+      const cid = String(entry.ref || "").trim();
+      const gateway = ipfsGatewaysOpts(at, true)[0];
+      if (!gateway || !cid) return null;
+      return ipfsLocateOpts(gateway, cid, true);
+    }
+    return null;
+  }
 
   async function fetchEntry(entry, lane, opts = {}) {
     const signal = opts.signal;
     if (signal && signal.aborted) return fetchFail("aborted", false);
-    if (entry && entry.kind === "ipfs" && ipfsGateways(lane && lane.at).length > 1)
-      return fetchIpfsRace(entry, lane, opts);
-    const adapter = get(entry && entry.kind);
-    if (!adapter || adapter.cls !== "url") return fetchFail("config", false);
-    let loc = null;
-    try { loc = locate(entry, lane); } catch { return fetchFail("locate", false); }
-    if (!loc || !loc.url) return fetchFail("locate", false);
-    const deadline = Math.min(opts.timeoutMs || adapter.timeoutMs, adapter.timeoutMs);
-    const ctrl = new AbortController();
-    const onAbort = () => ctrl.abort();
-    if (signal) signal.addEventListener("abort", onAbort);
-    const t = setTimeout(() => ctrl.abort(), deadline);
-    try {
-      const r = await fetch(String(loc.url), {
-        method: "GET",
-        redirect: "error",
-        credentials: "omit",
-        signal: ctrl.signal,
-        headers: loc.headers || {},
-      });
-      if (!r.ok) {
-        const st = r.status | 0;
-        const reason = st === 404 || st === 410 ? "missing"
-          : st === 413 ? "oversized"
-          : st === 401 || st === 403 ? "auth"
-          : "endpoint";
-        return fetchFail(reason, httpStatusLaneFault(st));
-      }
-      const len = Number(r.headers.get("content-length") || 0);
-      if (len > adapter.maxBytes) return fetchFail("oversized", false);
-      const blobs = opts.blobs;
-      const expectHash = opts.contentHash ? String(opts.contentHash).toLowerCase() : "";
-      const useStream = blobs && r.body && typeof r.body.getReader === "function"
-        && (len <= 0 || len >= STREAM_FETCH_MIN);
-      if (useStream) {
-        const got = await blobs.ingestFromReader(r.body.getReader(), {
-          maxBytes: adapter.maxBytes,
-          expectHash: expectHash || undefined,
+    const cfg = effectiveSettings(opts);
+    const pol = checkPolicy(entry && entry.kind, cfg, opts);
+    if (!pol.ok) return fetchFail(pol.reason, false);
+    const allowLocalHttp = !!opts.allowLocalHttp;
+    const consume = makeDownConsumer(cfg, opts);
+    const runFetch = async () => {
+      if (entry && entry.kind === "ipfs" && ipfsGatewaysOpts(lane && lane.at, allowLocalHttp).length > 1)
+        return fetchIpfsRace(entry, lane, Object.assign({}, opts, { _consume: consume, allowLocalHttp }));
+      const adapter = get(entry && entry.kind);
+      if (!adapter || adapter.cls !== "url") return fetchFail("config", false);
+      let loc = null;
+      try { loc = locateOpts(entry, lane, allowLocalHttp); } catch { return fetchFail("locate", false); }
+      if (!loc || !loc.url) return fetchFail("locate", false);
+      const deadline = Math.min(opts.timeoutMs || adapter.timeoutMs, adapter.timeoutMs);
+      const ctrl = new AbortController();
+      const onAbort = () => ctrl.abort();
+      if (signal) signal.addEventListener("abort", onAbort);
+      const t = setTimeout(() => ctrl.abort(), deadline);
+      try {
+        const r = await fetch(String(loc.url), {
+          method: "GET",
+          redirect: "error",
+          credentials: "omit",
+          signal: ctrl.signal,
+          headers: loc.headers || {},
         });
-        if (!got) return fetchFail(expectHash ? "hash" : "oversized", false);
-        if (expectHash && got.hash !== expectHash) return fetchFail("hash", false);
-        return { ok: true, bytes: null, ingested: true, hash: got.hash, size: got.size };
+        if (!r.ok) {
+          const st = r.status | 0;
+          const reason = st === 404 || st === 410 ? "missing"
+            : st === 413 ? "oversized"
+            : st === 401 || st === 403 ? "auth"
+            : "endpoint";
+          return fetchFail(reason, httpStatusLaneFault(st));
+        }
+        const len = Number(r.headers.get("content-length") || 0);
+        if (len > adapter.maxBytes) return fetchFail("oversized", false);
+        const blobs = opts.blobs;
+        const expectHash = opts.contentHash ? String(opts.contentHash).toLowerCase() : "";
+        const useStream = blobs && r.body && typeof r.body.getReader === "function"
+          && (len <= 0 || len >= STREAM_FETCH_MIN);
+        if (useStream) {
+          const reader = cfg.downCapBps > 0 ? wrapPacedReader(r.body.getReader(), consume, ctrl.signal) : r.body.getReader();
+          const got = await blobs.ingestFromReader(reader, {
+            maxBytes: adapter.maxBytes,
+            expectHash: expectHash || undefined,
+          });
+          if (!got) return fetchFail(ctrl.signal.aborted ? "aborted" : (expectHash ? "hash" : "oversized"), false);
+          if (expectHash && got.hash !== expectHash) return fetchFail("hash", false);
+          return { ok: true, bytes: null, ingested: true, hash: got.hash, size: got.size };
+        }
+        const readRes = await readBytesPaced(r, adapter.maxBytes, consume, ctrl.signal);
+        if (readRes.aborted) return fetchFail("aborted", false);
+        if (readRes.oversized) return fetchFail("oversized", false);
+        return { ok: true, bytes: readRes.bytes };
+      } catch (e) {
+        if (signal && signal.aborted) return fetchFail("aborted", false);
+        return fetchFail("endpoint", true);
       }
-      const bytes = U.toU8(await r.arrayBuffer());
-      if (bytes.length > adapter.maxBytes) return fetchFail("oversized", false);
-      return { ok: true, bytes };
-    } catch (e) {
-      if (signal && signal.aborted) return fetchFail("aborted", false);
-      return fetchFail("endpoint", true);
-    }
-    finally {
-      clearTimeout(t);
-      if (signal) signal.removeEventListener("abort", onAbort);
+      finally {
+        clearTimeout(t);
+        if (signal) signal.removeEventListener("abort", onAbort);
+      }
+    };
+    try {
+      return await withConcurrency(opts.k, cfg.maxConcurrent, signal, runFetch);
+    } catch {
+      return fetchFail("aborted", false);
     }
   }
 
@@ -545,18 +798,20 @@
   }
 
   async function fetchIpfsRace(entry, lane, opts) {
-    const gws = ipfsGateways(lane && lane.at);
+    const allowLocalHttp = !!(opts && opts.allowLocalHttp);
+    const gws = ipfsGatewaysOpts(lane && lane.at, allowLocalHttp);
     const cid = String(entry.ref || "").trim();
     const expect = String(opts.contentHash || "").toLowerCase();
     const signal = opts.signal;
     const adapter = get("ipfs");
     const deadline = Math.min(opts.timeoutMs || adapter.timeoutMs, adapter.timeoutMs);
+    const consume = (opts && opts._consume) || (async () => true);
     const ctrl = new AbortController();
     const onAbort = () => ctrl.abort();
     if (signal) signal.addEventListener("abort", onAbort);
     const t = setTimeout(() => ctrl.abort(), deadline);
     const tasks = gws.map(async (gw) => {
-      const loc = ipfsLocate(gw, cid);
+      const loc = ipfsLocateOpts(gw, cid, allowLocalHttp);
       if (!loc) throw Object.assign(new Error("locate"), { reason: "locate" });
       const r = await fetch(loc.url, {
         method: "GET", redirect: "error", credentials: "omit", signal: ctrl.signal, headers: loc.headers,
@@ -568,8 +823,10 @@
           lane: httpStatusLaneFault(st),
         });
       }
-      const bytes = U.toU8(await r.arrayBuffer());
-      if (bytes.length > adapter.maxBytes) throw Object.assign(new Error("over"), { reason: "oversized" });
+      const readRes = await readBytesPaced(r, adapter.maxBytes, consume, ctrl.signal);
+      if (readRes.aborted) throw Object.assign(new Error("aborted"), { reason: "aborted" });
+      if (readRes.oversized) throw Object.assign(new Error("over"), { reason: "oversized" });
+      const bytes = readRes.bytes;
       if (expect && U.hex(await U.sha256(bytes)) !== expect) throw Object.assign(new Error("hash"), { reason: "hash" });
       return { ok: true, bytes };
     });
@@ -989,7 +1246,7 @@
       define, get, kinds, reset, locate, entryId, laneKey, stripAtSecrets, fromUri, normForeign, attachHost,
       blockedHost, mayFetchUrl, httpsOrigin, entryLaneHostMatch,
       carryGate, isCarryExcludedPath,
-      fetchEntry, ingest,
+      fetchEntry, ingest, createDownPacer, checkPolicy, inAllowedHours, setSettings, getSettings,
       laneIsDown, laneFail, laneSuccess, laneStanddownReset, laneStatus,
       CarryRegistry, setRegistry, getRegistry,
       get registry() { return _registry; },

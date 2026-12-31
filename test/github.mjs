@@ -998,6 +998,8 @@ try {
   v2Entry.rawOverride = null;
   v2Entry.jsdOverride = null;
 
+  // With keepOld=0, removed v1 blobs are freed immediately on update (keepOld>0 rollback tested in Part 3B)
+  await k2.local.set(["pkg", "settings"], { keepOld: 0 });
   const rawBeforeUp = mock.logs.raw.length;
   const jsdBeforeUp = mock.logs.jsdelivr.length;
   const upRes = await k2.call("github.update", { path: ins1.path, now: true });
@@ -1007,7 +1009,7 @@ try {
   ok(upRes.state === "applied" && upRes.from.commit === cV2 && upRes.from.version === "2.0.0", "explicit github.update({now:true}) applies v2 atomically");
   ok(!allUpPaths.some((p) => p.includes("world.bin") || p.includes("shared.bin") || p.includes("icon.svg")),
     "incremental update makes ZERO HTTP requests for unchanged files (reused from blob store)");
-  ok(!(await k2.blobs.has(sha256Hex(oldOnlyAsset))), "removed file's unreferenced blob freed after update");
+  ok(!(await k2.blobs.has(sha256Hex(oldOnlyAsset))), "removed file's unreferenced blob freed after update when keepOld=0");
   ok(!(await k2.db.resolve([...ins1.path, ".pkg", "assets", "old.bin"])), "removed file's claim revoked after update");
 
   // Clean v2.0.1 with NO escalation + policy=auto -> auto-switches on check({ applyAuto: true })!
@@ -1141,6 +1143,427 @@ try {
   const rRm = await rk.call("github.remove", { path: rIns.path });
   ok(rRm.removed && (await rk.blobs.has(sha256Hex(realJs))) && (await rk.blobs.has(sha256Hex(realAsset))),
     "github.remove preserves blobs still referenced by explicitly published /hub/realstar");
+
+  // ==========================================================================================
+  // PART 3B: PHASED INSTALL (250 FILES, THROTTLED SERVER), 1 REQ/FILE, ON-DEMAND net.need,
+  //          KEEP-OFFLINE, REPO GONE, SOURCE SWITCH + HEDGE, ROLLBACK/UNDO, PEER SERVE,
+  //          AND pkg.settings LIMITS IN core/github.js + core/carry.js (HTTP & IPFS)
+  // ==========================================================================================
+  const waitUntil = async (fn, ms = 10000, step = 25) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await fn()) return true;
+      await U.sleep(step);
+    }
+    return !!(await fn());
+  };
+
+  // Build a 250-file pack (20 start, 15 need, 215 lazy) on a throttled server (8 ms per file)
+  const cPack1 = mkCommit("pack250-v1");
+  const packFiles = {};
+  const packStart = ["app.js", "icon.svg"];
+  const packNeed = [];
+  packFiles["app.js"] = Buffer.from("container.textContent = 'Pack250 v1';");
+  packFiles["icon.svg"] = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 250 250'><circle cx='125' cy='125' r='100'/></svg>");
+  for (let i = 0; i < 18; i++) {
+    const p = `data/start_${String(i).padStart(2, "0")}.bin`;
+    packFiles[p] = Buffer.from(`START-${i}-` + "s".repeat(1200 + i * 17));
+    packStart.push(p);
+  }
+  for (let i = 0; i < 15; i++) {
+    const p = `data/need_${String(i).padStart(2, "0")}.bin`;
+    packFiles[p] = Buffer.from(`NEED-${i}-` + "n".repeat(1100 + i * 13));
+    packNeed.push(".pkg/" + p);
+  }
+  for (let i = 0; i < 215; i++) {
+    const p = `data/tile_${String(i).padStart(3, "0")}.bin`;
+    packFiles[p] = Buffer.from(`TILE-${i}-` + "t".repeat(900 + (i % 19) * 11));
+  }
+  const packMan1 = mock.buildManifest({
+    name: "World250", version: "1.0.0", kind: "game", entry: "app.js", icon: "icon.svg",
+    start: packStart,
+    need: [...packStart.map((p) => (p === "app.js" || p === "icon.svg" ? p : ".pkg/" + p)), ...packNeed],
+  }, packFiles);
+  const startBytesExpected = packStart.reduce((s, p) => s + packFiles[p].length, 0);
+  const needBytesExpected = packNeed.reduce((s, p) => s + packFiles[p.replace(/^\.pkg\//, "")].length, 0);
+  const totalBytesExpected = Object.values(packFiles).reduce((s, b) => s + b.length, 0);
+
+  // Add 8 ms server latency to every file response so concurrency & phased return are real!
+  const packSpec1 = mock.makeCommitSpec(Object.assign({ "eus.json": packMan1 }, packFiles));
+  for (const [rel, entry] of packSpec1.entries.entries()) {
+    if (rel === "eus.json") continue;
+    const origBytes = entry.buf;
+    const slowServe = (_req, res) => {
+      setTimeout(() => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(origBytes.length) });
+        res.end(origBytes);
+      }, 8);
+      return true;
+    };
+    entry.rawOverride = slowServe;
+    entry.jsdOverride = slowServe;
+  }
+  mock.putRepo("worldorg", "world250", {
+    tags: [{ name: "v1.0.0", sha: cPack1 }],
+    commits: new Map([[cPack1, packSpec1]]),
+  });
+
+  // Reset lane standdown, source stats & settings cleanly on rk
+  LT.Carry.laneStanddownReset();
+  GH._state(rk).sourceStats = Object.create(null);
+  GH._state(rk).sourceStatsLoaded = true;
+  await rk.call("pkg.settings", { downCapBps: 0, maxConcurrent: 4, sources: { peer: true, http: true, ipfs: true, native: true }, allowedHours: null, metered: "allow", keepOld: 2 });
+  const rawIdx0 = mock.logs.raw.length;
+  const jsdIdx0 = mock.logs.jsdelivr.length;
+  const progEvs250 = [];
+  const offProg250 = rk.on("github.progress", (e) => progEvs250.push(e));
+
+  const pIns = await rk.call("github.install", { repo: "worldorg/world250" });
+  const rawAfterStart = mock.logs.raw.slice(rawIdx0).filter((x) => !x.path.endsWith("/eus.json"));
+  const jsdAfterStart = mock.logs.jsdelivr.slice(jsdIdx0).filter((x) => !x.path.endsWith("/eus.json"));
+  const startReqs = rawAfterStart.length + jsdAfterStart.length;
+  ok(pIns.ok && pIns.openable === true && pIns.complete === false, "250-file install returns openable immediately after 20-file start set");
+  ok(startReqs >= packStart.length && startReqs <= packStart.length + 2, `1 request per start file (got ${startReqs} for ${packStart.length} start files; raw=${rawAfterStart.length}, jsd=${jsdAfterStart.length})`);
+  ok(pIns.startBytes === startBytesExpected && pIns.totalBytes === totalBytesExpected, "install result reports truthful startBytes and totalBytes");
+  ok(progEvs250.some((e) => e.openable === true && e.startBytes === startBytesExpected && e.total === totalBytesExpected),
+    "github.progress emits openable=true with truthful startBytes, got, total");
+  ok(U.text(await rk.db.resolve(pIns.path)) === "container.textContent = 'Pack250 v1';", "entry app is immediately readable after start set");
+
+  // Wait for low-priority background `need` (15 files) to finish, while 215 lazy tiles remain unfetched!
+  const needDone = await waitUntil(async () => {
+    const row = (await rk.call("pkg.status", { path: pIns.path })).items[0];
+    return row && row.got >= startBytesExpected + needBytesExpected;
+  }, 10000);
+  ok(needDone, "background low-priority need set completes after install returns");
+  const rawAfterNeed = mock.logs.raw.slice(rawIdx0).filter((x) => !x.path.endsWith("/eus.json"));
+  const jsdAfterNeed = mock.logs.jsdelivr.slice(jsdIdx0).filter((x) => !x.path.endsWith("/eus.json"));
+  const totalAfterNeedReqs = rawAfterNeed.length + jsdAfterNeed.length;
+  ok(totalAfterNeedReqs === packStart.length + packNeed.length,
+    `strictly 1 request per file across start+need (got ${totalAfterNeedReqs}, expected ${packStart.length + packNeed.length}, 0 for 215 lazy files)`);
+  ok(!rawAfterNeed.concat(jsdAfterNeed).some((x) => x.path.includes("tile_")), "none of the 215 lazy files fetched before asked");
+
+  // Truthful row & plan before keep-offline
+  const rowAfterNeed = (await rk.call("pkg.status", { path: pIns.path })).items[0];
+  ok(rowAfterNeed.openable === true && rowAfterNeed.startBytes === startBytesExpected && rowAfterNeed.got === startBytesExpected + needBytesExpected && rowAfterNeed.bytes === totalBytesExpected,
+    `pkg.status row truthful: startBytes=${rowAfterNeed.startBytes}, got=${rowAfterNeed.got}, bytes=${rowAfterNeed.bytes}`);
+  ok(rowAfterNeed.can.includes("keep-offline"), "pkg.status exposes keep-offline action when lazy files remain");
+  const planOffline = await rk.call("pkg.plan", { path: pIns.path, action: "keep-offline" });
+  ok(planOffline.allowed && planOffline.startBytes === startBytesExpected && planOffline.bytesSoFar === startBytesExpected + needBytesExpected && planOffline.totalBytes === totalBytesExpected && planOffline.bytesToFetch === totalBytesExpected - (startBytesExpected + needBytesExpected),
+    "pkg.plan(keep-offline) reports exact startBytes, bytesSoFar, totalBytes, and remaining bytesToFetch");
+
+  // On-demand fetch via net.need on <appPath>/.pkg/data/tile_007.bin (AD33 contract!)
+  const tile7Path = [...pIns.path, ".pkg", "data", "tile_007.bin"];
+  ok(!(await rk.db.resolve(tile7Path)), "lazy tile_007.bin is not local yet");
+  const reqBeforeTile7 = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  await rk.call("net.need", [tile7Path]);
+  const tile7Bytes = await rk.db.resolve(tile7Path);
+  const reqAfterTile7 = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  ok(tile7Bytes && Buffer.compare(Buffer.from(tile7Bytes), packFiles["data/tile_007.bin"]) === 0, "net.need fetches missing lazy file under <appPath>/.pkg on demand");
+  ok(reqAfterTile7 - reqBeforeTile7 === 1, `on-demand net.need made strictly 1 HTTP request (got ${reqAfterTile7 - reqBeforeTile7})`);
+
+  // Watch integrity: tampering with local rec.files sha256 MUST still verify against the hash-pinned manifest blob!
+  const instMapTamper = await rk.local.get(["github", "installed"]);
+  const pKey = pIns.path.join("\n");
+  const savedGoodFiles = structuredClone(instMapTamper[pKey].files);
+  const t8Idx = instMapTamper[pKey].files.findIndex((f) => f.path === "data/tile_008.bin");
+  instMapTamper[pKey].files[t8Idx].sha256 = "f".repeat(64); // corrupt local metadata!
+  await rk.local.set(["github", "installed"], instMapTamper);
+  // Make server return bad bytes for tile_008.bin -> MUST fail hash check against pinned manifest!
+  const t8Entry = packSpec1.entries.get("data/tile_008.bin");
+  const origT8Raw = t8Entry.rawOverride, origT8Jsd = t8Entry.jsdOverride;
+  const badT8 = (_req, res) => { res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(packFiles["data/tile_008.bin"].length) }); res.end(Buffer.alloc(packFiles["data/tile_008.bin"].length, 0xaa)); return true; };
+  t8Entry.rawOverride = badT8; t8Entry.jsdOverride = badT8;
+  await throwsCode(() => rk.call("net.need", [[...pIns.path, ".pkg", "data", "tile_008.bin"]]), "hash_mismatch", "on-demand fetch verifies against hash-pinned manifest even if local rec.files was altered");
+  t8Entry.rawOverride = origT8Raw; t8Entry.jsdOverride = origT8Jsd;
+  // Now good bytes pass against pinned manifest (ignoring corrupted rec.files sha256!)
+  await rk.call("net.need", [[...pIns.path, ".pkg", "data", "tile_008.bin"]]);
+  ok(Buffer.compare(Buffer.from(await rk.db.resolve([...pIns.path, ".pkg", "data", "tile_008.bin"])), packFiles["data/tile_008.bin"]) === 0,
+    "on-demand fetch accepts verified bytes matching hash-pinned manifest");
+  instMapTamper[pKey].files = savedGoodFiles;
+  await rk.local.set(["github", "installed"], instMapTamper);
+
+  // Source switch + single-file hedge canceling loser + per-device memory:
+  // Stall raw on tile_009.bin (never responds for 2s), while jsDelivr answers fast!
+  GH._setLimits(rk, { hedgeDelayMs: 60 });
+  const t9Entry = packSpec1.entries.get("data/tile_009.bin");
+  let rawT9Aborted = false;
+  t9Entry.rawOverride = (req, res) => {
+    const timer = setTimeout(() => { if (!res.writableEnded) { res.writeHead(200); res.end(packFiles["data/tile_009.bin"]); } }, 3000);
+    req.on("close", () => { rawT9Aborted = true; clearTimeout(timer); });
+    return true;
+  };
+  await rk.call("net.need", [[...pIns.path, ".pkg", "data", "tile_009.bin"]]);
+  await U.sleep(30);
+  ok(Buffer.compare(Buffer.from(await rk.db.resolve([...pIns.path, ".pkg", "data", "tile_009.bin"])), packFiles["data/tile_009.bin"]) === 0 && rawT9Aborted,
+    "stalled source triggers single-file hedge to jsDelivr and cancels the slow loser");
+  // Next file (tile_010) must go straight to jsDelivr (remembering per-device which source worked & was faster!), 0 raw requests!
+  const rawBefore10 = mock.logs.raw.length;
+  const jsdBefore10 = mock.logs.jsdelivr.length;
+  await rk.call("net.need", [[...pIns.path, ".pkg", "data", "tile_010.bin"]]);
+  ok(mock.logs.raw.length === rawBefore10 && mock.logs.jsdelivr.length === jsdBefore10 + 1,
+    "per-device source memory switches subsequent files to the fast working source (0 raw, 1 jsDelivr)");
+  GH._setLimits(rk, { hedgeDelayMs: 2500 });
+
+  // Repo gone: 404 on both raw & jsDelivr for tile_011.bin -> clear repo_gone error, never hangs!
+  const t11Entry = packSpec1.entries.get("data/tile_011.bin");
+  const gone404 = (_req, res) => { res.writeHead(404); res.end("Not Found"); return true; };
+  t11Entry.rawOverride = gone404; t11Entry.jsdOverride = gone404;
+  const tGone0 = Date.now();
+  await throwsCode(() => rk.call("net.need", [[...pIns.path, ".pkg", "data", "tile_011.bin"]]), "repo_gone", "missing file whose repo went away gives clear repo_gone error");
+  ok(Date.now() - tGone0 < 3000, "repo_gone fails immediately without hanging");
+  t11Entry.rawOverride = origT8Raw; t11Entry.jsdOverride = origT8Jsd;
+  t11Entry.rawOverride = null; t11Entry.jsdOverride = null;
+
+  // keep-offline via pkg.act fetches all remaining lazy files with 1 request per file!
+  const reqBeforeKeep = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  const keepRes = await rk.call("pkg.act", { path: pIns.path, action: "keep-offline" });
+  const reqAfterKeep = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  const remainingLazy = 215 - 4; // 007, 008, 009, 010 already fetched
+  ok(keepRes.ok && keepRes.complete === true, "pkg.act(keep-offline) downloads all remaining lazy files");
+  ok(reqAfterKeep - reqBeforeKeep === remainingLazy, `keep-offline made strictly 1 request per remaining file (got ${reqAfterKeep - reqBeforeKeep}, expected ${remainingLazy})`);
+  const rowFull = (await rk.call("pkg.status", { path: pIns.path })).items[0];
+  ok(rowFull.got === totalBytesExpected && rowFull.bytes === totalBytesExpected && !rowFull.can.includes("keep-offline"),
+    "after keep-offline, got === totalBytes and keep-offline leaves can");
+  offProg250();
+
+  // Phased update + rollback (keepOld) + undo after switch!
+  const cPack2 = mkCommit("pack250-v2");
+  const packFiles2 = Object.assign({}, packFiles, {
+    "app.js": Buffer.from("container.textContent = 'Pack250 v2';"),
+    "data/need_00.bin": Buffer.from("NEED-0-V2-" + "N".repeat(1200)),
+  });
+  const packMan2 = mock.buildManifest({
+    name: "World250", version: "2.0.0", kind: "game", entry: "app.js", icon: "icon.svg",
+    start: packStart,
+    need: [...packStart.map((p) => (p === "app.js" || p === "icon.svg" ? p : ".pkg/" + p)), ...packNeed],
+  }, packFiles2);
+  const w250Repo = mock.repos.get("worldorg/world250");
+  w250Repo.tags.unshift({ name: "v2.0.0", sha: cPack2 });
+  w250Repo.commits.set(cPack2, mock.makeCommitSpec(Object.assign({ "eus.json": packMan2 }, packFiles2)));
+
+  await rk.call("github.check", { path: pIns.path, fresh: true });
+  const reqBeforeSw = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  const swAct = await rk.call("pkg.act", { path: pIns.path, action: "switch" });
+  ok(swAct.ok && U.text(await rk.db.resolve(pIns.path)) === "container.textContent = 'Pack250 v2';", "phased update switches as soon as changed start file is verified");
+  // Wait for changed need_00.bin to finish in background
+  await waitUntil(async () => {
+    const b = await rk.db.resolve([...pIns.path, ".pkg", "data", "need_00.bin"]);
+    return b && U.text(b).startsWith("NEED-0-V2-");
+  }, 6000);
+  const reqAfterSw = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  // eus.json + app.js + need_00.bin = 3 requests total (all other 248 files reused!)
+  ok(reqAfterSw - reqBeforeSw <= 4, `phased update fetched only changed files (${reqAfterSw - reqBeforeSw} HTTP requests for 250-file pack)`);
+
+  // Rollback via pkg.act undo (using keepOld blobs, 0 network requests!)
+  const rowV2 = (await rk.call("pkg.status", { path: pIns.path })).items[0];
+  ok(rowV2.can.includes("rollback"), "pkg.status exposes rollback after GitHub switch when keepOld > 0");
+  const actLog = await rk.call("pkg.activity", { path: pIns.path });
+  const swLogRow = actLog.entries.find((x) => x.action === "switch" && x.undo && x.undo.action === "rollback");
+  ok(!!swLogRow, "pkg.activity records switch with rollback undo ref");
+  const reqBeforeUndo = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  const undoSw = await rk.call("pkg.act", { action: "undo", id: swLogRow.id });
+  const reqAfterUndo = mock.logs.raw.length + mock.logs.jsdelivr.length;
+  ok(undoSw.ok && U.text(await rk.db.resolve(pIns.path)) === "container.textContent = 'Pack250 v1';" && reqAfterUndo === reqBeforeUndo,
+    "undo after GitHub switch rolls back cleanly to v1 offline using keepOld (0 HTTP requests)");
+  // Clean up world250
+  await rk.call("pkg.act", { path: pIns.path, action: "remove" });
+
+  // ---- Limits: pkg.settings (downCapBps within 15%, maxConcurrent, sources, hours, metered)
+  //      in BOTH core/github.js and core/carry.js (HTTP & IPFS) ----
+  const capBytes = 256 * 1024;
+  const capBps = 102400; // 100 KB/s -> ~2.56s for 256 KB
+  const capBuf = Buffer.alloc(capBytes);
+  for (let i = 0; i < capBuf.length; i++) capBuf[i] = (i * 29 + 7) & 0xff;
+  const cCap = mkCommit("cap-v1");
+  const capMan = mock.buildManifest({ name: "CapApp", version: "1.0.0" }, { "app.js": realJs, "big.bin": capBuf });
+  mock.putRepo("caporg", "capapp", {
+    tags: [{ name: "v1.0.0", sha: cCap }],
+    commits: new Map([[cCap, mock.makeCommitSpec({ "eus.json": capMan, "app.js": realJs, "big.bin": capBuf })]]),
+  });
+
+  // 1) core/github.js HTTP downCapBps within 15%
+  await rk.call("pkg.settings", { downCapBps: capBps, maxConcurrent: 2, sources: { peer: true, http: true, ipfs: true, native: true }, allowedHours: null, metered: "allow" });
+  const tGhCap0 = Date.now();
+  const capIns = await rk.call("github.install", { repo: "caporg/capapp" });
+  const ghCapSec = (Date.now() - tGhCap0) / 1000;
+  const ghMeasuredBps = Math.round((capBytes + realJs.length) / Math.max(0.01, ghCapSec));
+  const ghDiff = Math.abs(ghMeasuredBps - capBps) / capBps;
+  console.log(`github HTTP downCap=${capBps} measured=${ghMeasuredBps}B/s (${(ghDiff * 100).toFixed(1)}% diff, ${ghCapSec.toFixed(2)}s)`);
+  ok(capIns.ok && ghDiff <= 0.15, `core/github.js HTTP downCapBps enforced within 15% (${ghMeasuredBps} vs ${capBps} B/s, ${(ghDiff * 100).toFixed(1)}%)`);
+  await rk.call("github.remove", { path: capIns.path });
+
+  // 2) core/carry.js HTTP & IPFS downCapBps within 15% + sources/hours/metered/maxConcurrent
+  const capHash = sha256Hex(capBuf);
+  const carrySrv = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(capBuf.length) });
+    // Stream in 16 KB chunks so reader sees real incremental stream chunks
+    let off = 0;
+    const pump = () => {
+      while (off < capBuf.length) {
+        const end = Math.min(capBuf.length, off + 16384);
+        const okW = res.write(capBuf.subarray(off, end));
+        off = end;
+        if (!okW) { res.once("drain", pump); return; }
+      }
+      res.end();
+    };
+    pump();
+  });
+  await new Promise((r) => carrySrv.listen(0, "127.0.0.1", r));
+  const carryPort = carrySrv.address().port;
+  try {
+    const httpUrl = `http://127.0.0.1:${carryPort}/blob.bin`;
+    const ipfsCid = LT.Carry.cidOf(capHash);
+    // Test HTTP carry downCapBps within 15%
+    const tCH0 = Date.now();
+    const rCH = await LT.Carry.fetchEntry(
+      { kind: "http", ref: httpUrl },
+      { kind: "http", at: {} },
+      { k: rk, allowLocalHttp: true, settings: { downCapBps: capBps, maxConcurrent: 2, sources: { http: true, ipfs: true }, allowedHours: null, metered: "allow" } }
+    );
+    const chSec = (Date.now() - tCH0) / 1000;
+    const chBps = Math.round(capBytes / Math.max(0.01, chSec));
+    const chDiff = Math.abs(chBps - capBps) / capBps;
+    console.log(`carry HTTP downCap=${capBps} measured=${chBps}B/s (${(chDiff * 100).toFixed(1)}% diff, ${chSec.toFixed(2)}s)`);
+    ok(rCH.ok && rCH.bytes.length === capBytes && chDiff <= 0.15, `core/carry.js HTTP downCapBps enforced within 15% (${chBps} vs ${capBps} B/s, ${(chDiff * 100).toFixed(1)}%)`);
+
+    // Test IPFS carry downCapBps within 15%
+    const tCI0 = Date.now();
+    const rCI = await LT.Carry.fetchEntry(
+      { kind: "ipfs", ref: ipfsCid },
+      { kind: "ipfs", at: { gateway: `http://127.0.0.1:${carryPort}` } },
+      { k: rk, allowLocalHttp: true, contentHash: capHash, settings: { downCapBps: capBps, maxConcurrent: 2, sources: { http: true, ipfs: true }, allowedHours: null, metered: "allow" } }
+    );
+    const ciSec = (Date.now() - tCI0) / 1000;
+    const ciBps = Math.round(capBytes / Math.max(0.01, ciSec));
+    const ciDiff = Math.abs(ciBps - capBps) / capBps;
+    console.log(`carry IPFS downCap=${capBps} measured=${ciBps}B/s (${(ciDiff * 100).toFixed(1)}% diff, ${ciSec.toFixed(2)}s)`);
+    ok(rCI.ok && rCI.bytes.length === capBytes && ciDiff <= 0.15, `core/carry.js IPFS downCapBps enforced within 15% (${ciBps} vs ${capBps} B/s, ${(ciDiff * 100).toFixed(1)}%)`);
+
+    // Test sources, hours, metered enforcement in core/carry.js
+    const rNoHttp = await LT.Carry.fetchEntry({ kind: "http", ref: httpUrl }, { kind: "http", at: {} }, { allowLocalHttp: true, settings: { sources: { http: false, ipfs: true } } });
+    ok(!rNoHttp.ok && rNoHttp.reason === "source_disabled", "core/carry.js blocks HTTP when sources.http=false");
+    const rNoIpfs = await LT.Carry.fetchEntry({ kind: "ipfs", ref: ipfsCid }, { kind: "ipfs", at: { gateway: `http://127.0.0.1:${carryPort}` } }, { allowLocalHttp: true, settings: { sources: { http: true, ipfs: false } } });
+    ok(!rNoIpfs.ok && rNoIpfs.reason === "source_disabled", "core/carry.js blocks IPFS when sources.ipfs=false");
+    const closedStart = (new Date().getHours() + 2) % 24;
+    const closedEnd = (closedStart + 1) % 24;
+    const rHours = await LT.Carry.fetchEntry({ kind: "http", ref: httpUrl }, { kind: "http", at: {} }, { allowLocalHttp: true, settings: { allowedHours: { start: closedStart, end: closedEnd } } });
+    ok(!rHours.ok && rHours.reason === "hours", "core/carry.js blocks fetch outside allowedHours");
+    const rMetered = await LT.Carry.fetchEntry({ kind: "http", ref: httpUrl }, { kind: "http", at: {} }, { allowLocalHttp: true, metered: true, settings: { metered: "pause" } });
+    ok(!rMetered.ok && rMetered.reason === "metered", "core/carry.js blocks fetch when metered=pause on metered link");
+  } finally {
+    await new Promise((r) => carrySrv.close(r));
+  }
+
+  // Test sources.http=false and maxConcurrent + hours/metered in core/github.js
+  await rk.call("pkg.settings", { downCapBps: 0, maxConcurrent: 2, sources: { peer: true, http: false, ipfs: true, native: true }, allowedHours: null, metered: "allow" });
+  const cHttpOff = mkCommit("http-off-v1");
+  const hoBuf = Buffer.from("HTTP-OFF-BYTES");
+  const hoMan = mock.buildManifest({ name: "HttpOff", version: "1.0.0" }, { "app.js": realJs, "d.bin": hoBuf });
+  mock.putRepo("caporg", "httpoff", { tags: [{ name: "v1.0.0", sha: cHttpOff }], commits: new Map([[cHttpOff, mock.makeCommitSpec({ "eus.json": hoMan, "app.js": realJs, "d.bin": hoBuf })]]) });
+  await throwsCode(() => rk.call("github.install", { repo: "caporg/httpoff" }), "source_disabled", "core/github.js blocks HTTP downloads when sources.http=false");
+
+  // Test maxConcurrent=2 caps in-flight requests in core/github.js
+  await rk.call("pkg.settings", { downCapBps: 0, maxConcurrent: 2, sources: { peer: true, http: true, ipfs: true, native: true }, allowedHours: null, metered: "allow" });
+  let curInFlight = 0, peakInFlight = 0;
+  const concFiles = { "app.js": realJs };
+  for (let i = 0; i < 8; i++) concFiles[`f${i}.bin`] = Buffer.from(`CONC-${i}-` + "c".repeat(600));
+  const cConc = mkCommit("conc-v1");
+  const concMan = mock.buildManifest({ name: "ConcTest", version: "1.0.0", start: Object.keys(concFiles) }, concFiles);
+  const concSpec = mock.makeCommitSpec(Object.assign({ "eus.json": concMan }, concFiles));
+  for (const [rel, entry] of concSpec.entries.entries()) {
+    if (rel === "eus.json") continue;
+    const orig = entry.buf;
+    const fn = (_req, res) => {
+      curInFlight++;
+      if (curInFlight > peakInFlight) peakInFlight = curInFlight;
+      setTimeout(() => {
+        curInFlight--;
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(orig.length) });
+        res.end(orig);
+      }, 25);
+      return true;
+    };
+    entry.rawOverride = fn; entry.jsdOverride = fn;
+  }
+  mock.putRepo("caporg", "conctest", { tags: [{ name: "v1.0.0", sha: cConc }], commits: new Map([[cConc, concSpec]]) });
+  const concIns = await rk.call("github.install", { repo: "caporg/conctest" });
+  ok(concIns.ok && peakInFlight <= 2 && peakInFlight >= 1, `core/github.js respects maxConcurrent=2 (peak in-flight=${peakInFlight})`);
+  await rk.call("github.remove", { path: concIns.path });
+
+  // Test hours pauses background `need` queue in core/github.js
+  const closedH0 = (new Date().getHours() + 2) % 24;
+  const closedH1 = (closedH0 + 1) % 24;
+  await rk.call("pkg.settings", { downCapBps: 0, maxConcurrent: 3, sources: { peer: true, http: true, ipfs: true, native: true }, allowedHours: { start: closedH0, end: closedH1 }, metered: "allow" });
+  const cHrs = mkCommit("hrs-v1");
+  const hrsFiles = { "app.js": realJs, "bg.bin": Buffer.from("BG-HOURS-" + "h".repeat(800)) };
+  const hrsMan = mock.buildManifest({ name: "HoursApp", version: "1.0.0", start: ["app.js"], need: [".pkg/bg.bin"] }, hrsFiles);
+  mock.putRepo("caporg", "hoursapp", { tags: [{ name: "v1.0.0", sha: cHrs }], commits: new Map([[cHrs, mock.makeCommitSpec(Object.assign({ "eus.json": hrsMan }, hrsFiles))]]) });
+  const hrsIns = await rk.call("github.install", { repo: "caporg/hoursapp" });
+  await U.sleep(150);
+  const hrsRow = (await rk.call("pkg.status", { path: hrsIns.path })).items[0];
+  ok(hrsIns.ok && hrsIns.openable && hrsRow.got === realJs.length && !(await rk.blobs.has(sha256Hex(hrsFiles["bg.bin"]))),
+    "core/github.js pauses background need fetch outside allowedHours");
+  await rk.call("github.remove", { path: hrsIns.path });
+  await rk.call("pkg.settings", { allowedHours: null, metered: "allow", downCapBps: 0, maxConcurrent: 3 });
+
+  // ---- Peer serving by hash: Peer A holds a GitHub file blob, Peer B fetches it over Port even when HTTP is 404! ----
+  const idPeerA = await LT.deriveIdentity(["gh-peer-a1", "gh-peer-a2", "gh-peer-a3"], "peera@x");
+  const idPeerB = await LT.deriveIdentity(["gh-peer-b1", "gh-peer-b2", "gh-peer-b3"], "peerb@x");
+  const kPeerA = await LT.Kernel.boot(idPeerA);
+  const kPeerB = await LT.Kernel.boot(idPeerB);
+  kPeerA.port.stop(); kPeerB.port.stop();
+  try { kPeerA.p2p.signal.close(); kPeerB.p2p.signal.close(); } catch {}
+  clearInterval(kPeerA._gcTimer); clearInterval(kPeerB._gcTimer);
+  kPeerA.reach = async () => null; kPeerB.reach = async () => null;
+  GH.mount(kPeerA); GH.mount(kPeerB);
+  bindMock(kPeerA); bindMock(kPeerB);
+  kPeerA.config.sharePublic = true;
+  kPeerB.config.sharePublic = true;
+  kPeerA.port.running = true;
+  kPeerB.port.running = true;
+
+  // Wire lightweight direct in-memory peer link between kPeerA and kPeerB
+  const wirePeers = (a, b) => {
+    const mkPeer = (from, to) => ({
+      pub: to.id.pubHex, sid: to.id.pubHex.slice(0, 8), authed: true,
+      send(h, bin) {
+        const pay = bin ? U.toU8(bin).slice() : new Uint8Array(0);
+        setTimeout(() => { to.port._onFrame(peerOf(to, from), h, pay); }, 1);
+        return true;
+      },
+      sendAsync(h, bin) { return Promise.resolve(this.send(h, bin)); },
+    });
+    const pAB = mkPeer(a, b);
+    const pBA = mkPeer(b, a);
+    const peerOf = (owner, other) => (owner === a ? pAB : pBA);
+    a.p2p.byPub.set(b.id.pubHex, pAB);
+    b.p2p.byPub.set(a.id.pubHex, pBA);
+  };
+  wirePeers(kPeerA, kPeerB);
+
+  const cPeer = mkCommit("peer-serve-v1");
+  const peerLazyBytes = Buffer.from("SERVED-BY-PEER-HASH-" + "P".repeat(20000));
+  const peerMan = mock.buildManifest({
+    name: "PeerPack", version: "1.0.0", start: ["app.js"], need: [],
+  }, { "app.js": realJs, "data/shared_tile.bin": peerLazyBytes });
+  const peerSpec = mock.makeCommitSpec({ "eus.json": peerMan, "app.js": realJs, "data/shared_tile.bin": peerLazyBytes });
+  mock.putRepo("peerorg", "peerpack", { tags: [{ name: "v1.0.0", sha: cPeer }], commits: new Map([[cPeer, peerSpec]]) });
+
+  // Peer A installs and fetches shared_tile.bin from mock GitHub
+  const pAIns = await kPeerA.call("github.install", { repo: "peerorg/peerpack" });
+  await kPeerA.call("net.need", [[...pAIns.path, ".pkg", "data", "shared_tile.bin"]]);
+  ok(await kPeerA.blobs.has(sha256Hex(peerLazyBytes)), "Peer A holds shared_tile.bin blob");
+
+  // Peer B installs (only start), then repo's shared_tile.bin returns 404 on BOTH HTTP sources!
+  const pBIns = await kPeerB.call("github.install", { repo: "peerorg/peerpack" });
+  const tileEntry = peerSpec.entries.get("data/shared_tile.bin");
+  tileEntry.rawOverride = gone404; tileEntry.jsdOverride = gone404;
+  await kPeerB.call("net.need", [[...pBIns.path, ".pkg", "data", "shared_tile.bin"]]);
+  const peerGot = await kPeerB.db.resolve([...pBIns.path, ".pkg", "data", "shared_tile.bin"]);
+  ok(peerGot && Buffer.compare(Buffer.from(peerGot), peerLazyBytes) === 0, "Peer B receives missing GitHub file by hash from Peer A even when HTTP is 404");
+  kPeerA.port.stop(); kPeerB.port.stop();
 
   // ==========================================================================================
   // PART 4: OPTIONAL LIVE CHECK AGAINST PUBLIC REPO io1g-cmd/eus-udk (skipped if offline)

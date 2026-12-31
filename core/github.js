@@ -21,6 +21,7 @@
   const CACHE_KEY = ["github", "cache"];
   const RATE_KEY = ["github", "rate"];
   const LAST_CHECK_KEY = ["github", "lastCheck"];
+  const SOURCE_STATS_KEY = ["github", "sourceStats"];
 
   const DEFAULT_ENDPOINTS = Object.freeze({
     api: "https://api.github.com",
@@ -43,6 +44,8 @@
     cacheTtlMs: 5 * 60 * 1000,
     apiTimeoutMs: 15000,
     fetchTimeoutMs: 600000,
+    hedgeDelayMs: 2500,
+    stallTimeoutMs: 12000,
     maxCacheEntries: 128,
   });
 
@@ -110,6 +113,13 @@
         cacheLoaded: false,
         rate: null,
         rateLoaded: false,
+        sourceStats: null,
+        sourceStatsLoaded: false,
+        sourceStatsTimer: null,
+        hedgeBusy: false,
+        onDemandActive: 0,
+        needInflight: new Map(), // pathKey -> Promise
+        bgJobs: new Map(), // pathKey -> { ctrl, done }
         active: new Map(), // pathKey -> live progress snapshot
       };
       S.set(k, s);
@@ -724,18 +734,140 @@
     return { entries, symlinks, submodules, count };
   }
 
-  // ---- Carrier HTTP fetcher (reuses LT.Carry standdown/lane/ingest + Range resume into k.blobs) ----
+  // ---- Carrier HTTP fetcher (per-device source memory, single-source + single-file hedge, pkg.settings limits) ----
   function carryLane() { return { kind: "http", at: {} }; }
+
+  async function loadSourceStats(k) {
+    const s = st(k);
+    if (s.sourceStatsLoaded) return s.sourceStats;
+    s.sourceStatsLoaded = true;
+    const saved = k && k.local ? await k.local.get(SOURCE_STATS_KEY).catch(() => null) : null;
+    s.sourceStats = saved && typeof saved === "object" && !Array.isArray(saved) ? safeDict(saved) : Object.create(null);
+    return s.sourceStats;
+  }
+
+  function scheduleSaveSourceStats(k) {
+    const s = st(k);
+    if (!k || !k.local || s.sourceStatsTimer) return;
+    s.sourceStatsTimer = setTimeout(() => {
+      s.sourceStatsTimer = null;
+      if (s.sourceStats && k && k.local) {
+        k.local.set(SOURCE_STATS_KEY, dictToPlain(s.sourceStats)).catch(() => {});
+      }
+    }, 300);
+    if (s.sourceStatsTimer && typeof s.sourceStatsTimer.unref === "function") s.sourceStatsTimer.unref();
+  }
+
+  function noteSourceStats(k, source, bytes, elapsedMs, ok) {
+    const s = st(k);
+    if (!s.sourceStats) s.sourceStats = Object.create(null);
+    const cur = s.sourceStats[source] || { ok: 0, fail: 0, consecFail: 0, ewmaBps: 0, ewmaMs: 0, lastOkAt: 0, lastFailAt: 0 };
+    const now = nowMs(k);
+    if (ok) {
+      cur.ok++;
+      cur.consecFail = 0;
+      cur.lastOkAt = now;
+      const ms = Math.max(1, Number(elapsedMs) || 1);
+      cur.ewmaMs = cur.ewmaMs > 0 ? Math.round(cur.ewmaMs * 0.7 + ms * 0.3) : Math.round(ms);
+      if (bytes >= 256) {
+        const bps = Math.round((bytes * 1000) / ms);
+        cur.ewmaBps = cur.ewmaBps > 0 ? Math.round(cur.ewmaBps * 0.7 + bps * 0.3) : bps;
+      }
+    } else {
+      cur.fail++;
+      cur.consecFail = (cur.consecFail || 0) + 1;
+      cur.lastFailAt = now;
+    }
+    s.sourceStats[source] = cur;
+    scheduleSaveSourceStats(k);
+  }
+
+  async function readRuntimeSettings(k) {
+    const cfg = (k && k.config && k.config.carry && typeof k.config.carry === "object") ? k.config.carry : {};
+    let saved = null;
+    if (k && k.local) saved = await k.local.get(["pkg", "settings"]).catch(() => null);
+    const srcObj = (cfg.sources && typeof cfg.sources === "object") ? cfg.sources : (saved && saved.sources && typeof saved.sources === "object" ? saved.sources : {});
+    const downCapBps = Math.max(0, Math.floor(Number(cfg.downCapBps != null ? cfg.downCapBps : (saved && saved.downCapBps)) || 0));
+    const maxConcurrent = Math.max(1, Math.min(8, Math.floor(Number(cfg.maxConcurrent != null ? cfg.maxConcurrent : (saved && saved.maxConcurrent != null ? saved.maxConcurrent : 3))) || 3));
+    const allowedHours = cfg.allowedHours !== undefined ? cfg.allowedHours : (saved && saved.allowedHours ? saved.allowedHours : null);
+    const metered = cfg.metered || (saved && saved.metered) || "wifi-only";
+    const wifiMinBytes = Number(cfg.wifiMinBytes || (saved && saved.wifiMinBytes)) > 0 ? Math.floor(Number(cfg.wifiMinBytes || (saved && saved.wifiMinBytes))) : (2 << 20);
+    const keepOldRaw = cfg.keepOld != null ? cfg.keepOld : (saved && saved.keepOld != null ? saved.keepOld : 2);
+    const keepOld = Math.max(0, Math.min(10, Math.floor(Number(keepOldRaw))));
+    const peerOff = cfg.peerOff === true || srcObj.peer === false;
+    return {
+      downCapBps,
+      maxConcurrent,
+      sources: {
+        peer: !peerOff,
+        http: srcObj.http !== false,
+        ipfs: srcObj.ipfs !== false,
+        native: srcObj.native !== false,
+      },
+      allowedHours,
+      metered,
+      wifiMinBytes,
+      keepOld,
+    };
+  }
+
+  function isBackgroundBlocked(k, cfg, sizeBytes) {
+    const C = L().Carry;
+    if (cfg.allowedHours && C && typeof C.inAllowedHours === "function" && !C.inAllowedHours(cfg.allowedHours, nowMs(k))) {
+      return "hours";
+    }
+    const metered = !!(k && k.port && typeof k.port._meteredDown === "function" && k.port._meteredDown());
+    if (metered) {
+      if (cfg.metered === "pause") return "metered";
+      if (cfg.metered === "wifi-only" && (sizeBytes == null || sizeBytes > cfg.wifiMinBytes)) return "metered";
+    }
+    return "";
+  }
+
+  function makeDownConsumer(k, cfg) {
+    const cap = cfg ? (cfg.downCapBps | 0) : 0;
+    if (k && k.port && typeof k.port._bwConsume === "function") {
+      if (cap > 0 && k.port._bw && !k.port._bw.downCap) {
+        try { k.port.setLimits({ downCapBps: cap }); } catch {}
+      }
+      return (n, signal) => k.port._bwConsume("down", n, () => !!(signal && signal.aborted));
+    }
+    const C = L().Carry;
+    const pacer = cap > 0 && C && typeof C.createDownPacer === "function" ? C.createDownPacer(cap) : null;
+    return async (n, signal) => {
+      if (!pacer) return !(signal && signal.aborted);
+      return pacer.consume(n, signal);
+    };
+  }
 
   function orderedSources(k, urls) {
     const C = L().Carry;
     const lane = carryLane();
+    const stats = st(k).sourceStats || Object.create(null);
     const up = [], down = [];
     for (const item of urls) {
       const base = item.source === "raw" ? st(k).endpoints.raw : st(k).endpoints.jsdelivr;
       assertAllowedUrl(k, item.url, base);
       if (C && typeof C.laneIsDown === "function" && C.laneIsDown(lane, item.url)) down.push(item);
       else up.push(item);
+    }
+    const score = (src) => {
+      const stS = stats[src];
+      if (!stS) return { rank: 1, bps: 0, ms: 1e9 };
+      if ((stS.consecFail || 0) > 0) return { rank: 0, bps: -stS.consecFail, ms: 1e9 };
+      if (stS.ok > 0) return { rank: 2, bps: stS.ewmaBps || 0, ms: stS.ewmaMs || 1e9 };
+      return { rank: 1, bps: 0, ms: 1e9 };
+    };
+    if (up.length > 1) {
+      up.sort((a, b) => {
+        const sa = score(a.source), sb = score(b.source);
+        if (sa.rank !== sb.rank) return sb.rank - sa.rank;
+        if (sa.rank === 2) {
+          if (sa.bps !== sb.bps && Math.max(sa.bps, sb.bps) > 0) return sb.bps - sa.bps;
+          if (sa.ms !== sb.ms) return sa.ms - sb.ms;
+        }
+        return 0;
+      });
     }
     return up.concat(down);
   }
@@ -759,18 +891,124 @@
     if (k && k.local) k.local.set(["pkg", "from", hash], { kind: "http", ref: url }).catch(() => {});
   }
 
-  /** Fetch small/unhashed bytes (e.g. eus.json or single-JS fallback) racing raw vs jsDelivr. */
+  function registerPublicBlob(k, hash) {
+    if (k && k.port && typeof k.port.registerPublicHash === "function" && SHA256_RE.test(String(hash || ""))) {
+      try { k.port.registerPublicHash(hash); } catch {}
+    }
+  }
+
+  /**
+   * Single-source fetch with switch on failure or clear stall; allows at most ONE hedged slow
+   * file at a time across the kernel, and immediately cancels the losing request on win.
+   */
+  async function fetchSingleOrHedge(k, list, runOne, opts) {
+    const o = obj(opts);
+    const s = st(k);
+    if (!list.length) throw mkErr("fetch_failed", "no sources available");
+    const hedgeMs = Math.max(20, Number(o.hedgeDelayMs != null ? o.hedgeDelayMs : s.limits.hedgeDelayMs) || 2500);
+    const errs = [];
+    const primary = list[0];
+    const secondary = list.length > 1 ? list[1] : null;
+    const ctrl0 = new AbortController();
+    let ctrl1 = null;
+    let hedgeStarted = false;
+    let hedgeHeld = false;
+    let won = false;
+    let lastByteAt = nowMs(k);
+    const touch = () => { lastByteAt = nowMs(k); };
+
+    const releaseHedge = () => {
+      if (hedgeHeld) { hedgeHeld = false; s.hedgeBusy = false; }
+    };
+
+    const pickErr = () => errs.find((e) => e.code === "hash_mismatch" || e.code === "lying_size" || e.code === "html_response" || e.code === "oversized")
+      || errs.find((e) => e.code !== "not_found")
+      || errs[0]
+      || mkErr("fetch_failed", "all sources failed");
+
+    return new Promise((resolve, reject) => {
+      let pending = 1;
+      let hedgeTimer = null;
+
+      const clearTimer = () => { if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; } };
+
+      const finishWin = (res, loserCtrl) => {
+        if (won) return;
+        won = true;
+        clearTimer();
+        releaseHedge();
+        if (loserCtrl) { try { loserCtrl.abort(); } catch {} }
+        resolve(res);
+      };
+
+      const startSecondary = (asHedge) => {
+        if (!secondary || hedgeStarted || won) return false;
+        hedgeStarted = true;
+        if (asHedge) { s.hedgeBusy = true; hedgeHeld = true; }
+        ctrl1 = new AbortController();
+        pending++;
+        const t1 = nowMs(k);
+        runOne(secondary, ctrl1, touch).then((res) => {
+          noteSourceStats(k, secondary.source, res.size != null ? res.size : (res.bytes ? res.bytes.length : 0), nowMs(k) - t1, true);
+          if (asHedge) noteSourceStats(k, primary.source, 0, nowMs(k) - t0, false);
+          finishWin(res, ctrl0);
+        }, (err) => {
+          if (won) return;
+          noteSourceStats(k, secondary.source, 0, nowMs(k) - t1, false);
+          errs.push(err);
+          pending--;
+          if (pending <= 0) { clearTimer(); releaseHedge(); reject(pickErr()); }
+        });
+        return true;
+      };
+
+      const armHedge = () => {
+        if (!secondary || hedgeStarted || won) return;
+        const wait = Math.max(10, hedgeMs - (nowMs(k) - lastByteAt));
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = null;
+          if (won || hedgeStarted) return;
+          if (nowMs(k) - lastByteAt < hedgeMs) { armHedge(); return; }
+          if (s.hedgeBusy) {
+            hedgeTimer = setTimeout(() => { hedgeTimer = null; armHedge(); }, Math.min(250, hedgeMs));
+            return;
+          }
+          startSecondary(true);
+        }, wait);
+      };
+
+      const t0 = nowMs(k);
+      if (secondary) armHedge();
+
+      runOne(primary, ctrl0, touch).then((res) => {
+        noteSourceStats(k, primary.source, res.size != null ? res.size : (res.bytes ? res.bytes.length : 0), nowMs(k) - t0, true);
+        finishWin(res, ctrl1);
+      }, (err) => {
+        if (won) return;
+        clearTimer();
+        noteSourceStats(k, primary.source, 0, nowMs(k) - t0, false);
+        errs.push(err);
+        pending--;
+        if (secondary && !hedgeStarted) {
+          startSecondary(false);
+          return;
+        }
+        if (pending <= 0) { releaseHedge(); reject(pickErr()); }
+      });
+    });
+  }
+
+  /** Fetch small/unhashed bytes (e.g. eus.json or single-JS fallback) using single preferred source + fallback/hedge. */
   async function fetchRawBytesRace(k, urls, opts) {
     const o = obj(opts);
+    await loadSourceStats(k);
     const maxBytes = o.maxBytes || st(k).limits.maxManifestBytes;
     const expectSize = o.expectSize != null ? o.expectSize : null;
     const allowHtml = !!o.allowHtml;
     const list = orderedSources(k, urls);
-    const ctrls = list.map(() => new AbortController());
     const timeoutMs = o.timeoutMs || st(k).limits.apiTimeoutMs;
-    const errs = [];
 
-    const runOne = async (item, ctrl) => {
+    const runOne = async (item, ctrl, touch) => {
       const t = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const r = await doFetch(k, item.url, {
@@ -779,9 +1017,10 @@
           credentials: "omit",
           signal: ctrl.signal,
         });
+        touch();
         if (!r.ok) {
           noteSourceFail(k, item.url, r.status | 0);
-          throw mkErr(r.status === 404 ? "not_found" : "http_error", `${item.source} returned HTTP ${r.status}`, { status: r.status | 0 });
+          throw mkErr(r.status === 404 || r.status === 410 ? "not_found" : "http_error", `${item.source} returned HTTP ${r.status}`, { status: r.status | 0 });
         }
         if (!allowHtml && isHtmlContentType(r.headers.get("content-type"))) {
           throw mkErr("html_response", `${item.source} returned HTML instead of bytes`);
@@ -797,11 +1036,12 @@
           }
         }
         const bytes = await readResponseBounded(r, expectSize != null ? Math.min(maxBytes, expectSize) : maxBytes, allowHtml);
+        touch();
         if (expectSize != null && bytes.length !== expectSize) {
           throw mkErr("lying_size", `${item.source} delivered ${bytes.length} bytes, expected ${expectSize}`);
         }
         noteSourceOk(k, item.url);
-        return { bytes, source: item.source, url: item.url };
+        return { bytes, source: item.source, url: item.url, size: bytes.length };
       } catch (e) {
         if (!e || !e.code) noteSourceFail(k, item.url, 0);
         throw (e && e.code) ? e : mkErr(ctrl.signal.aborted ? "timeout" : "network", `${item.source}: ${(e && e.message) || e}`);
@@ -810,27 +1050,7 @@
       }
     };
 
-    return new Promise((resolve, reject) => {
-      let pending = list.length;
-      let won = false;
-      list.forEach((item, idx) => {
-        runOne(item, ctrls[idx]).then((res) => {
-          if (won) return;
-          won = true;
-          for (let j = 0; j < ctrls.length; j++) if (j !== idx) ctrls[j].abort();
-          resolve(res);
-        }, (err) => {
-          if (won) return;
-          errs.push(err);
-          pending--;
-          if (pending <= 0) {
-            const pick = errs.find((e) => e.code === "html_response" || e.code === "lying_size" || e.code === "oversized")
-              || errs.find((e) => e.code !== "not_found") || errs[0] || mkErr("fetch_failed", "all sources failed");
-            reject(pick);
-          }
-        });
-      });
-    });
+    return fetchSingleOrHedge(k, list, runOne, o);
   }
 
   function parseContentRange(header) {
@@ -842,23 +1062,27 @@
   /**
    * Fetch one content-addressed file into k.blobs:
    * 1. Reuse existing verified blob if k.blobs.has(sha256) (0 network bytes).
-   * 2. Race live peer via Port demand if a peer holds this hash.
-   * 3. Small files: race raw & jsDelivr with streaming size + incremental SHA-256 verification.
-   * 4. Large files: stream into k.blobs.putPart with Range resume across raw/jsDelivr, then
+   * 2. Ask connected peers by hash via Port when sources.peer !== false.
+   * 3. Small files: single preferred source + single-file hedge on stall/failure with streaming SHA-256 + downCapBps.
+   * 4. Large files: stream into k.blobs.putPart with Range resume across sources + downCapBps, then
    *    verify full SHA-256 via k.blobs.assemble before committing to blob/<sha256>.
    */
   async function fetchFileToBlob(k, file, urls, opts) {
     const o = obj(opts);
     const s = st(k);
+    await loadSourceStats(k);
+    const cfg = o.settings || await readRuntimeSettings(k);
     const hash = file.sha256;
     const size = file.size;
     const allowHtml = HTML_EXTS.has(extOf(file.path));
     const onChunk = typeof o.onChunk === "function" ? o.onChunk : null;
+    const paceDown = o.paceDown || makeDownConsumer(k, cfg);
 
     // 1. Content-addressed reuse
     if (await k.blobs.has(hash)) {
       const existing = await k.blobs.get(hash).catch(() => null);
       if (existing && existing.length === size) {
+        registerPublicBlob(k, hash);
         if (onChunk) onChunk(size, "cache", false, true);
         return { hash, size, source: "cache", reused: true, resumed: false, downloaded: 0, url: "" };
       }
@@ -869,41 +1093,56 @@
     if (size === 0) {
       const emptyHash = U().hex(await U().sha256(new Uint8Array(0)));
       if (hash !== emptyHash) throw mkErr("hash_mismatch", `${file.path}: expected hash does not match 0-byte file`);
+      if (cfg.sources && cfg.sources.http === false) throw mkErr("source_disabled", "HTTP downloads are disabled in settings");
       const got = await fetchRawBytesRace(k, urls, { expectSize: 0, maxBytes: 0, allowHtml });
       const stored = await k.blobs.put(new Uint8Array(0));
       if (stored !== hash) throw mkErr("hash_mismatch", `${file.path}: empty blob hash mismatch`);
+      registerPublicBlob(k, hash);
       rememberBlobSource(k, hash, got.url);
       if (onChunk) onChunk(0, got.source, false, false);
       return { hash, size: 0, source: got.source, reused: false, resumed: false, downloaded: 0, url: got.url };
     }
 
-    // Optional Port peer fast-path when Port is running and knows a live holder for this hash
-    let peerOff = null;
-    let peerWin = null;
-    const peerHas = !!(k.port && k.port.running && k.port._hashPeers && k.port._hashPeers.get(hash) && k.port._hashPeers.get(hash).size);
-    if (peerHas && typeof k.blobs.onStored === "function") {
-      peerWin = new Promise((resolve) => {
-        peerOff = k.blobs.onStored((storedHash, storedSize) => {
-          if (storedHash === hash && storedSize === size) resolve({ hash, size, source: "peer", reused: false, resumed: false, downloaded: size, url: "" });
-        });
-      });
-      if (typeof k.port.demand === "function" && o.targetSegs) k.port.demand(hash, o.targetSegs);
+    // 3. Peer fast-path by hash when Port has connected peers and sources.peer !== false
+    const peerAllowed = !(cfg.sources && cfg.sources.peer === false);
+    const hasConnectedPeers = !!(peerAllowed && k.port && k.port.running && k.p2p && k.p2p.byPub && k.p2p.byPub.size > 0);
+    if (hasConnectedPeers && typeof k.port.wantHash === "function") {
+      // If HTTP is disabled OR a peer is known/connected, ask peer first (fast local/LAN, or only option if HTTP is off or 404)
+      const knownHolder = !!(k.port._hashPeers && k.port._hashPeers.get(hash) && k.port._hashPeers.get(hash).size);
+      if (knownHolder || (cfg.sources && cfg.sources.http === false)) {
+        const pw = await k.port.wantHash(hash, o.targetSegs || [], { timeoutMs: knownHolder ? 2500 : 3000, signal: o.signal }).catch(() => ({ ok: false }));
+        if (pw && pw.ok && await k.blobs.has(hash).catch(() => false)) {
+          registerPublicBlob(k, hash);
+          if (onChunk) onChunk(size, "peer", false, false);
+          return { hash, size, source: "peer", reused: false, resumed: false, downloaded: size, url: "" };
+        }
+      }
+    }
+
+    if (cfg.sources && cfg.sources.http === false) {
+      throw mkErr("source_disabled", "HTTP downloads are disabled in settings");
     }
 
     const list = orderedSources(k, urls);
     const useRange = size > s.limits.rangeThreshold && typeof k.blobs.putPart === "function" && typeof k.blobs.assemble === "function";
 
     try {
-      const httpPromise = useRange
-        ? fetchLargeFileResumable(k, file, list, allowHtml, onChunk, o)
-        : fetchSmallFileRace(k, file, list, allowHtml, onChunk, o);
-      if (peerWin) {
-        const res = await Promise.race([httpPromise, peerWin]);
-        return res;
+      const res = useRange
+        ? await fetchLargeFileResumable(k, file, list, allowHtml, onChunk, Object.assign({}, o, { paceDown }))
+        : await fetchSmallFileRace(k, file, list, allowHtml, onChunk, Object.assign({}, o, { paceDown }));
+      registerPublicBlob(k, hash);
+      return res;
+    } catch (httpErr) {
+      // If HTTP failed (e.g. repo gone 404!) and we have connected peers, give peers a chance to serve by hash!
+      if (hasConnectedPeers && typeof k.port.wantHash === "function") {
+        const pw = await k.port.wantHash(hash, o.targetSegs || [], { timeoutMs: 2500, signal: o.signal }).catch(() => ({ ok: false }));
+        if (pw && pw.ok && await k.blobs.has(hash).catch(() => false)) {
+          registerPublicBlob(k, hash);
+          if (onChunk) onChunk(size, "peer", false, false);
+          return { hash, size, source: "peer", reused: false, resumed: false, downloaded: size, url: "" };
+        }
       }
-      return await httpPromise;
-    } finally {
-      if (peerOff) { try { peerOff(); } catch {} }
+      throw httpErr;
     }
   }
 
@@ -911,8 +1150,8 @@
     const hash = file.sha256;
     const size = file.size;
     const timeoutMs = opts.timeoutMs || st(k).limits.fetchTimeoutMs;
-    const ctrls = list.map(() => new AbortController());
-    const errs = [];
+    const paceDown = opts.paceDown || (async () => true);
+    const extSignal = opts.signal;
     let maxReported = 0;
     const reportProgress = (totalGot, source) => {
       if (totalGot > maxReported) {
@@ -922,7 +1161,12 @@
       }
     };
 
-    const runOne = async (item, ctrl) => {
+    const runOne = async (item, ctrl, touch) => {
+      const onExtAbort = () => ctrl.abort();
+      if (extSignal) {
+        if (extSignal.aborted) { ctrl.abort(); throw mkErr("aborted", "aborted"); }
+        extSignal.addEventListener("abort", onExtAbort, { once: true });
+      }
       const t = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const r = await doFetch(k, item.url, {
@@ -931,9 +1175,10 @@
           credentials: "omit",
           signal: ctrl.signal,
         });
+        touch();
         if (!r.ok) {
           noteSourceFail(k, item.url, r.status | 0);
-          throw mkErr(r.status === 404 ? "not_found" : "http_error", `${item.source} HTTP ${r.status}`, { status: r.status | 0 });
+          throw mkErr(r.status === 404 || r.status === 410 ? "not_found" : "http_error", `${item.source} HTTP ${r.status}`, { status: r.status | 0 });
         }
         if (!allowHtml && isHtmlContentType(r.headers.get("content-type"))) {
           throw mkErr("html_response", `${file.path}: ${item.source} returned HTML`);
@@ -954,6 +1199,7 @@
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
+              touch();
               const chunk = U().toU8(value);
               if (!chunks.length && !allowHtml && looksLikeHtmlBytes(chunk)) {
                 await reader.cancel().catch(() => {});
@@ -964,6 +1210,11 @@
                 await reader.cancel().catch(() => {});
                 throw mkErr("lying_size", `${file.path}: ${item.source} streamed more than declared ${size} bytes`);
               }
+              if (!(await paceDown(chunk.length, ctrl.signal))) {
+                await reader.cancel().catch(() => {});
+                throw mkErr("aborted", "aborted");
+              }
+              touch();
               H.update(chunk);
               chunks.push(chunk);
               reportProgress(got, item.source);
@@ -973,8 +1224,10 @@
           }
         } else {
           const all = U().toU8(await r.arrayBuffer());
+          touch();
           if (!allowHtml && looksLikeHtmlBytes(all)) throw mkErr("html_response", `${file.path}: ${item.source} returned HTML body`);
           if (all.length !== size) throw mkErr("lying_size", `${file.path}: ${item.source} size ${all.length} != declared ${size}`);
+          if (!(await paceDown(all.length, ctrl.signal))) throw mkErr("aborted", "aborted");
           H.update(all);
           chunks.push(all);
           got = all.length;
@@ -996,30 +1249,11 @@
         throw (e && e.code) ? e : mkErr(ctrl.signal.aborted ? "timeout" : "network", `${item.source}: ${(e && e.message) || e}`);
       } finally {
         clearTimeout(t);
+        if (extSignal) { try { extSignal.removeEventListener("abort", onExtAbort); } catch {} }
       }
     };
 
-    return new Promise((resolve, reject) => {
-      let pending = list.length;
-      let won = false;
-      list.forEach((item, idx) => {
-        runOne(item, ctrls[idx]).then((res) => {
-          if (won) return;
-          won = true;
-          for (let j = 0; j < ctrls.length; j++) if (j !== idx) ctrls[j].abort();
-          resolve(res);
-        }, (err) => {
-          if (won) return;
-          errs.push(err);
-          pending--;
-          if (pending <= 0) {
-            const pick = errs.find((e) => e.code === "hash_mismatch" || e.code === "lying_size" || e.code === "html_response")
-              || errs[0] || mkErr("fetch_failed", `${file.path}: all sources failed`);
-            reject(pick);
-          }
-        });
-      });
-    });
+    return fetchSingleOrHedge(k, list, runOne, opts);
   }
 
   async function fetchLargeFileResumable(k, file, list, allowHtml, onChunk, opts) {
@@ -1029,6 +1263,8 @@
     const chunkBytes = Math.max(1024, opts.chunkBytes || s.limits.chunkBytes);
     const totalParts = Math.ceil(size / chunkBytes);
     const timeoutMs = opts.timeoutMs || s.limits.fetchTimeoutMs;
+    const paceDown = opts.paceDown || (async () => true);
+    const extSignal = opts.signal;
 
     let prog = await k.blobs.progress(hash).catch(() => null);
     if (prog && prog.total && prog.total !== totalParts) {
@@ -1072,7 +1308,13 @@
         const useRangeHeader = !forceFullGet && (startByte > 0 || endByte < size - 1);
 
         const ctrl = new AbortController();
+        const onExtAbort = () => ctrl.abort();
+        if (extSignal) {
+          if (extSignal.aborted) throw mkErr("aborted", "aborted");
+          extSignal.addEventListener("abort", onExtAbort, { once: true });
+        }
         const t = setTimeout(() => ctrl.abort(), timeoutMs);
+        const tReq = nowMs(k);
         try {
           const headers = useRangeHeader ? { Range: `bytes=${startByte}-${endByte}` } : {};
           const r = await doFetch(k, item.url, {
@@ -1138,6 +1380,9 @@
             if (received > streamWantLen) {
               throw mkErr("lying_size", `${file.path}: ${item.source} streamed more bytes than declared (${size})`);
             }
+            if (!(await paceDown(chunk.length, ctrl.signal))) {
+              throw mkErr("aborted", "aborted");
+            }
             downloaded += chunk.length;
             if (onChunk) onChunk(chunk.length, item.source, useRangeHeader && r.status === 206, false);
 
@@ -1185,8 +1430,10 @@
           lastSource = item.source;
           lastUrl = item.url;
           noteSourceOk(k, item.url);
+          noteSourceStats(k, item.source, received, nowMs(k) - tReq, true);
         } catch (e) {
-          if (e && (e.code === "lying_size" || e.code === "html_response")) {
+          noteSourceStats(k, item.source, 0, nowMs(k) - tReq, false);
+          if (e && (e.code === "lying_size" || e.code === "html_response" || e.code === "aborted")) {
             lastErr = e;
             break;
           }
@@ -1196,6 +1443,7 @@
           break; // keep completed parts and resume on next source!
         } finally {
           clearTimeout(t);
+          if (extSignal) { try { extSignal.removeEventListener("abort", onExtAbort); } catch {} }
         }
       }
 
@@ -1402,7 +1650,7 @@
     }
 
     // Optional need list (relative paths, no traversal out of install root)
-    const needMax = (L().Node && L().Node.NEED_MAX) || 64;
+    const needMax = Math.max(256, (L().Node && L().Node.NEED_MAX) || 64);
     const need = [];
     if (raw.need != null) {
       if (!Array.isArray(raw.need)) throw mkErr("bad_manifest", "manifest.need must be an array");
@@ -1414,6 +1662,56 @@
         if (!need.includes(rel)) need.push(rel);
       }
     }
+
+    // Optional start set: files required before the program is openable.
+    // When omitted, all manifest files are part of start (backwards-compatible with simple packs).
+    const stripPkgPrefix = (p) => String(p || "").replace(/^\.pkg\//, "");
+    const hasPhasedStart = Array.isArray(raw.start);
+    const startSet = new Set();
+    const start = [];
+    const addStart = (relPath) => {
+      const p = stripPkgPrefix(relPath);
+      if (!p || startSet.has(p)) return;
+      if (!byPath.has(p)) return;
+      startSet.add(p);
+      start.push(p);
+    };
+    if (hasPhasedStart) {
+      addStart(entry);
+      if (icon) addStart(icon);
+      for (const item of raw.start) {
+        const rel = assertRelPath(stripPkgPrefix(item), "start");
+        if (!byPath.has(rel)) throw mkErr("bad_manifest", `manifest.start file "${rel}" must be listed in files`);
+        addStart(rel);
+      }
+    } else {
+      for (const f of files) addStart(f.path);
+    }
+
+    // Background need files: files named by manifest.need (excluding start)
+    const needFiles = [];
+    const needFileSet = new Set();
+    const addNeedFile = (p) => {
+      if (!p || startSet.has(p) || needFileSet.has(p) || !byPath.has(p)) return;
+      needFileSet.add(p);
+      needFiles.push(p);
+    };
+    if (hasPhasedStart) {
+      for (const item of need) {
+        const norm = stripPkgPrefix(item);
+        if (norm.endsWith("/**")) {
+          const pre = norm.slice(0, -2);
+          for (const f of files) if (!pre || f.path.startsWith(pre)) addNeedFile(f.path);
+        } else if (byPath.has(norm)) {
+          addNeedFile(norm);
+        }
+      }
+    }
+
+    let startBytes = 0;
+    for (const p of start) startBytes += byPath.get(p).size;
+    let needBytes = 0;
+    for (const p of needFiles) needBytes += byPath.get(p).size;
 
     const limits = normLimitsClean(raw.limits);
     const shelf = Array.isArray(raw.shelf) ? raw.shelf.map((x) => cleanStr(x, 40)).filter(Boolean).slice(0, 4) : undefined;
@@ -1430,7 +1728,12 @@
       icon,
       minAbi: minAbi || undefined,
       limits,
+      start,
       need,
+      needFiles,
+      hasPhasedStart,
+      startBytes,
+      needBytes,
       languages: dictToPlain(languages),
       shelf,
       provides: Array.isArray(raw.provides) ? raw.provides.slice(0, 16) : undefined,
@@ -1496,14 +1799,20 @@
       icon: "",
       minAbi: undefined,
       limits: undefined,
+      start: [te.path],
       need: [],
+      needFiles: [],
+      hasPhasedStart: false,
+      startBytes: got.bytes.length,
+      needBytes: 0,
       languages: {},
       files: [{ path: te.path, size: got.bytes.length, sha256, mime: "text/javascript" }],
       totalBytes: got.bytes.length,
       synthesized: true,
     };
-    const manifestHash = U().hex(await U().sha256(U().utf8(U().canon(manifest))));
-    return { manifest, manifestHash, preloaded: new Map([[te.path, { bytes: got.bytes, source: got.source, url: got.url }]]) };
+    const manifestBytes = U().utf8(U().canon(manifest));
+    const manifestHash = U().hex(await U().sha256(manifestBytes));
+    return { manifest, manifestHash, manifestBytes, preloaded: new Map([[te.path, { bytes: got.bytes, source: got.source, url: got.url }]]) };
   }
 
   /** Fetch & validate manifest (or safe single-JS fallback) at one pinned commit. */
@@ -1528,7 +1837,7 @@
     const raw = safeJsonParse(got.bytes);
     const manifest = validateManifest(k, raw, tree);
     const manifestHash = U().hex(await U().sha256(got.bytes));
-    return { manifest, manifestHash, tree, preloaded: null };
+    return { manifest, manifestHash, manifestBytes: got.bytes, tree, preloaded: null };
   }
 
   // ---- Signed meta & power-escalation comparison --------------------------------------------
@@ -1749,14 +2058,18 @@
     return { claim, metaHash: (claim && claim.meta) || "" };
   }
 
-  // ---- Progress emitter (bytes, speed, source) ----------------------------------------------
-  function makeProgress(k, op, path, src, commit, filesTotal, totalBytes) {
+  // ---- Progress emitter (truthful startBytes, bytesSoFar/got, totalBytes, speed, source, openable) ----
+  function makeProgress(k, op, path, src, commit, filesTotal, totalBytes, startBytesIn) {
     const key = pathKey(path);
     const t0 = nowMs(k);
+    const startBytes = Number.isFinite(Number(startBytesIn)) ? Number(startBytesIn) : totalBytes;
     let doneBytes = 0;
+    let startGot = 0;
     let netBytes = 0;
     let filesDone = 0;
     let lastEmit = 0;
+    let openable = false;
+    let phase = "start";
     const emit = (t, extra, force) => {
       const now = nowMs(k);
       if (!force && t === "progress" && now - lastEmit < 50) return;
@@ -1765,14 +2078,18 @@
       const speed = Math.round(netBytes / elapsedSec);
       const pct = totalBytes > 0 ? Math.min(100, Math.floor((doneBytes * 100) / totalBytes)) : (t === "done" ? 100 : 0);
       const ev = Object.assign({
-        t, op,
+        t, op, phase, openable,
         path: path.slice(),
         owner: src.owner, repo: src.repo, commit,
         file: "",
         filesDone, filesTotal,
+        startBytes,
+        startGot: Math.min(startBytes, startGot),
         bytes: doneBytes,
+        bytesSoFar: doneBytes,
         got: doneBytes,
         total: totalBytes,
+        totalBytes,
         delta: netBytes,
         speed,
         source: "",
@@ -1785,8 +2102,12 @@
     };
     return {
       emit,
-      addChunk(n, source, resumed, reused, file) {
+      setPhase(p, isOpenable) { phase = p; if (isOpenable != null) openable = !!isOpenable; },
+      setStartGot(n) { startGot = Math.min(startBytes, Math.max(0, Number(n) || 0)); },
+      setDoneBytes(n) { doneBytes = Math.min(totalBytes, Math.max(0, Number(n) || 0)); },
+      addChunk(n, source, resumed, reused, file, isStart) {
         doneBytes = Math.min(totalBytes, doneBytes + n);
+        if (isStart) startGot = Math.min(startBytes, startGot + n);
         if (!reused) netBytes += n;
         emit("progress", { file, source, resumed: !!resumed }, false);
       },
@@ -1797,40 +2118,297 @@
     };
   }
 
-  // ---- Materialize a verified commit into workspace (shared by install & update) ------------
+  async function runPool(items, concurrency, fn) {
+    const cap = Math.max(1, Math.min(8, concurrency | 0));
+    const results = new Array(items.length);
+    let idx = 0;
+    let firstErr = null;
+    const worker = async () => {
+      while (!firstErr) {
+        const i = idx++;
+        if (i >= items.length) break;
+        try { results[i] = await fn(items[i], i); }
+        catch (e) { if (!firstErr) firstErr = e; break; }
+      }
+    };
+    const workers = [];
+    for (let w = 0; w < Math.min(cap, items.length); w++) workers.push(worker());
+    await Promise.all(workers);
+    if (firstErr) throw firstErr;
+    return results;
+  }
+
+  function carryEntriesForUrls(urls) {
+    const out = [];
+    for (const u of urls) {
+      if (/^https:\/\//i.test(u.url) && (!L().Carry || !L().Carry.mayFetchUrl || L().Carry.mayFetchUrl(u.url))) {
+        out.push({ kind: "http", ref: u.url });
+      }
+    }
+    return out;
+  }
+
+  function makeTargetPathResolver(installPath, manifest) {
+    const langPathToTag = new Map();
+    for (const [tag, rel] of Object.entries(manifest.languages || {})) langPathToTag.set(rel, tag);
+    const payloadSeg = L().PKG_PAYLOAD || ".pkg";
+    const iconSeg = L().PKG_ICON || ".icon";
+    const langSeg = L().PKG_LANG || ".lang";
+    return {
+      langPathToTag,
+      targetPathOf(rel) {
+        if (rel === manifest.entry) return installPath.slice();
+        if (manifest.icon && rel === manifest.icon) return [...installPath, iconSeg];
+        if (langPathToTag.has(rel)) return [...installPath, langSeg, langPathToTag.get(rel) + ".json"];
+        return [...installPath, payloadSeg, ...rel.split("/")];
+      },
+    };
+  }
+
+  function cancelBackgroundNeed(k, segs) {
+    const key = pathKey(segs);
+    const bg = st(k).bgJobs.get(key);
+    if (bg) {
+      st(k).bgJobs.delete(key);
+      try { bg.ctrl.abort(); } catch {}
+    }
+  }
+
+  /**
+   * Load and SHA-256 verify the pinned manifest blob recorded at install/update time.
+   * Ensures every later background or on-demand fetch verifies against the exact pinned manifest
+   * at the exact pinned commit — never trusting mutable local metadata alone.
+   */
+  async function loadPinnedManifest(k, rec) {
+    const mh = rec && rec.origin && rec.origin.manifestHash;
+    if (!SHA256_RE.test(String(mh || ""))) throw mkErr("manifest_missing", "pinned manifest hash missing");
+    const rawBytes = await k.blobs.get(mh).catch(() => undefined);
+    if (!rawBytes) throw mkErr("manifest_missing", "pinned manifest blob missing or corrupt");
+    const parsed = safeJsonParse(rawBytes);
+    const manifest = validateManifest(k, parsed, null);
+    const byPath = new Map(manifest.files.map((f) => [f.path, f]));
+    return { manifest, byPath };
+  }
+
+  async function measureRecordLocal(k, rec) {
+    const files = Array.isArray(rec && rec.files) ? rec.files : [];
+    const startSet = new Set(Array.isArray(rec && rec.start) && rec.start.length ? rec.start : files.map((f) => f.path));
+    let startBytes = 0, startGot = 0, totalBytes = 0, got = 0;
+    let startMissing = 0, totalMissing = 0;
+    for (const f of files) {
+      const sz = Number(f.size) || 0;
+      const inStart = startSet.has(f.path);
+      totalBytes += sz;
+      if (inStart) startBytes += sz;
+      if (await k.blobs.has(f.sha256).catch(() => false)) {
+        got += sz;
+        if (inStart) startGot += sz;
+      } else {
+        totalMissing++;
+        if (inStart) startMissing++;
+        if (k.blobs.progress) {
+          const p = await k.blobs.progress(f.sha256).catch(() => null);
+          if (p && p.total && Array.isArray(p.have) && p.have.length) {
+            const partGot = Math.floor(sz * (p.have.length / p.total));
+            got += partGot;
+            if (inStart) startGot += partGot;
+          }
+        }
+      }
+    }
+    return {
+      startBytes,
+      startGot,
+      totalBytes,
+      got,
+      openable: startMissing === 0 && files.length > 0,
+      complete: totalMissing === 0 && files.length > 0,
+      startMissing,
+      totalMissing,
+    };
+  }
+
+  function snapshotForRollback(rec) {
+    if (!rec) return null;
+    return {
+      version: rec.version || "",
+      entry: rec.entry || "",
+      entryHash: rec.entryHash || "",
+      icon: rec.icon || "",
+      hasPayload: !!rec.hasPayload,
+      minAbi: rec.minAbi || 0,
+      origin: Object.assign({}, rec.origin),
+      entryMeta: rec.entryMeta ? structuredClone(rec.entryMeta) : null,
+      files: Array.isArray(rec.files) ? rec.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256, mime: f.mime })) : [],
+      start: Array.isArray(rec.start) ? rec.start.slice() : [],
+      needFiles: Array.isArray(rec.needFiles) ? rec.needFiles.slice() : [],
+      hasPhasedStart: !!rec.hasPhasedStart,
+      startBytes: Number(rec.startBytes) || 0,
+      needBytes: Number(rec.needBytes) || 0,
+      totalBytes: Number(rec.totalBytes) || 0,
+      metaHashes: Array.isArray(rec.metaHashes) ? rec.metaHashes.slice() : [],
+      claimPaths: Array.isArray(rec.claimPaths) ? rec.claimPaths.map((p) => p.slice()) : [],
+      synthesized: !!rec.synthesized,
+      updatedAt: rec.updatedAt || rec.installedAt || 0,
+    };
+  }
+
+  async function writeOneAuxClaim(k, manifest, targetSegs, file, urls, langPathToTag) {
+    const carry = carryEntriesForUrls(urls);
+    if (manifest.icon && file.path === manifest.icon) {
+      const icBytes = await k.blobs.get(file.sha256);
+      const iconMime = iconMimeOf(icBytes);
+      if (!iconMime) throw mkErr("bad_icon", `icon "${file.path}" must be PNG, JPEG, WebP, or SVG`);
+      const meta = { kind: "icon", mime: iconMime };
+      if (carry.length) meta.carry = carry;
+      const wr = await writeVerifiedClaim(k, targetSegs, file.sha256, file.size, meta);
+      return { hash: file.sha256, metaHash: wr.metaHash || "" };
+    }
+    if (langPathToTag.has(file.path)) {
+      const tag = langPathToTag.get(file.path);
+      const lBytes = await k.blobs.get(file.sha256);
+      const cleanDoc = validateLangBytes(tag, lBytes, st(k).limits.maxLangKeys);
+      const cleanBytes = U().utf8(U().canon(cleanDoc));
+      const langHash = await k.blobs.put(cleanBytes);
+      const wr = await writeVerifiedClaim(k, targetSegs, langHash, cleanBytes.length, { kind: "lang", lang: tag, mime: "application/json" });
+      return { hash: langHash, metaHash: wr.metaHash || "" };
+    }
+    const meta = { kind: "data", mime: file.mime };
+    if (carry.length) meta.carry = carry;
+    const wr = await writeVerifiedClaim(k, targetSegs, file.sha256, file.size, meta);
+    return { hash: file.sha256, metaHash: wr.metaHash || "" };
+  }
+
+  /** Low-priority background fetch for manifest `need` files after `start` is already openable. */
+  function startBackgroundNeed(k, installPath, opts) {
+    const key = pathKey(installPath);
+    cancelBackgroundNeed(k, installPath);
+    const ctrl = new AbortController();
+    const o = obj(opts);
+
+    const run = (async () => {
+      const s = st(k);
+      try {
+        const map0 = await readInstalled(k);
+        const rec0 = map0[key];
+        if (!rec0 || ctrl.signal.aborted) return;
+        const { manifest, byPath } = await loadPinnedManifest(k, rec0);
+        const needList = (manifest.needFiles || []).map((p) => byPath.get(p)).filter(Boolean);
+        if (!needList.length) return;
+        const { langPathToTag, targetPathOf } = makeTargetPathResolver(rec0.path, manifest);
+        const src = rec0.origin;
+        const commit = rec0.origin.commit;
+        const meas0 = await measureRecordLocal(k, rec0);
+        const prog = makeProgress(k, "need", rec0.path, src, commit, manifest.files.length, manifest.totalBytes, manifest.startBytes);
+        prog.setPhase("need", true);
+        prog.setStartGot(meas0.startGot);
+        prog.setDoneBytes(meas0.got);
+
+        let lastSource = "";
+        for (const f of needList) {
+          if (ctrl.signal.aborted) return;
+          // Yield to interactive on-demand net.need requests
+          while (s.onDemandActive > 0 && !ctrl.signal.aborted) await U().sleep(25);
+          if (ctrl.signal.aborted) return;
+
+          // Re-check record hasn't been removed or switched to another commit
+          const curMap = await readInstalled(k);
+          const curRec = curMap[key];
+          if (!curRec || curRec.origin.commit !== commit) return;
+
+          const cfg = await readRuntimeSettings(k);
+          const blocked = isBackgroundBlocked(k, cfg, f.size);
+          if (blocked) {
+            st(k).active.delete(key);
+            if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, rec0.path);
+            return;
+          }
+          if (cfg.sources && cfg.sources.http === false && cfg.sources.peer === false) return;
+
+          const targetSegs = targetPathOf(f.path);
+          const repoRel = src.subpath ? `${src.subpath}/${f.path}` : f.path;
+          const urls = fileUrls(k, src.owner, src.repo, commit, repoRel);
+          const paceDown = makeDownConsumer(k, cfg);
+
+          if (!(await k.blobs.has(f.sha256).catch(() => false))) {
+            const res = await fetchFileToBlob(k, f, urls, {
+              targetSegs,
+              settings: cfg,
+              paceDown,
+              signal: ctrl.signal,
+              chunkBytes: o.chunkBytes,
+              timeoutMs: o.timeoutMs,
+              onChunk: (n, source, resumed, reused) => prog.addChunk(n, source, resumed, reused, f.path, false),
+            });
+            lastSource = res.source;
+          }
+          if (ctrl.signal.aborted) return;
+
+          // Re-check commit before writing claim so a concurrent update is never overwritten
+          const curMap2 = await readInstalled(k);
+          const curRec2 = curMap2[key];
+          if (!curRec2 || curRec2.origin.commit !== commit) return;
+
+          const wr = await writeOneAuxClaim(k, manifest, targetSegs, f, urls, langPathToTag);
+          registerPublicBlob(k, f.sha256);
+          const pk = pathKey(targetSegs);
+          if (!curRec2.claimPaths.some((cp) => pathKey(cp) === pk)) {
+            curRec2.claimPaths.push(targetSegs);
+            if (wr.metaHash) curRec2.metaHashes.push(wr.metaHash);
+            curMap2[key] = curRec2;
+            await writeInstalled(k, curMap2);
+          }
+          prog.fileDone(f.path, lastSource || "cache", false);
+          if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, rec0.path);
+        }
+        prog.emit("done", { phase: "done", openable: true, source: lastSource || "cache" }, true);
+      } catch {
+        st(k).active.delete(key);
+      } finally {
+        const cur = st(k).bgJobs.get(key);
+        if (cur && cur.ctrl === ctrl) st(k).bgJobs.delete(key);
+      }
+    })();
+
+    st(k).bgJobs.set(key, { ctrl, done: run });
+    return run;
+  }
+
+  // ---- Materialize a verified commit into workspace (phased: start -> openable, need -> bg) ----
   async function materializeCommit(k, op, src, resolved, loaded, installPath, prevRec, opts) {
     const o = obj(opts);
-    const { manifest, manifestHash, preloaded } = loaded;
+    const { manifest, manifestHash, manifestBytes, preloaded } = loaded;
     const commit = resolved.commit;
     const curAbi = Number(L().BOOT_ABI) || 0;
     if (manifest.minAbi && curAbi > 0 && manifest.minAbi > curAbi) {
       throw mkErr("abi_required", `${manifest.name} requires EUS ABI ${manifest.minAbi} (current ${curAbi})`, { needsAbi: manifest.minAbi });
     }
 
-    const langPathToTag = new Map();
-    for (const [tag, rel] of Object.entries(manifest.languages || {})) langPathToTag.set(rel, tag);
-    const payloadSeg = L().PKG_PAYLOAD || ".pkg";
-    const iconSeg = L().PKG_ICON || ".icon";
-    const langSeg = L().PKG_LANG || ".lang";
+    const cfg = await readRuntimeSettings(k);
+    const paceDown = makeDownConsumer(k, cfg);
+    const { langPathToTag, targetPathOf } = makeTargetPathResolver(installPath, manifest);
+    const byPath = new Map(manifest.files.map((f) => [f.path, f]));
+    const startPaths = Array.isArray(manifest.start) && manifest.start.length ? manifest.start : manifest.files.map((f) => f.path);
+    const startSet = new Set(startPaths);
+    const startFiles = startPaths.map((p) => byPath.get(p)).filter(Boolean);
 
-    const targetPathOf = (rel) => {
-      if (rel === manifest.entry) return installPath.slice();
-      if (manifest.icon && rel === manifest.icon) return [...installPath, iconSeg];
-      if (langPathToTag.has(rel)) return [...installPath, langSeg, langPathToTag.get(rel) + ".json"];
-      return [...installPath, payloadSeg, ...rel.split("/")];
-    };
+    const prog = makeProgress(k, op, installPath, src, commit, manifest.files.length, manifest.totalBytes, manifest.startBytes);
+    prog.emit("manifest", { phase: "start", openable: false, source: "manifest" }, true);
 
-    const prog = makeProgress(k, op, installPath, src, commit, manifest.files.length, manifest.totalBytes);
-    prog.emit("manifest", { source: "manifest" }, true);
-
-    const fetched = [];
     let reusedFiles = 0;
     let downloadedFiles = 0;
     let downloadedBytes = 0;
     const sourcesUsed = { raw: 0, jsdelivr: 0, peer: 0, cache: 0 };
 
     try {
-      for (const f of manifest.files) {
+      // Pin the exact manifest bytes in k.blobs BEFORE any claims so on-demand fetches always verify against it!
+      if (manifestBytes) {
+        const storedMH = await k.blobs.put(manifestBytes);
+        if (storedMH !== manifestHash) throw mkErr("hash_mismatch", "manifest blob hash mismatch");
+      }
+
+      // Phase 1: fetch & SHA-256 verify ONLY the `start` set (up to cfg.maxConcurrent in parallel)
+      const fetchedStart = await runPool(startFiles, cfg.maxConcurrent, async (f) => {
         const repoRel = src.subpath ? `${src.subpath}/${f.path}` : f.path;
         const urls = fileUrls(k, src.owner, src.repo, commit, repoRel);
         const targetSegs = targetPathOf(f.path);
@@ -1840,15 +2418,18 @@
           const pl = preloaded.get(f.path);
           const stored = await k.blobs.put(pl.bytes);
           if (stored !== f.sha256) throw mkErr("hash_mismatch", `${f.path}: preloaded hash mismatch`);
+          registerPublicBlob(k, f.sha256);
           rememberBlobSource(k, f.sha256, pl.url);
-          prog.addChunk(f.size, pl.source, false, false, f.path);
+          prog.addChunk(f.size, pl.source, false, false, f.path, true);
           res = { hash: f.sha256, size: f.size, source: pl.source, reused: false, resumed: false, downloaded: f.size, url: pl.url };
         } else {
           res = await fetchFileToBlob(k, f, urls, {
             targetSegs,
+            settings: cfg,
+            paceDown,
             chunkBytes: o.chunkBytes,
             timeoutMs: o.timeoutMs,
-            onChunk: (n, source, resumed, reused) => prog.addChunk(n, source, resumed, reused, f.path),
+            onChunk: (n, source, resumed, reused) => prog.addChunk(n, source, resumed, reused, f.path, true),
           });
         }
 
@@ -1856,20 +2437,26 @@
         else { downloadedFiles++; downloadedBytes += res.downloaded; }
         if (hasOwn(sourcesUsed, res.source)) sourcesUsed[res.source]++;
         prog.fileDone(f.path, res.source, res.resumed);
+        return { file: f, targetSegs, urls, carry: carryEntriesForUrls(urls), res };
+      });
 
-        // Build standard carry entries (only public https URLs go into signed meta.carry)
-        const carryEntries = [];
-        for (const u of urls) {
-          if (/^https:\/\//i.test(u.url) && (!L().Carry || !L().Carry.mayFetchUrl || L().Carry.mayFetchUrl(u.url))) {
-            carryEntries.push({ kind: "http", ref: u.url });
-          }
+      // Also include any non-start files whose exact SHA-256 blob is ALREADY local (e.g. unchanged files on update)
+      const fetchedExtra = [];
+      for (const f of manifest.files) {
+        if (startSet.has(f.path)) continue;
+        if (await k.blobs.has(f.sha256).catch(() => false)) {
+          const repoRel = src.subpath ? `${src.subpath}/${f.path}` : f.path;
+          const urls = fileUrls(k, src.owner, src.repo, commit, repoRel);
+          registerPublicBlob(k, f.sha256);
+          reusedFiles++;
+          fetchedExtra.push({ file: f, targetSegs: targetPathOf(f.path), urls, carry: carryEntriesForUrls(urls) });
         }
-        fetched.push({ file: f, targetSegs, carry: carryEntries, res });
       }
 
-      prog.emit("verify", { source: "local" }, true);
+      const fetched = fetchedStart.concat(fetchedExtra);
+      prog.emit("verify", { phase: "start", openable: false, source: "local" }, true);
 
-      // Verify entry, icon, and language files BEFORE signing any claim!
+      // Verify entry, icon (if present in fetched), and language files (if present in fetched) BEFORE signing any claim!
       const entryItem = fetched.find((x) => x.file.path === manifest.entry);
       const entryBytes = await k.blobs.get(entryItem.file.sha256);
       if (!entryBytes || entryBytes.length !== entryItem.file.size) {
@@ -1884,21 +2471,27 @@
       let iconMime = "";
       if (manifest.icon) {
         const icItem = fetched.find((x) => x.file.path === manifest.icon);
-        const icBytes = await k.blobs.get(icItem.file.sha256);
-        iconMime = iconMimeOf(icBytes);
-        if (!iconMime) throw mkErr("bad_icon", `icon "${manifest.icon}" must be PNG, JPEG, WebP, or SVG`);
+        if (icItem) {
+          const icBytes = await k.blobs.get(icItem.file.sha256);
+          iconMime = iconMimeOf(icBytes);
+          if (!iconMime) throw mkErr("bad_icon", `icon "${manifest.icon}" must be PNG, JPEG, WebP, or SVG`);
+        }
       }
 
       const validatedLangs = new Map();
       for (const [tag, rel] of Object.entries(manifest.languages || {})) {
         const lItem = fetched.find((x) => x.file.path === rel);
+        if (!lItem) continue;
         const lBytes = await k.blobs.get(lItem.file.sha256);
         const cleanDoc = validateLangBytes(tag, lBytes, st(k).limits.maxLangKeys);
         validatedLangs.set(rel, { tag, doc: cleanDoc });
       }
 
-      // All bytes verified! Now commit claims atomically to the user's private workspace.
-      const hasPayload = fetched.some((x) => x.file.path !== manifest.entry && x.file.path !== manifest.icon && !langPathToTag.has(x.file.path));
+      // Stop any stale background job for the old commit before switching claims!
+      cancelBackgroundNeed(k, installPath);
+
+      // All start bytes verified! Now commit claims atomically (previous version stayed usable up to this exact moment).
+      const hasPayload = manifest.files.some((f) => f.path !== manifest.entry && f.path !== manifest.icon && !langPathToTag.has(f.path));
       const origin = {
         kind: "github",
         owner: src.owner,
@@ -1957,6 +2550,17 @@
         }
       }
 
+      // Build rollback stack (bounded by pkg.settings.keepOld)
+      const keepOld = cfg.keepOld;
+      let prevStack = [];
+      if (prevRec && keepOld > 0 && prevRec.origin && prevRec.origin.commit !== commit) {
+        const snap = snapshotForRollback(prevRec);
+        const existingStack = Array.isArray(prevRec.prevStack) ? prevRec.prevStack.filter((x) => x && x.origin && x.origin.commit !== commit) : [];
+        prevStack = [snap, ...existingStack].slice(0, keepOld);
+      } else if (prevRec && keepOld > 0 && Array.isArray(prevRec.prevStack)) {
+        prevStack = prevRec.prevStack.slice(0, keepOld);
+      }
+
       const now = nowMs(k);
       const record = {
         path: installPath.slice(),
@@ -1972,8 +2576,14 @@
         origin,
         entryMeta,
         files: manifest.files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256, mime: f.mime })),
+        start: startPaths.slice(),
+        needFiles: Array.isArray(manifest.needFiles) ? manifest.needFiles.slice() : [],
+        hasPhasedStart: !!manifest.hasPhasedStart,
+        startBytes: manifest.startBytes,
+        needBytes: manifest.needBytes || 0,
         claimPaths,
         metaHashes,
+        prevStack,
         totalBytes: manifest.totalBytes,
         synthesized: !!manifest.synthesized,
         installedAt: prevRec ? prevRec.installedAt : now,
@@ -1984,7 +2594,7 @@
       map[pathKey(installPath)] = record;
       await writeInstalled(k, map);
 
-      // Free old unreferenced blobs on update
+      // Free old unreferenced blobs on update (prevStack hashes remain protected by collectRecordHashes!)
       let freedBlobs = 0;
       if (prevRec) {
         const oldCandidates = collectRecordHashes(prevRec);
@@ -1997,16 +2607,44 @@
         await k.install({ name: manifest.name, path: installPath.slice(), shelf: manifest.shelf }).catch(() => {});
       }
 
-      prog.emit("done", { source: Object.keys(sourcesUsed).filter((x) => sourcesUsed[x] > 0).join(",") || "cache" }, true);
+      const measNow = await measureRecordLocal(k, record);
+      const missingNeed = (record.needFiles || []).filter((p) => {
+        const f = byPath.get(p);
+        return f && !fetched.some((x) => x.file.path === p);
+      });
+      const srcLabel = Object.keys(sourcesUsed).filter((x) => sourcesUsed[x] > 0).join(",") || "cache";
+
+      prog.setPhase(measNow.complete ? "done" : (missingNeed.length ? "need" : "ready"), true);
+      prog.setStartGot(measNow.startGot);
+      prog.setDoneBytes(measNow.got);
+
+      if (measNow.complete) {
+        prog.emit("done", { phase: "done", openable: true, source: srcLabel }, true);
+      } else {
+        prog.emit("openable", { phase: missingNeed.length ? "need" : "ready", openable: true, source: srcLabel }, true);
+        if (!missingNeed.length) st(k).active.delete(pathKey(installPath));
+      }
+
+      if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, installPath);
+
+      // Phase 2: kick off low-priority background fetch for remaining `need` files without blocking!
+      if (missingNeed.length) {
+        startBackgroundNeed(k, installPath, o);
+      }
 
       return {
         ok: true,
+        openable: true,
+        complete: measNow.complete,
         path: installPath.slice(),
         name: manifest.name,
         version: manifest.version,
         kind: manifest.kind,
         origin,
         files: manifest.files.length,
+        startFiles: startFiles.length,
+        startBytes: manifest.startBytes,
+        gotBytes: measNow.got,
         totalBytes: manifest.totalBytes,
         reusedFiles,
         downloadedFiles,
@@ -2028,7 +2666,304 @@
     if (rec.origin && rec.origin.manifestHash) out.add(rec.origin.manifestHash);
     for (const f of Array.isArray(rec.files) ? rec.files : []) if (f && f.sha256) out.add(f.sha256);
     for (const mh of Array.isArray(rec.metaHashes) ? rec.metaHashes : []) if (mh) out.add(mh);
+    for (const prev of Array.isArray(rec.prevStack) ? rec.prevStack : []) {
+      if (!prev) continue;
+      if (prev.entryHash) out.add(prev.entryHash);
+      if (prev.origin && prev.origin.manifestHash) out.add(prev.origin.manifestHash);
+      for (const f of Array.isArray(prev.files) ? prev.files : []) if (f && f.sha256) out.add(f.sha256);
+      for (const mh of Array.isArray(prev.metaHashes) ? prev.metaHashes : []) if (mh) out.add(mh);
+    }
     return out;
+  }
+
+  /** On-demand fetch triggered by net.need on a path under a GitHub install (<appPath>/.pkg/...). */
+  async function handleNeed(k, segs, opts) {
+    if (!Array.isArray(segs) || segs.length < 5 || segs[0] !== "activity" || segs[3] !== GITHUB_NS) return null;
+    const map = await readInstalled(k);
+    let rec = null;
+    for (const cand of Object.values(map)) {
+      if (!cand || !Array.isArray(cand.path) || cand.path.length >= segs.length) continue;
+      if (cand.path.every((s, i) => segs[i] === s)) {
+        if (!rec || cand.path.length > rec.path.length) rec = cand;
+      }
+    }
+    if (!rec) return null;
+
+    const tail = segs.slice(rec.path.length);
+    const payloadSeg = L().PKG_PAYLOAD || ".pkg";
+    const iconSeg = L().PKG_ICON || ".icon";
+    const langSeg = L().PKG_LANG || ".lang";
+
+    const inflightKey = pathKey(segs);
+    const s = st(k);
+    if (s.needInflight.has(inflightKey)) return s.needInflight.get(inflightKey);
+
+    const task = (async () => {
+      s.onDemandActive++;
+      try {
+        // Always load & SHA-256 verify against the pinned manifest blob from install time!
+        const { manifest, byPath } = await loadPinnedManifest(k, rec);
+        let rel = "";
+        if (tail[0] === payloadSeg && tail.length >= 2) {
+          rel = tail.slice(1).join("/");
+        } else if (tail[0] === iconSeg && tail.length === 1 && manifest.icon) {
+          rel = manifest.icon;
+        } else if (tail[0] === langSeg && tail.length === 2) {
+          const tag = tail[1].replace(/\.json$/i, "");
+          if (manifest.languages && hasOwn(manifest.languages, tag)) rel = manifest.languages[tag];
+        }
+        if (!rel || !byPath.has(rel)) return null;
+
+        const file = byPath.get(rel);
+        const { langPathToTag, targetPathOf } = makeTargetPathResolver(rec.path, manifest);
+        const targetSegs = targetPathOf(file.path);
+        const repoRel = rec.origin.subpath ? `${rec.origin.subpath}/${file.path}` : file.path;
+        const urls = fileUrls(k, rec.origin.owner, rec.origin.repo, rec.origin.commit, repoRel);
+        const cfg = await readRuntimeSettings(k);
+        const paceDown = makeDownConsumer(k, cfg);
+
+        let res;
+        try {
+          res = await fetchFileToBlob(k, file, urls, {
+            targetSegs,
+            settings: cfg,
+            paceDown,
+            timeoutMs: opts && opts.timeoutMs,
+          });
+        } catch (e) {
+          if (e && (e.code === "not_found" || e.status === 404 || e.status === 410)) {
+            throw mkErr("repo_gone", `File ${file.path} is no longer available from ${rec.origin.owner}/${rec.origin.repo}@${rec.origin.commit.slice(0, 12)} (repo or commit gone)`, { status: 404, file: file.path });
+          }
+          throw e;
+        }
+
+        const wr = await writeOneAuxClaim(k, manifest, targetSegs, file, urls, langPathToTag);
+        registerPublicBlob(k, file.sha256);
+
+        const freshMap = await readInstalled(k);
+        const recKey = pathKey(rec.path);
+        const freshRec = freshMap[recKey];
+        if (freshRec && freshRec.origin.commit === rec.origin.commit) {
+          const pk = pathKey(targetSegs);
+          if (!freshRec.claimPaths.some((cp) => pathKey(cp) === pk)) {
+            freshRec.claimPaths.push(targetSegs);
+            if (wr.metaHash) freshRec.metaHashes.push(wr.metaHash);
+            freshMap[recKey] = freshRec;
+            await writeInstalled(k, freshMap);
+          }
+        }
+        if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, rec.path);
+        return { handled: true, ok: true, source: res.source, hash: file.sha256, size: file.size, path: targetSegs };
+      } finally {
+        s.onDemandActive = Math.max(0, s.onDemandActive - 1);
+      }
+    })();
+
+    s.needInflight.set(inflightKey, task);
+    try { return await task; }
+    finally { if (s.needInflight.get(inflightKey) === task) s.needInflight.delete(inflightKey); }
+  }
+
+  /** Fetch all remaining unfetched manifest files so the entire program works offline. */
+  async function keepOffline(k, segs, opts) {
+    const o = obj(opts);
+    const key = pathKey(segs);
+    const map = await readInstalled(k);
+    const rec = map[key];
+    if (!rec) throw mkErr("not_installed", "GitHub program is not installed");
+
+    cancelBackgroundNeed(k, rec.path);
+    const { manifest } = await loadPinnedManifest(k, rec);
+    const { langPathToTag, targetPathOf } = makeTargetPathResolver(rec.path, manifest);
+    const cfg = await readRuntimeSettings(k);
+    const paceDown = makeDownConsumer(k, cfg);
+    const src = rec.origin;
+    const commit = rec.origin.commit;
+
+    const missing = [];
+    for (const f of manifest.files) {
+      if (!(await k.blobs.has(f.sha256).catch(() => false))) missing.push(f);
+    }
+
+    const meas0 = await measureRecordLocal(k, rec);
+    const prog = makeProgress(k, "keep-offline", rec.path, src, commit, manifest.files.length, manifest.totalBytes, manifest.startBytes);
+    prog.setPhase("offline", meas0.openable);
+    prog.setStartGot(meas0.startGot);
+    prog.setDoneBytes(meas0.got);
+
+    let fetchedFiles = 0;
+    let downloadedBytes = 0;
+    let lastSource = "cache";
+
+    try {
+      await runPool(missing, cfg.maxConcurrent, async (f) => {
+        const targetSegs = targetPathOf(f.path);
+        const repoRel = src.subpath ? `${src.subpath}/${f.path}` : f.path;
+        const urls = fileUrls(k, src.owner, src.repo, commit, repoRel);
+        let res;
+        try {
+          res = await fetchFileToBlob(k, f, urls, {
+            targetSegs,
+            settings: cfg,
+            paceDown,
+            chunkBytes: o.chunkBytes,
+            timeoutMs: o.timeoutMs,
+            onChunk: (n, source, resumed, reused) => prog.addChunk(n, source, resumed, reused, f.path, false),
+          });
+        } catch (e) {
+          if (e && (e.code === "not_found" || e.status === 404 || e.status === 410)) {
+            throw mkErr("repo_gone", `File ${f.path} is no longer available from ${src.owner}/${src.repo}@${commit.slice(0, 12)} (repo or commit gone)`, { status: 404, file: f.path });
+          }
+          throw e;
+        }
+        const wr = await writeOneAuxClaim(k, manifest, targetSegs, f, urls, langPathToTag);
+        registerPublicBlob(k, f.sha256);
+        if (!res.reused) { fetchedFiles++; downloadedBytes += res.downloaded; }
+        lastSource = res.source;
+        prog.fileDone(f.path, res.source, res.resumed);
+        const pk = pathKey(targetSegs);
+        if (!rec.claimPaths.some((cp) => pathKey(cp) === pk)) {
+          rec.claimPaths.push(targetSegs);
+          if (wr.metaHash) rec.metaHashes.push(wr.metaHash);
+        }
+      });
+
+      const curMap = await readInstalled(k);
+      if (curMap[key] && curMap[key].origin.commit === commit) {
+        curMap[key] = rec;
+        await writeInstalled(k, curMap);
+      }
+
+      const meas1 = await measureRecordLocal(k, rec);
+      prog.setPhase("done", true);
+      prog.setStartGot(meas1.startGot);
+      prog.setDoneBytes(meas1.got);
+      prog.emit("done", { phase: "done", openable: true, source: lastSource }, true);
+      if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, rec.path);
+      return {
+        ok: true,
+        action: "keep-offline",
+        complete: meas1.complete,
+        fetchedFiles,
+        downloadedBytes,
+        startBytes: meas1.startBytes,
+        bytesSoFar: meas1.got,
+        totalBytes: meas1.totalBytes,
+        bytes: downloadedBytes,
+      };
+    } catch (e) {
+      prog.emit("error", { error: String((e && e.message) || e), code: (e && e.code) || "error" }, true);
+      throw e;
+    }
+  }
+
+  /** Roll back a GitHub program to its previous kept version (using keepOld blobs offline). */
+  async function rollback(k, p) {
+    assertHostOnly(p, "github.rollback");
+    const o = obj(p);
+    const rec = await findInstalled(k, o);
+    if (!rec) throw mkErr("not_installed", "GitHub program is not installed");
+    const stack = Array.isArray(rec.prevStack) ? rec.prevStack.slice() : [];
+    if (!stack.length) throw mkErr("no_previous", "no previous version kept to roll back to");
+
+    const segs = rec.path.slice();
+    const key = pathKey(segs);
+    const prev = stack.shift();
+    cancelBackgroundNeed(k, segs);
+
+    // Load pinned manifest of the previous snapshot (guaranteed intact in k.blobs via keepOld!)
+    const { manifest } = await loadPinnedManifest(k, prev);
+    const { langPathToTag, targetPathOf } = makeTargetPathResolver(segs, manifest);
+    const byPath = new Map(manifest.files.map((f) => [f.path, f]));
+    const startPaths = Array.isArray(manifest.start) && manifest.start.length ? manifest.start : manifest.files.map((f) => f.path);
+
+    // Ensure start blobs exist (locally from keepOld; fall back to commit fetch only if evicted externally)
+    const cfg = await readRuntimeSettings(k);
+    const paceDown = makeDownConsumer(k, cfg);
+    for (const sp of startPaths) {
+      const f = byPath.get(sp);
+      if (!f) continue;
+      if (!(await k.blobs.has(f.sha256).catch(() => false))) {
+        const repoRel = prev.origin.subpath ? `${prev.origin.subpath}/${f.path}` : f.path;
+        const urls = fileUrls(k, prev.origin.owner, prev.origin.repo, prev.origin.commit, repoRel);
+        await fetchFileToBlob(k, f, urls, { targetSegs: targetPathOf(f.path), settings: cfg, paceDown });
+      }
+    }
+
+    const metaHashes = [];
+    const claimPaths = [];
+    const entryFile = byPath.get(manifest.entry);
+    for (const f of manifest.files) {
+      if (f.path === manifest.entry) continue;
+      if (!(await k.blobs.has(f.sha256).catch(() => false))) continue;
+      const targetSegs = targetPathOf(f.path);
+      const repoRel = prev.origin.subpath ? `${prev.origin.subpath}/${f.path}` : f.path;
+      const urls = fileUrls(k, prev.origin.owner, prev.origin.repo, prev.origin.commit, repoRel);
+      const wr = await writeOneAuxClaim(k, manifest, targetSegs, f, urls, langPathToTag);
+      if (wr.metaHash) metaHashes.push(wr.metaHash);
+      claimPaths.push(targetSegs);
+      registerPublicBlob(k, f.sha256);
+    }
+
+    const entryMeta = prev.entryMeta || buildEntryMeta(manifest, prev.origin, prev.hasPayload);
+    const entryWr = await writeVerifiedClaim(k, segs, entryFile.sha256, entryFile.size, entryMeta);
+    if (entryWr.metaHash) metaHashes.push(entryWr.metaHash);
+    claimPaths.push(segs.slice());
+    registerPublicBlob(k, entryFile.sha256);
+
+    // Revoke claims from current version that aren't in rolled-back version
+    const newPathKeys = new Set(claimPaths.map(pathKey));
+    for (const oldSegs of Array.isArray(rec.claimPaths) ? rec.claimPaths : []) {
+      const okKey = pathKey(oldSegs);
+      if (!newPathKeys.has(okKey) && k.db && typeof k.db.remove === "function") {
+        await k.db.remove(oldSegs).catch(() => {});
+      }
+    }
+
+    const fromHash = rec.entryHash;
+    const fromCommit = rec.origin.commit;
+    const nextRec = Object.assign({}, rec, {
+      version: prev.version,
+      entry: prev.entry,
+      entryHash: prev.entryHash,
+      icon: prev.icon || "",
+      hasPayload: !!prev.hasPayload,
+      minAbi: prev.minAbi || 0,
+      origin: Object.assign({}, prev.origin),
+      entryMeta,
+      files: prev.files.slice(),
+      start: prev.start.slice(),
+      needFiles: Array.isArray(prev.needFiles) ? prev.needFiles.slice() : [],
+      hasPhasedStart: !!prev.hasPhasedStart,
+      startBytes: prev.startBytes,
+      needBytes: prev.needBytes || 0,
+      totalBytes: prev.totalBytes,
+      claimPaths,
+      metaHashes,
+      prevStack: stack,
+      updatedAt: nowMs(k),
+    });
+
+    const map = await readInstalled(k);
+    map[key] = nextRec;
+    await writeInstalled(k, map);
+
+    if (L().Sandbox && typeof L().Sandbox.remountApp === "function") {
+      await L().Sandbox.remountApp(k, segs).catch(() => null);
+    }
+    if (L().Pkg && typeof L().Pkg.emitStatus === "function") L().Pkg.emitStatus(k, segs);
+
+    return {
+      ok: true,
+      action: "rollback",
+      path: segs,
+      fromHash,
+      fromCommit,
+      hash: prev.entryHash,
+      toHash: prev.entryHash,
+      version: prev.version,
+      commit: prev.origin.commit,
+    };
   }
 
   async function freeUnreferencedBlobs(k, candidates, remainingInstalledMap) {
@@ -2251,8 +3186,10 @@
     }
 
     // Never switch automatically unless the user explicitly chose policy === "auto" AND
-    // applyAuto is requested (host-only) AND no escalation AND not actively running!
-    const mayAutoApply = !!(o.applyAuto && pol === "auto" && !morePower && !runInfo.running);
+    // applyAuto is requested (host-only) AND no escalation AND not actively running AND allowed by hours/metered!
+    const rtCfg = await readRuntimeSettings(k);
+    const bgBlocked = o.forceNow ? "" : isBackgroundBlocked(k, rtCfg, meas.bytes);
+    const mayAutoApply = !!(o.applyAuto && pol === "auto" && !morePower && !runInfo.running && !bgBlocked);
     if (o.forceNow || mayAutoApply) {
       await materializeCommit(k, "update", src, resolved, loaded, segs, rec, o);
       const applied = makeRow("applied", Object.assign({}, common, {
@@ -2517,6 +3454,10 @@
     const segs = rec.path.slice();
     const key = pathKey(segs);
     const candidates = collectRecordHashes(rec);
+    cancelBackgroundNeed(k, segs);
+    st(k).active.delete(key);
+    cancelBackgroundNeed(k, segs);
+    st(k).active.delete(key);
 
     // Unpin & stop if running, without deleting user saved data under profile/<me>/config/... or k.local ["app", ...]
     if (typeof k.dropApp === "function") await k.dropApp(segs).catch(() => {});
@@ -2571,8 +3512,9 @@
     const actTr = st(k).active.get(key) || null;
     const runInfo = runningState(k, segs);
     const pinned = rec.origin.track === "commit";
-    const bytes = Number(rec.totalBytes) || 0;
+    const meas = await measureRecordLocal(k, rec);
     const saved = await savedDataBytesOf(k, segs);
+    const hasRollback = !!(Array.isArray(rec.prevStack) && rec.prevStack.length > 0);
 
     const toVer = (chk && chk.to && chk.to.version) || rec.version || "";
     const toHash = (chk && chk.to && chk.to.hash) || rec.entryHash || "";
@@ -2589,11 +3531,17 @@
     else if (chk && chk.state === "rate-limited") { phase = "waiting"; phaseReason = "rate-limit"; }
     else if (pol === "off" && behind > 0) { phase = "paused"; phaseReason = "policy-off"; }
 
-    const can = ["open"];
+    const can = [];
+    if (meas.openable) can.push("open");
+    if (!meas.complete) can.push("keep-offline");
     if (!pinned && behind > 0 && !needsAbi) can.push("get-now", "switch");
     can.push(pinned ? "unpin" : "pin");
+    if (hasRollback) can.push("rollback");
     can.push("remove");
     if (saved > 0) can.push("remove-data");
+
+    const liveGot = actTr && actTr.got != null ? Math.max(meas.got, Number(actTr.got) || 0) : meas.got;
+    const liveTotal = actTr && actTr.total ? actTr.total : meas.totalBytes;
 
     return {
       path: segs,
@@ -2603,21 +3551,24 @@
       source: "github",
       listed: true,
       installed: true,
-      openable: true,
+      openable: meas.openable,
+      complete: meas.complete,
       origin: Object.assign({}, rec.origin),
       runs: { version: rec.version || "", hash: rec.entryHash || "", commit: rec.origin.commit, why: pinned ? "pinned" : "github" },
       newest: { version: toVer, hash: toHash, commit: toCommit, votes: 0, behind, needsAbi },
       backed: { mine: false, votes: 0, hash: "" },
       phase,
       phaseReason,
-      bytes: actTr && actTr.total ? actTr.total : bytes,
-      got: actTr && actTr.done != null ? actTr.done : bytes,
-      startBytes: bytes,
-      startGot: bytes,
+      bytes: liveTotal,
+      got: liveGot,
+      bytesSoFar: liveGot,
+      totalBytes: liveTotal,
+      startBytes: meas.startBytes,
+      startGot: meas.startGot,
       speed: actTr ? (Number(actTr.speed) || 0) : 0,
       eta: 0,
       sources: { peer: 0, ipfs: 0, http: Array.isArray(rec.files) ? rec.files.length : 1, local: 0 },
-      disk: { program: bytes, shared: 0, saved },
+      disk: { program: meas.got, shared: 0, saved },
       morePower,
       askCodes: powerCodesCompat(morePower),
       policy: pol,
@@ -2627,6 +3578,13 @@
   }
 
   let _pkgRegistered = false;
+  let _portNeedRegistered = false;
+  function registerWithPort() {
+    if (_portNeedRegistered || !L().Port || typeof L().Port.registerNeedHook !== "function") return;
+    _portNeedRegistered = true;
+    L().Port.registerNeedHook((k, segs, opts) => handleNeed(k, segs, opts));
+  }
+
   function registerWithPkg() {
     if (_pkgRegistered || !L().Pkg || typeof L().Pkg.registerSource !== "function") return;
     _pkgRegistered = true;
@@ -2650,27 +3608,54 @@
         const map = await readInstalled(k);
         const rec = map[pathKey(segs)];
         if (!rec) return null;
+        const meas = await measureRecordLocal(k, rec);
         const saved = await savedDataBytesOf(k, segs);
-        if (action === "install") return { allowed: false, ok: false, reason: "use-system-panel", bytesToFetch: 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
-        if (action === "back" || action === "unback") return { allowed: false, ok: false, reason: "no-vote-on-github", bytesToFetch: 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
+        const cfg = await readRuntimeSettings(k);
+        const hasRollback = !!(Array.isArray(rec.prevStack) && rec.prevStack.length > 0);
+        const base = {
+          startBytes: meas.startBytes,
+          bytesSoFar: meas.got,
+          totalBytes: meas.totalBytes,
+          sharedWith: [],
+          savedDataKept: true,
+          savedDataBytes: saved,
+          voteChanged: false,
+          voteAction: "none",
+          askCodes: [],
+          undoable: false,
+          undoAction: null,
+        };
+        if (action === "install") return Object.assign({ allowed: false, ok: false, reason: "use-system-panel", bytesToFetch: 0, bytesFreed: 0 }, base);
+        if (action === "back" || action === "unback") return Object.assign({ allowed: false, ok: false, reason: "no-vote-on-github", bytesToFetch: 0, bytesFreed: 0 }, base);
         if (action === "remove") {
-          return { allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: Number(rec.totalBytes) || 0, sharedWith: [], savedDataKept: true, savedDataBytes: saved, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: meas.got }, base);
         }
         if (action === "remove-data") {
-          return { allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: saved, sharedWith: [], savedDataKept: false, savedDataBytes: saved, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: saved }, base, { savedDataKept: false });
         }
         if (action === "pin" || action === "unpin") {
-          return { allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, savedDataBytes: saved, voteChanged: false, voteAction: "none", askCodes: [], undoable: true, undoAction: action === "pin" ? "unpin" : "pin" };
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: 0 }, base, { undoable: true, undoAction: action === "pin" ? "unpin" : "pin" });
+        }
+        if (action === "keep-offline") {
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: Math.max(0, meas.totalBytes - meas.got), bytesFreed: 0 }, base);
+        }
+        if (action === "rollback") {
+          return Object.assign({ allowed: hasRollback, ok: hasRollback, reason: hasRollback ? "" : "no-previous", bytesToFetch: 0, bytesFreed: 0 }, base);
         }
         if (action === "get-now" || action === "switch") {
           const checks = await readLastChecks(k);
           const chk = checks[pathKey(segs)] || null;
-          return { allowed: true, ok: true, reason: "", bytesToFetch: chk ? (Number(chk.changedBytes) || 0) : 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, savedDataBytes: saved, voteChanged: false, voteAction: "none", askCodes: chk ? powerCodesCompat(chk.morePower) : [], undoable: false, undoAction: null };
+          const canUndo = cfg.keepOld > 0;
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: chk ? (Number(chk.changedBytes) || 0) : 0, bytesFreed: 0 }, base, {
+            askCodes: chk ? powerCodesCompat(chk.morePower) : [],
+            undoable: canUndo,
+            undoAction: canUndo ? "rollback" : null,
+          });
         }
         if (action === "open-ready") {
-          return { allowed: true, ok: true, reason: "", bytesToFetch: 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, savedDataBytes: saved, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
+          return Object.assign({ allowed: true, ok: true, reason: "", bytesToFetch: Math.max(0, meas.startBytes - meas.startGot), bytesFreed: 0 }, base);
         }
-        return { allowed: false, ok: false, reason: "unsupported-action", bytesToFetch: 0, bytesFreed: 0, sharedWith: [], savedDataKept: true, voteChanged: false, voteAction: "none", askCodes: [], undoable: false, undoAction: null };
+        return Object.assign({ allowed: false, ok: false, reason: "unsupported-action", bytesToFetch: 0, bytesFreed: 0 }, base);
       },
       async act(k, segs, action, opts) {
         const map = await readInstalled(k);
@@ -2679,7 +3664,16 @@
         if (!rec) return null;
         if (action === "install") throw mkErr("use_system_panel", "GitHub install stays in the system panel (github.open)");
         if (action === "back" || action === "unback") throw mkErr("no_vote_on_github", "GitHub programs carry no community votes");
-        if (action === "open-ready") return { ok: true, openable: true, missingStart: 0, bytes: Number(rec.totalBytes) || 0, got: Number(rec.totalBytes) || 0 };
+        if (action === "open-ready") {
+          const meas = await measureRecordLocal(k, rec);
+          return { ok: true, openable: meas.openable, missingStart: meas.startMissing, startBytes: meas.startBytes, startGot: meas.startGot, bytes: meas.totalBytes, got: meas.got };
+        }
+        if (action === "keep-offline") {
+          return keepOffline(k, segs, opts);
+        }
+        if (action === "rollback") {
+          return rollback(k, { path: segs });
+        }
         if (action === "remove") {
           const r = await remove(k, { path: segs, dropData: false });
           return { ok: true, action: "remove", bytesFreed: r.freedBytes, voteChanged: false, savedDataKept: true, undo: null };
@@ -2707,7 +3701,13 @@
         if (action === "get-now" || action === "switch") {
           const prevHash = rec.entryHash;
           const row = await updateAction(k, { path: segs, now: true, fresh: opts.fresh !== false });
-          return { ok: true, action, state: row.state, fromHash: prevHash, toHash: row.to && row.to.hash, bytes: row.changedBytes || 0, undo: null };
+          const afterMap = await readInstalled(k);
+          const afterRec = afterMap[key];
+          const canRollback = !!(afterRec && Array.isArray(afterRec.prevStack) && afterRec.prevStack.length > 0 && row.state === "applied");
+          return {
+            ok: true, action, state: row.state, fromHash: prevHash, toHash: row.to && row.to.hash, bytes: row.changedBytes || 0,
+            undo: canRollback ? { path: segs, action: "rollback" } : null,
+          };
         }
         throw mkErr("unsupported_action", "GitHub source does not support action: " + action);
       },
@@ -2731,6 +3731,15 @@
   // ---- Mount service ------------------------------------------------------------------------
   function mount(k) {
     registerWithPkg();
+    registerWithPort();
+    // Register already-installed public GitHub file hashes on Port so peers can serve them by hash
+    readInstalled(k).then(async (map) => {
+      for (const rec of Object.values(map)) {
+        for (const f of Array.isArray(rec && rec.files) ? rec.files : []) {
+          if (f && f.sha256 && await k.blobs.has(f.sha256).catch(() => false)) registerPublicBlob(k, f.sha256);
+        }
+      }
+    }).catch(() => {});
     if (k.on) k.on("identity", () => S.delete(k));
     k.svc("github", {
       parse: (p) => parseSource(p),
@@ -2742,6 +3751,7 @@
       check: (p) => check(k, p),
       updates: (p) => updates(k, p),
       update: (p) => updateAction(k, p),
+      rollback: (p) => rollback(k, p),
       updatePolicy: (p) => setUpdatePolicy(k, p),
       remove: (p) => remove(k, p),
       progress: (p) => progress(k, p),
@@ -2758,9 +3768,10 @@
       check: { hint: "check for updates against newest tag or branch -> pkg.updates rows {path|repo?, fresh?, applyAuto?}", sig: "<json>", readOnly: true },
       updates: { hint: "pkg.updates-shaped rows for GitHub installs {path?, fresh?}", sig: "<json>", readOnly: true },
       update: { hint: "[host-only] act on a GitHub update {path|repo, now|later|useOld|skip, fresh?}", sig: "<json>" },
+      rollback: { hint: "[host-only] roll back a GitHub program to its previous kept version {path|repo}", sig: "<json>" },
       updatePolicy: { hint: "[host-only to write] read or set update policy (default ask) {path?, auto|ask|off, clear?}", sig: "<json>" },
       remove: { hint: "[host-only] forget source, revoke claims, free unreferenced blobs; keeps user saved data unless dropData:true {path|repo, dropData?}", sig: "<json>" },
-      progress: { hint: "live transfer progress {bytes, speed, source, pct} {path?}", sig: "<json>", readOnly: true },
+      progress: { hint: "live transfer progress {openable, startBytes, startGot, got, total, speed, source, pct} {path?}", sig: "<json>", readOnly: true },
       rateLimit: { hint: "current GitHub API rate-limit status {limit, remaining, resetAt, limited, waitSec}", sig: "", readOnly: true },
       clearCache: { hint: "[host-only] clear cached GitHub API and tree responses", sig: "" },
     });
@@ -2770,7 +3781,7 @@
     GitHub: {
       MANIFEST_FILE, MANIFEST_V, DEFAULT_LIMITS,
       mount, parseSource, validateManifest, safeJsonParse,
-      install, inspect, list, get: getOne, check, updates, update: updateAction,
+      install, inspect, list, get: getOne, check, updates, update: updateAction, rollback, keepOffline, handleNeed,
       updatePolicy: setUpdatePolicy, remove, progress, rateLimit: rateLimitInfo, clearCache,
       // Test-only hooks (not exposed as kernel.svc methods)
       _setEndpoints(k, ep, opts) {

@@ -633,13 +633,15 @@ async function showGate(opts) {
   paintBuildLine();
   // Only a fresh page opens by itself; signing out lands on the gate and stays there.
   if (opts && opts.boot && auto && slotEl.value === auto && autoSecret(auto)) {
+    // It is already going in: pressing the door again must not start a second desk over the first.
+    beginCreate(); setGoLabel("Open");
     try {
       const id = await LT.Vault.unlock(autoSecret(auto), auto);
       if (!(await startKernel(id, ""))) return;
     } catch {
       setAuto(auto, false);
       syncSlot();
-    }
+    } finally { if (gateBusy) endCreate(); }
   }
 }
 
