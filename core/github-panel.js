@@ -26,7 +26,7 @@
 
       async function home(text) {
         view = "home"; const my = ++seq; P.back.hidden = true; P.hd.textContent = T.title; foot("");
-        bd.innerHTML = `<form style="display:flex;gap:8px"><input class="rl-find" name="r" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${esc(T.ph)}" placeholder="${esc(T.ph)}" value="${esc(text || "")}"><button class="rl-b">${esc(T.look)}</button></form><div data-have></div>`;
+        bd.innerHTML = `<form style="display:flex;gap:8px"><input class="rl-find" name="r" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${esc(T.ph)}" placeholder="${esc(T.ph)}" value="${esc(text || "")}"><button class="rl-b" style="flex:none;white-space:nowrap">${esc(T.look)}</button></form><div data-have></div>`;
         bd.querySelector("form").onsubmit = (e) => { e.preventDefault(); const v = e.target.r.value.trim(); if (v) look(v); }; if (!text) bd.querySelector("input").focus({ preventScroll: true });
         const l = await k.call("github.list").catch(() => []); if (my !== seq || dead || !l.length) return;
         const box = bd.querySelector("[data-have]"); box.innerHTML = `<div class="rl-h"><span>${esc(T.have)} · ${l.length}</span></div><div class="rl-set">${l.map((r, i) => `<button type="button" class="rl-r" data-i="${i}">${face(r.name)}<span><b>${esc(r.name)}</b><small>${esc(r.version || r.origin.commit.slice(0, 7))} · ${esc(from(r.origin))}</small></span></button>`).join("")}</div>`;

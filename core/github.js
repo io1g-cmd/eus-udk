@@ -556,9 +556,12 @@
     }
   }
 
+  /** A host that compresses on the wire (GitHub does) names the squeezed length, and a page cannot see that it did. So a
+   * shorter figure means nothing; only one far too long is refused early. The bytes and their hash decide the rest. */
+  const tooLong = (cl, size) => !Number.isFinite(cl) || cl < 0 || cl > size * 1.02 + 4096;
   async function readResponseBounded(r, maxBytes, allowHtml) {
     const cl = Number(r.headers.get("content-length") || 0);
-    if (Number.isFinite(cl) && cl > maxBytes) throw mkErr("oversized", `response exceeds ${maxBytes} bytes`);
+    if (tooLong(cl, maxBytes)) throw mkErr("oversized", `response exceeds ${maxBytes} bytes`);
     if (r.body && typeof r.body.getReader === "function") {
       const reader = r.body.getReader();
       const chunks = [];
@@ -1028,10 +1031,10 @@
         const clHeader = r.headers.get("content-length");
         if (clHeader != null && clHeader !== "") {
           const cl = Number(clHeader);
-          if (!Number.isFinite(cl) || cl < 0 || cl > maxBytes) {
+          if (tooLong(cl, maxBytes)) {
             throw mkErr("oversized", `${item.source} Content-Length exceeds limit`);
           }
-          if (expectSize != null && cl !== expectSize) {
+          if (expectSize != null && tooLong(cl, expectSize)) {
             throw mkErr("lying_size", `${item.source} Content-Length (${cl}) != expected (${expectSize})`);
           }
         }
@@ -1186,7 +1189,7 @@
         const clHeader = r.headers.get("content-length");
         if (clHeader != null && clHeader !== "") {
           const cl = Number(clHeader);
-          if (!Number.isFinite(cl) || cl !== size) {
+          if (tooLong(cl, size)) {
             throw mkErr("lying_size", `${file.path}: ${item.source} Content-Length ${cl} != declared ${size}`);
           }
         }
@@ -1355,7 +1358,7 @@
             const clHeader = r.headers.get("content-length");
             if (clHeader != null && clHeader !== "") {
               const cl = Number(clHeader);
-              if (!Number.isFinite(cl) || cl !== size) {
+              if (tooLong(cl, size)) {
                 lastErr = mkErr("lying_size", `${file.path}: ${item.source} Content-Length ${cl} != declared ${size}`);
                 break;
               }

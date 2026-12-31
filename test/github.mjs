@@ -3,6 +3,7 @@
 // raw.githubusercontent.com, and cdn.jsdelivr.net.
 import { readFileSync } from "fs";
 import { createServer } from "http";
+import { gzipSync } from "zlib";
 import { createHash } from "crypto";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -349,6 +350,8 @@ function makeMockGitHub() {
       return;
     }
 
+    // As GitHub does: text is squeezed on the wire and the length named is the squeezed one.
+    if (/\.(js|json|svg|txt)$/.test(req.url.split("?")[0]) && /gzip/.test(req.headers["accept-encoding"] || "")) { const z = gzipSync(buf); res.writeHead(200, { "access-control-allow-origin": "*", "content-type": "text/plain", "content-encoding": "gzip", "content-length": String(z.length) }); return res.end(z); }
     res.writeHead(200, {
       "content-type": ct,
       "content-length": String(buf.length),
