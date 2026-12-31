@@ -9,14 +9,10 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
   const FOLLOW_TAGS = new Set(LT.FOLLOW_TAGS || ["follow", "hub"]);
   const TWO_WAY = { friend: 1, family: 1, chat: 1 };
   const HIDDEN_NOTIFY = { "form.progress": 1, "form.close": 1, "form.remind": 1 };
-  const LIVE_LAW_FREQ = 15;
-  const LIVE_RETRY_MS = [3000, 10000, 30000, 60000];
   const CATCHUP_MS = 15000;
   const CATCHUP_COOL_MS = 5000;
-  const PENDING_PUSH_MAX = 50;
   const TYPING_SEND_MS = 3000;
   const TYPING_SHOW_MS = 5000;
-  const READ_RECEIPT_WRITE_MS = 10000;
   const AUTO_PREVIEW_MAX = 20 * 1024 * 1024;
   const SEND_FILE_MAX = 200 * 1024 * 1024;
   const VOICE_MAX_MS = 60000;
@@ -26,9 +22,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
   const PRESENCE_MS = 15000;
 
   const isThreadTag = (t) => (LT.isThreadTag ? LT.isThreadTag(t) : String(t || "").startsWith("p:"));
-  const threadTag = (pub) => (LT.threadTag ? LT.threadTag(pub) : "p:" + pub);
   const isGroupTag = (t) => String(t || "").startsWith("g-");
-  const groupTagOf = (gid) => "g-" + gid;
   const peopleTags = (tags) => (tags || []).filter((t) => t && !isThreadTag(t));
   const circleTags = (tags) => peopleTags(tags).filter((t) => !isGroupTag(t));
   const normPub = (p) => String(p || "").trim().toLowerCase();
@@ -157,17 +151,10 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     if (PUB_RE.test(t)) return { tid: "", pub: t.toLowerCase() };
     return { tid: t, pub: "" };
   }
-  function randomGid() {
-    const b = new Uint8Array(6);
-    crypto.getRandomValues(b);
-    return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-  }
   function groupRoot(member, gid) {
     const nm = normMember(member);
     return [...PROFILE, nm.tid, nm.pub, "groups", gid];
   }
-  function groupLawTag(gid) { return "E:" + LIVE_LAW_FREQ + ":D:O:" + groupTagOf(gid); }
-  function chatLawTag(pub) { return "E:" + LIVE_LAW_FREQ + ":D:O:" + threadTag(pub); }
   function noticeThread(key) {
     return PUB_RE.test(key) ? "wt-" + key.slice(0, 16) : "wt-g-" + key.slice(0, 8);
   }
@@ -198,14 +185,12 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     const meTid = () => String((kernel.id && kernel.id.traceid) || "");
     const selfPeer = () => ({ traceid: meTid(), pub: mePub() });
     const statePath = () => kernel.appStatePath("worldtalk");
-    const socialPath = (tid, pub) => [...PROFILE, tid || "?", normPub(pub), "social.json"];
     const theirThread = (peer) => [...PROFILE, peer.traceid, normPub(peer.pub), TO, meTid(), mePub()];
     const myThread = (peer) => kernel.trust.chatRoot(normPub(peer.pub), peer.traceid);
 
     let closed = false;
     let stateCache = null;
     let stateQueue = Promise.resolve();
-    let lastStateTs = 0;
     let ownStateWrites = 0;
     let activeKey = "";
 
@@ -213,16 +198,13 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     const timers = new Set();
     const offs = [];
     const rosterMap = new Map();      // pub -> { pub, tid, tags }
-    const socialCache = new Map();    // pub -> { name, avatar, about }
+    const socialCache = new Map();    // pub -> unified profile doc
     const threadCache = new Map();    // key -> { kind, raw: RawMsg[], readTs, loaded }
     const onlineSet = new Set();      // live peer pubs
     const typingUntil = new Map();    // key -> expiry ms
     const lastTypingSent = new Map(); // key -> ms
-    const lastReceiptSent = new Map();// pub -> { ts, at }
-    const lawsEnsured = new Set();    // pub
     const catchUpInflight = new Map();// key -> { gen, p }
     const catchUpAt = new Map();      // key -> ts
-    const pendingPush = new Map();    // pub -> [{ path, tid }]
     const blobCache = new Map();      // pathKey -> objectURL
     const imgInflight = new Map();    // pathKey -> Promise
     const fileInflight = new Map();   // pathKey -> Promise
@@ -260,55 +242,49 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       }, NOTIFY_MS);
     }
 
-    // ---- state (WorldTalk-compatible, unknown-field-preserving, serialised RMW) ----
-    function normState(raw) {
-      const base = asObj(raw);
-      return Object.assign(base, {
-        read: asObj(base.read),
-        blocked: asObj(base.blocked),
-        remarks: asObj(base.remarks),
-        dismissed: asObj(base.dismissed),
-        hiddenMsgs: asObj(base.hiddenMsgs),
-        favorites: Array.isArray(base.favorites) ? base.favorites.slice(-500) : [],
-        pinned: asObj(base.pinned),
-        muted: asObj(base.muted),
-        clearedAt: asObj(base.clearedAt),
-        drafts: asObj(base.drafts),
-        readReceipts: !(base.readReceipts === false),
-        groups: asObj(base.groups),
-        seededMe: !!base.seededMe,
-        remoteSeen: asObj(base.remoteSeen),
-        apps: asObj(base.apps),
-      });
-    }
+    // ---- state (delegated to core social.state / social.setState) ----
     async function readStateFresh() {
-      const j = await kernel.db.resolveJSON(statePath()).catch(() => null);
-      return normState(j);
+      return kernel.call("social.state");
     }
     async function ensureState() {
       if (!stateCache) stateCache = await readStateFresh();
       return stateCache;
     }
+    async function syncState() {
+      stateCache = await readStateFresh();
+      peopleDirty = true;
+      return stateCache;
+    }
     function mutateState(mutator) {
       const run = stateQueue.then(async () => {
-        if (closed) return stateCache || normState(null);
+        if (closed) return stateCache || (await readStateFresh());
         const st = await readStateFresh();
+        const before = JSON.parse(JSON.stringify(st));
         const res = await mutator(st);
         if (res === false) {
           stateCache = st;
           return st;
         }
-        const claimTs = Math.max(Date.now(), lastStateTs + 1);
-        lastStateTs = claimTs;
+        const patch = {};
+        let changed = false;
+        for (const k of Object.keys(st)) {
+          if (JSON.stringify(st[k]) !== JSON.stringify(before[k])) {
+            patch[k] = st[k];
+            changed = true;
+          }
+        }
+        if (!changed) {
+          stateCache = st;
+          return st;
+        }
         ownStateWrites++;
         try {
-          await kernel.db.writeJSON(statePath(), st, null, { claimTs });
+          stateCache = await kernel.call("social.setState", patch);
         } finally {
           ownStateWrites--;
         }
-        stateCache = st;
         peopleDirty = true;
-        return st;
+        return stateCache;
       });
       stateQueue = run.catch(() => {});
       return run;
@@ -326,16 +302,12 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       return isBlocked(st, p) || isAppOff(st, "talk", p);
     }
 
-    // ---- social profiles ----
-    const CARD = ["work", "place", "langs", "link"];
+    // ---- social profiles (delegated to core social.profile / social.setProfile) ----
     async function loadSocial(tid, pub, force) {
       const key = normPub(pub);
-      if (!PUB_RE.test(key)) return { name: "", avatar: null, about: "" };
+      if (!PUB_RE.test(key)) return { name: "", avatar: null, about: "", work: "", place: "", langs: "", link: "" };
       if (!force && socialCache.has(key)) return socialCache.get(key);
-      const j = await kernel.db.resolveJSON(socialPath(tid, key)).catch(() => null);
-      const row = j && typeof j === "object"
-        ? { name: String(j.name || "").trim().slice(0, 80), avatar: j.avatar || null, about: String(j.about || "").trim().slice(0, 140), ...Object.fromEntries(CARD.map((k) => [k, String(j[k] || "").trim().slice(0, 200)])) }
-        : { name: "", avatar: null, about: "" };
+      const row = await kernel.call("social.profile", { pub: key, tid: tid || "" }).catch(() => ({ name: "", avatar: null, about: "", work: "", place: "", langs: "", link: "" }));
       socialCache.set(key, row);
       return row;
     }
@@ -368,22 +340,11 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       return { pub: p, traceid: String((info && info.traceid) || "") };
     }
 
-    // ---- path laws, catch-up & live delivery ----
-    async function ensurePathLaw(path, raw) {
-      const scope = await kernel.trust.pathTagsFor(path).catch(() => null);
-      const tags = scope && !scope.cut && scope.at === path.join("\n") ? (scope.tags || []) : [];
-      if (tags.length === 1 && tags[0].raw === raw) return false;
-      await kernel.trust.setPathTags(path, [raw]);
-      return true;
-    }
+    // ---- path laws, catch-up & live delivery (delegated to core social.*) ----
     async function ensureChatLaws(peer) {
       const pub = normPub(peer && peer.pub);
-      if (!PUB_RE.test(pub) || !peer.traceid || pub === mePub() || lawsEnsured.has(pub)) return;
-      const raw = chatLawTag(pub);
-      const a = await ensurePathLaw(await myThread(peer), raw).catch(() => false);
-      const b = await ensurePathLaw(theirThread(peer), raw).catch(() => false);
-      lawsEnsured.add(pub);
-      if (a || b) await kernel.call("net.refresh").catch(() => {});
+      if (!PUB_RE.test(pub) || !peer.traceid || pub === mePub()) return;
+      await kernel.call("social.ensureLaws", { pub, tid: peer.traceid }).catch(() => {});
     }
     async function pullNow(path, track) {
       if (track) track.push(path);
@@ -393,68 +354,6 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       for (const path of paths) {
         await kernel.call("net.clearNeed", [path]).catch(() => {});
       }
-    }
-    function queuePendingPush(pub, fullPath, tid) {
-      const p = normPub(pub);
-      if (!PUB_RE.test(p) || p === mePub()) return;
-      let q = pendingPush.get(p);
-      if (!q) { q = []; pendingPush.set(p, q); }
-      const pk = pathKey(fullPath);
-      if (q.some((x) => x.pk === pk)) return;
-      q.push({ pk, path: fullPath.slice(), tid: tid || "" });
-      if (q.length > PENDING_PUSH_MAX) q.shift();
-    }
-    async function flushPendingPush(pub) {
-      const p = normPub(pub);
-      const q = pendingPush.get(p);
-      if (!q || !q.length) return;
-      const items = q.slice();
-      const rest = [];
-      for (const item of items) {
-        if (closed) return;
-        const ok = await kernel.pushClaim(item.path, { pub: p, tid: item.tid }).catch(() => false);
-        if (!ok) rest.push(item);
-      }
-      if (rest.length) pendingPush.set(p, rest);
-      else pendingPush.delete(p);
-    }
-    function retryLivePush(fullPath, members) {
-      const my = mePub();
-      const targets = (members || []).map(normMember).filter((m) => PUB_RE.test(m.pub) && m.pub !== my);
-      if (!targets.length) return;
-      for (const ms of LIVE_RETRY_MS) {
-        addTimer(async () => {
-          for (const m of targets) {
-            if (closed) return;
-            await kernel.pushClaim(fullPath, { pub: m.pub, tid: m.tid }).catch(() => {});
-          }
-        }, ms);
-      }
-    }
-    async function postLive(path, text, pub, opts) {
-      const p = normPub(pub);
-      const tid = path[path.length - 1] === p ? path[path.length - 2] : "";
-      const targetPeer = p === mePub() ? null : { pub: p, tid };
-      const r = await kernel.post(path, text, targetPeer);
-      const fullPath = [...path, r.msgId];
-      if (targetPeer && !r.delivered) queuePendingPush(p, fullPath, tid);
-      if (opts && opts.retry && targetPeer) retryLivePush(fullPath, [targetPeer]);
-      return r;
-    }
-    async function postGroupLive(path, text, members, opts) {
-      const r = await kernel.post(path, text, null);
-      const fullPath = [...path, r.msgId];
-      const my = mePub();
-      for (const m of (members || []).map(normMember)) {
-        if (!m.pub || m.pub === my) continue;
-        kernel.pushClaim(fullPath, { pub: m.pub, tid: m.tid }).then((ok) => {
-          if (!ok && !closed) queuePendingPush(m.pub, fullPath, m.tid);
-        }).catch(() => {
-          if (!closed) queuePendingPush(m.pub, fullPath, m.tid);
-        });
-      }
-      if (opts && opts.retry) retryLivePush(fullPath, members);
-      return r;
     }
 
     /** Non-blocking catch-up (reach + one-shot pull, bounded 15s) when a talk opens or peer returns. */
@@ -479,7 +378,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
           for (const m of members) {
             if (closed || !m.pub || m.pub === my) continue;
             if (typeof kernel.reach === "function") await kernel.reach(m.pub, m.tid, 8000).catch(() => {});
-            await flushPendingPush(m.pub).catch(() => {});
+            await kernel.call("social.ensureLaws", { pub: m.pub, tid: m.tid }).catch(() => {});
             await pullNow(groupRoot(m, k), activeNeeds);
           }
           if (!closed) await pullNow(groupRoot({ tid: meTid(), pub: my }, k), activeNeeds);
@@ -491,7 +390,6 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         if (!peer.traceid || closed) return;
         await ensureChatLaws(peer);
         if (typeof kernel.reach === "function") await kernel.reach(pub, peer.traceid, 8000).catch(() => {});
-        await flushPendingPush(pub).catch(() => {});
         await pullNow(theirThread(peer), activeNeeds);
         await pullNow(await myThread(peer), activeNeeds);
       })().catch(() => {});
@@ -626,129 +524,35 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       return "";
     }
 
-    // ---- groups ----
-    async function readGroupMeta(owner, gid) {
-      return kernel.db.resolveJSON([...groupRoot(normMember(owner), gid), "meta"]).catch(() => null);
-    }
-    async function linkGroupTag(m, G) {
-      const cur = peopleTags(await kernel.call("people.tagsOf", m.pub).catch(() => []));
-      if (cur.includes(G)) return;
-      await kernel.call("people.link", [m.tid, m.pub, G]).catch(() => {});
-    }
-    async function unlinkGroupTag(m, G) {
-      const nm = normMember(m);
-      if (!nm.pub || nm.pub === mePub()) return;
-      const tags = peopleTags(await kernel.call("people.tagsOf", nm.pub).catch(() => []));
-      if (!tags.includes(G)) return;
-      const rest = tags.filter((t) => t !== G);
-      await kernel.call("people.set", [nm.tid, nm.pub, rest]).catch(() => {});
-    }
+    // ---- groups (delegated to core social.group*) ----
     async function joinGroupMeta(meta) {
-      const gid = String((meta && meta.gid) || "").trim();
-      if (!gid) throw new Error("bad group meta");
-      const G = groupTagOf(gid);
-      const my = mePub();
-      const members = (meta.members || []).map(normMember).filter((m) => PUB_RE.test(m.pub));
-      for (const m of members) {
-        if (m.pub === my) continue;
-        await linkGroupTag(m, G);
-      }
-      for (const m of members) {
-        await ensurePathLaw(groupRoot(m, gid), groupLawTag(gid)).catch(() => {});
-      }
-      await mutateState((st) => {
-        st.groups[gid] = {
-          name: String(meta.name || "Group"),
-          owner: normMember(meta.owner || {}),
-          members,
-          joinedAt: st.groups[gid] && st.groups[gid].joinedAt ? st.groups[gid].joinedAt : Date.now(),
-          metaV: Number(meta.v) || 0,
-          metaTs: Number(meta.ts) || 0,
-        };
-      });
-      await loadGroupThread(gid, true);
-      peopleDirty = true;
+      const r = await kernel.call("social.groupJoin", { meta });
+      await syncState();
+      await loadGroupThread(r.gid, true);
     }
     async function reconcileGroupFromOwner(gid) {
-      const st = await ensureState();
-      const local = st.groups[gid];
-      if (!local || !local.owner || !local.owner.pub) return;
-      const meta = await readGroupMeta(local.owner, gid);
-      if (!meta || !Array.isArray(meta.members)) return;
-      // Ignore stale owner meta older than the ginv we just joined; pull the newer copy instead.
-      const mv = Number(meta.v) || 0, mt = Number(meta.ts) || 0;
-      const lv = Number(local.metaV) || 0, lt = Number(local.metaTs) || 0;
-      if ((lv && mv < lv) || (lt && mt && mt < lt)) {
-        const mp = [...groupRoot(local.owner, gid), "meta"];
-        void pullNow(mp).then(() => addTimer(() => { void clearNeeds([mp]); }, 1200));
+      const r = await kernel.call("social.groupReconcile", { gid }).catch(() => null);
+      if (!r) return;
+      if (r.stale) {
+        const st = await ensureState();
+        const g = st.groups[gid];
+        if (g && g.owner) {
+          const mp = [...groupRoot(g.owner, gid), "meta"];
+          void pullNow(mp).then(() => addTimer(() => { void clearNeeds([mp]); }, 1200));
+        }
         return;
       }
-      const G = groupTagOf(gid);
-      const my = mePub();
-      const newMembers = meta.members.map(normMember).filter((m) => PUB_RE.test(m.pub));
-      const newMap = new Map(newMembers.map((m) => [m.pub, m]));
-      // Removed by the group owner: drop local membership without touching real contact tags.
-      if (!newMap.has(my)) {
-        for (const m of local.members || []) await unlinkGroupTag(m, G);
-        await kernel.trust.setPathTags(groupRoot({ tid: meTid(), pub: my }, gid), []).catch(() => {});
-        await mutateState((s) => { delete s.groups[gid]; });
-        threadCache.delete(gid);
-        peopleDirty = true;
-        notifySoon();
-        return;
-      }
-      const oldMap = new Map((local.members || []).map((m) => [normMember(m).pub, normMember(m)]));
-      for (const m of newMembers) {
-        if (m.pub === my) continue;
-        if (!oldMap.has(m.pub)) await linkGroupTag(m, G);
-        await ensurePathLaw(groupRoot(m, gid), groupLawTag(gid)).catch(() => {});
-      }
-      for (const m of local.members || []) {
-        const nm = normMember(m);
-        if (!newMap.has(nm.pub) && nm.pub !== my) await unlinkGroupTag(nm, G);
-      }
-      const next = Object.assign({}, local, {
-        name: String(meta.name || local.name),
-        owner: normMember(meta.owner || local.owner),
-        members: newMembers,
-        metaV: Math.max(lv, mv),
-        metaTs: Math.max(lt, mt),
-      });
-      if (JSON.stringify(next) === JSON.stringify(local)) return;
-      await mutateState((s) => { s.groups[gid] = next; });
-      await loadGroupThread(gid, true);
+      if (!r.changed) return;
+      await syncState();
+      if (r.removed) threadCache.delete(gid);
+      else await loadGroupThread(gid, true);
       notifySoon();
     }
     async function leaveGroup(gid) {
-      const st = await ensureState();
-      const g = st.groups[gid];
-      if (!g) return false;
-      const G = groupTagOf(gid);
-      const me = { tid: meTid(), pub: mePub() };
-      const isOwner = !!(g.owner && normPub(g.owner.pub) === me.pub);
-      // Owner leaving updates their meta to exclude themselves so remaining members stay in sync
-      // without pointing to a non-existent new owner meta (group remains usable but edit-frozen).
-      if (isOwner) {
-        const meta = await readGroupMeta(me, gid).catch(() => null);
-        const remaining = (g.members || []).map(normMember).filter((m) => m.pub && m.pub !== me.pub);
-        const nextMeta = Object.assign({}, meta || {}, {
-          gid,
-          name: g.name,
-          owner: me,
-          members: remaining,
-          v: ((meta && meta.v) || 1) + 1,
-          ts: Date.now(),
-        });
-        await kernel.db.writeJSON([...groupRoot(me, gid), "meta"], nextMeta).catch(() => {});
-      }
-      try {
-        await postGroupLive(groupRoot(me, gid), JSON.stringify({ wt: "gleave", gid }), g.members);
-      } catch {}
-      for (const m of g.members || []) await unlinkGroupTag(m, G);
-      await kernel.trust.setPathTags(groupRoot(me, gid), []).catch(() => {});
-      await mutateState((s) => { delete s.groups[gid]; });
+      const r = await kernel.call("social.groupLeave", { gid });
+      if (!r || !r.ok) return false;
+      await syncState();
       threadCache.delete(gid);
-      peopleDirty = true;
       notifySoon();
       return true;
     }
@@ -1434,7 +1238,6 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
           peopleDirty = true;
           notifySoon();
         }
-        flushPendingPush(pub).catch(() => {});
         if (rosterMap.has(pub) && !isBlocked(stateCache, pub)) {
           void catchUpThread(pub, true);
         }
@@ -1442,11 +1245,22 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       offs.push(kernel.on("key", () => scheduleRosterRefresh()));
       offs.push(kernel.on("bond", () => scheduleInboxRefresh()));
       offs.push(kernel.on("action", (ev) => { if (ev && ev.t === "card") kernel.call("action.take", { id: ev.id }).then((c) => (c && c.to.gid ? postBody(c.to.gid, c.body) : null)).catch(() => {}); }));
+      offs.push(kernel.on("social", (ev) => {
+        if (ev && ev.t === "profile") {
+          socialCache.delete(ev.pub || mePub());
+          peopleDirty = true;
+          notifySoon();
+          return;
+        }
+        if (ev && ev.t === "send") return;
+        stateCache = null;
+        peopleDirty = true;
+        readStateFresh().then((s) => { if (!closed) { stateCache = s; peopleDirty = true; notifySoon(); } }).catch(() => {});
+      }));
       offs.push(kernel.on("identity", () => {
         stateCache = null;
         threadCache.clear();
         socialCache.clear();
-        lawsEnsured.clear();
         peopleDirty = true;
         initialLoad().then(notifySoon).catch(() => {});
       }));
@@ -1509,28 +1323,24 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
     async function postBody(key, body, opts) {
       const k = String(key || "").trim();
       const st = await ensureState();
-      if (st.groups[k]) {
-        const g = st.groups[k];
-        const me = { tid: meTid(), pub: mePub() };
-        const r = await postGroupLive(groupRoot(me, k), body, g.members, { retry: true });
-        const ts = Number(String(r.msgId || "").slice(0, 14)) || Date.now();
-        const entry = threadCache.get(k) || { kind: "group", raw: [], readTs: 0, loaded: true };
-        threadCache.set(k, entry);
-        upsertRawMsg(entry, { id: r.msgId, from: me.tid, text: body, ts, dir: "out", sender: me });
-        peopleDirty = true;
-        notifySoon();
-        return r;
+      const isGroup = !!st.groups[k];
+      let r, tkey;
+      if (isGroup) {
+        tkey = k;
+        r = await kernel.call("social.send", { gid: k, text: body, raw: true, retry: true });
+      } else {
+        const pub = normPub(k);
+        if (!PUB_RE.test(pub)) throw new Error("unknown thread: " + key);
+        const peer = await resolvePeer(pub);
+        if (!peer.traceid) throw new Error("missing contact address");
+        tkey = pub;
+        r = await kernel.call("social.send", { to: { pub, tid: peer.traceid }, text: body, raw: true, retry: !!(opts && opts.retry) });
       }
-      const pub = normPub(k);
-      if (!PUB_RE.test(pub)) throw new Error("unknown thread: " + key);
-      const peer = await resolvePeer(pub);
-      if (!peer.traceid) throw new Error("missing contact address");
-      if (pub !== mePub()) await ensureChatLaws(peer);
-      const r = await postLive(await myThread(peer), body, pub, opts);
-      const ts = Number(String(r.msgId || "").slice(0, 14)) || Date.now();
-      const entry = threadCache.get(pub) || { kind: pub === mePub() ? "me" : "dm", raw: [], readTs: 0, loaded: true };
-      threadCache.set(pub, entry);
-      upsertRawMsg(entry, { id: r.msgId, from: meTid(), text: body, ts, dir: "out", sender: { pub: mePub(), tid: meTid() } });
+      const me = { tid: meTid(), pub: mePub() };
+      const ts = Number(String((r && r.msgId) || "").slice(0, 14)) || Date.now();
+      const entry = threadCache.get(tkey) || { kind: isGroup ? "group" : (tkey === me.pub ? "me" : "dm"), raw: [], readTs: 0, loaded: true };
+      threadCache.set(tkey, entry);
+      upsertRawMsg(entry, { id: r.msgId, from: me.tid, text: body, ts, dir: "out", sender: me });
       peopleDirty = true;
       notifySoon();
       return r;
@@ -1573,6 +1383,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       },
 
       async counts() {
+        await ensureState();
         const ppl = peopleDirty || !peopleCache ? buildPeopleSync() : peopleCache;
         let unread = 0;
         for (const p of ppl) if (!p.muted && p.unread > 0) unread += p.unread;
@@ -1583,9 +1394,9 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       },
 
       async people(opts) {
+        const st = await ensureState();
         const list = peopleDirty || !peopleCache ? buildPeopleSync() : peopleCache;
         if (opts && opts.includeBlocked) {
-          const st = await ensureState();
           return list.concat(buildBlockedRows(st));
         }
         return list.slice();
@@ -1720,25 +1531,11 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         let maxIn = 0;
         for (const m of vis) if (m.dir === "in" && m.ts > maxIn) maxIn = m.ts;
         if (!maxIn) return;
-        const prev = (st.read && st.read[tkey]) || 0;
-        if (maxIn > prev) {
-          await mutateState((s) => {
-            if (maxIn <= (s.read[tkey] || 0)) return false;
-            s.read[tkey] = maxIn;
-          });
-          kernel.call("notify.readThread", noticeThread(tkey)).catch(() => {});
+        const peer = !isGroup && tkey !== mePub() ? await resolvePeer(tkey) : null;
+        const res = await kernel.call("social.markRead", { key: tkey, tid: peer && peer.traceid, ts: maxIn, receipt: true });
+        if (res && res.updated) {
+          await syncState();
           notifySoon();
-        }
-        if (!isGroup && tkey !== mePub() && st.readReceipts) {
-          const last = lastReceiptSent.get(tkey) || { ts: 0, at: 0 };
-          const now = Date.now();
-          if (maxIn > last.ts && now - last.at >= READ_RECEIPT_WRITE_MS) {
-            const peer = await resolvePeer(tkey);
-            if (peer.traceid) {
-              lastReceiptSent.set(tkey, { ts: maxIn, at: now });
-              await kernel.db.writeJSON([...(await myThread(peer)), "read"], { ts: maxIn }).catch(() => {});
-            }
-          }
         }
       },
 
@@ -2065,93 +1862,37 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       },
 
       async group(name, pubs) {
-        const my = mePub();
-        const me = { tid: meTid(), pub: my };
-        const picked = [];
-        const seen = new Set([my]);
+        const members = [];
         for (const rawPub of pubs || []) {
           const p = normPub(rawPub);
-          if (!PUB_RE.test(p) || seen.has(p)) continue;
+          if (!PUB_RE.test(p)) continue;
           const peer = await resolvePeer(p);
-          if (!peer.traceid) continue;
-          seen.add(p);
-          picked.push({ tid: peer.traceid, pub: p });
+          if (peer.traceid) members.push({ tid: peer.traceid, pub: p });
         }
-        const gid = randomGid();
-        const gname = String(name || "").trim() || zh("Group", "群組", "群组");
-        const members = [me, ...picked];
-        const meta = { gid, name: gname, owner: me, members, v: 1, ts: Date.now() };
-        await kernel.db.writeJSON([...groupRoot(me, gid), "meta"], meta);
-        await joinGroupMeta(meta);
-        const inv = JSON.stringify({ wt: "ginv", gid, name: gname, owner: me, members });
-        for (const m of picked) {
-          const peer = { pub: m.pub, traceid: m.tid };
-          await ensureChatLaws(peer);
-          await postLive(await myThread(peer), inv, m.pub, { retry: true }).catch(() => {});
-        }
-        peopleDirty = true;
+        const g = await kernel.call("social.groupCreate", { name: String(name || "").trim() || zh("Group", "群組", "群组"), members });
+        await syncState();
+        await loadGroupThread(g.gid, true);
         notifySoon();
-        return gid;
+        return g.gid;
       },
 
       async edit(gid, patch) {
         const k = String(gid || "").trim();
-        const st = await ensureState();
-        const g = st.groups[k];
-        if (!g) throw new Error("group not found");
-        const my = mePub();
-        if (!g.owner || normPub(g.owner.pub) !== my) throw new Error("only the group owner can edit");
-        const me = { tid: meTid(), pub: my };
-        const prevMeta = await readGroupMeta(me, k);
-        const oldMembers = (prevMeta && Array.isArray(prevMeta.members) ? prevMeta.members : g.members || []).map(normMember);
-        const oldByPub = new Map(oldMembers.map((m) => [m.pub, m]));
-        const nextName = patch && patch.name != null && String(patch.name).trim()
-          ? String(patch.name).trim().slice(0, 80)
-          : String(g.name || zh("Group", "群組", "群组"));
-
-        const rmSet = new Set((patch && Array.isArray(patch.remove) ? patch.remove : []).map(normPub).filter((p) => p && p !== my));
-        const removed = oldMembers.filter((m) => rmSet.has(m.pub));
-        const nextMembers = oldMembers.filter((m) => !rmSet.has(m.pub));
-        const curSet = new Set(nextMembers.map((m) => m.pub));
-        const added = [];
+        const add = [];
         for (const rawPub of (patch && Array.isArray(patch.add) ? patch.add : [])) {
           const p = normPub(rawPub);
-          if (!PUB_RE.test(p) || curSet.has(p)) continue;
+          if (!PUB_RE.test(p)) continue;
           const peer = await resolvePeer(p);
-          if (!peer.traceid) continue;
-          const nm = { tid: peer.traceid, pub: p };
-          nextMembers.push(nm);
-          curSet.add(p);
-          added.push(nm);
+          if (peer.traceid) add.push({ tid: peer.traceid, pub: p });
         }
-
-        const nextMeta = Object.assign({}, prevMeta || {}, {
+        const nextMeta = await kernel.call("social.groupEdit", {
           gid: k,
-          name: nextName,
-          owner: me,
-          members: nextMembers,
-          v: ((prevMeta && prevMeta.v) || 1) + 1,
-          ts: Date.now(),
+          name: patch && patch.name != null ? patch.name : undefined,
+          add,
+          remove: patch && Array.isArray(patch.remove) ? patch.remove : undefined,
         });
-        const metaPath = [...groupRoot(me, k), "meta"];
-        await kernel.db.writeJSON(metaPath, nextMeta);
-        for (const m of added) {
-          const peer = { pub: m.pub, traceid: m.tid };
-          await ensureChatLaws(peer);
-          const inv = JSON.stringify({ wt: "ginv", gid: k, name: nextName, owner: me, members: nextMembers, v: nextMeta.v, ts: nextMeta.ts });
-          await postLive(await myThread(peer), inv, m.pub, { retry: true }).catch(() => {});
-        }
-        const union = [...new Map([...oldByPub.entries(), ...nextMembers.map((m) => [m.pub, m])]).values()];
-        for (const m of union) {
-          if (m.pub && m.pub !== my) kernel.pushClaim(metaPath, { pub: m.pub, tid: m.tid }).catch(() => {});
-        }
-        const gupd = nextName !== g.name ? JSON.stringify({ wt: "gupd", gid: k, name: nextName }) : JSON.stringify({ wt: "gupd", gid: k });
-        await postGroupLive(groupRoot(me, k), gupd, union, { retry: true });
-        await joinGroupMeta(nextMeta);
-        const G = groupTagOf(k);
-        for (const m of removed) await unlinkGroupTag(m, G);
-        await reconcileGroupFromOwner(k).catch(() => {});
-        peopleDirty = true;
+        await syncState();
+        await loadGroupThread(k, true);
         notifySoon();
         return nextMeta;
       },
@@ -2202,34 +1943,27 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         if (!PUB_RE.test(p) || p === mePub()) throw new Error("bad pub");
         if (!APP_ID_RE.test(appId)) throw new Error("bad app id");
         const enable = !!on;
-        let legacyBlock = null;
+        const st0 = await ensureState();
+        const legacyBlock = appId === "talk" && enable && st0.blocked && st0.blocked[p] ? st0.blocked[p] : null;
+        if (legacyBlock) {
+          await kernel.call("social.block", { pub: p, tid: legacyBlock.tid || (await resolvePeer(p)).traceid, on: false });
+          await syncState();
+          await refreshRoster();
+          await refreshTags();
+          notifySoon();
+          return;
+        }
         // Device-scoped per-app switch in state.apps only: never calls people.set([]) or net.deny.
-        // Turning 'talk' back on for a legacy WorldTalk block clears that block and calls net.allow.
         await mutateState((s) => {
           if (!s.apps || typeof s.apps !== "object" || Array.isArray(s.apps)) s.apps = {};
           if (!s.apps[appId] || typeof s.apps[appId] !== "object" || Array.isArray(s.apps[appId])) s.apps[appId] = {};
           if (enable) {
             delete s.apps[appId][p];
             if (!Object.keys(s.apps[appId]).length) delete s.apps[appId];
-            if (appId === "talk" && s.blocked && s.blocked[p]) {
-              legacyBlock = s.blocked[p];
-              delete s.blocked[p];
-            }
           } else {
             s.apps[appId][p] = false;
           }
         });
-        if (appId === "talk" && enable && legacyBlock) {
-          await kernel.call("net.allow", [p]).catch(() => {});
-          const cur = circleTags(await kernel.call("people.tagsOf", p).catch(() => []));
-          const tid = String((legacyBlock && legacyBlock.tid) || (await resolvePeer(p)).traceid || "");
-          if (!cur.length && tid) {
-            await kernel.call("people.link", [tid, p, "chat"]).catch(() => {});
-            await ensureChatLaws({ pub: p, traceid: tid });
-          }
-          await refreshRoster();
-          await refreshTags();
-        }
         if (appId === "talk" && !enable) {
           typingUntil.delete(p);
           kernel.call("notify.readThread", noticeThread(p)).catch(() => {});
@@ -2241,19 +1975,8 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       async flag(key, name, on) {
         const k = String(key || "").trim();
         if (name !== "pin" && name !== "mute") throw new Error("unknown flag: " + name);
-        const st = await ensureState();
-        const tkey = st.groups[k] ? k : normPub(k);
-        const enable = !!on;
-        await mutateState((s) => {
-          if (name === "pin") {
-            if (enable) s.pinned[tkey] = Date.now();
-            else delete s.pinned[tkey];
-          } else {
-            if (enable) s.muted[tkey] = 1;
-            else delete s.muted[tkey];
-          }
-        });
-        peopleDirty = true;
+        await kernel.call(name === "pin" ? "social.pin" : "social.mute", { key: k, on: !!on });
+        await syncState();
         notifySoon();
       },
 
@@ -2275,19 +1998,11 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       },
 
       async saveMe(patch) {
-        const my = mePub(), myT = meTid();
-        const p = socialPath(myT, my);
-        const cur = asObj(await kernel.db.resolveJSON(p).catch(() => null));
-        const next = Object.assign({}, cur, { ts: Date.now() });
-        if (patch && patch.name != null) next.name = String(patch.name).trim().slice(0, 80);
-        if (patch && patch.about != null) next.about = String(patch.about).trim().slice(0, 140);
-        for (const k of CARD) if (patch && patch[k] != null) next[k] = String(patch[k]).trim().slice(0, 200);
-        if (patch && patch.avatar !== undefined) next.avatar = /^data:image\//.test(patch.avatar || "") ? patch.avatar : null;
-        await kernel.db.writeJSON(p, next);
-        await loadSocial(myT, my, true);
+        const next = await kernel.call("social.setProfile", patch || {});
+        socialCache.set(mePub(), next);
         peopleDirty = true;
         notifySoon();
-        return { pub: my, tid: myT, name: next.name || myT, about: next.about || "" };
+        return Object.assign({}, next, { name: next.name || meTid(), about: next.about || "" });
       },
     };
 

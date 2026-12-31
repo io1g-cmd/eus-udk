@@ -24,6 +24,13 @@
   const SLICE_GAP_MS = 12;
   const LATER_MAX = 512;
   const HOLD_MAX = 256;
+  const RETRY_MS = 1000;
+  const BRIDGE_RETRY_MS = 2500;
+  const RETRY_MAX_MS = 4500;
+  const RETRY_MAX_TRIES = 8;
+  const UNACKED_MAX = 256;
+  const ACK_COALESCE_MS = 80;
+  const PKG_SEG_RE = /(^|\n)\.pkg(\n|$)/;
 
   class Live {
     constructor(port) {
@@ -41,6 +48,13 @@
       this._busy = new Map();    // verification under way: promise → peer pub
       this._hold = new Map();    // link → { peer, at, q: Map(path \0 pub → item) }, sent on a slower beat
       this._holdT = null;
+      this._unacked = new Map(); // lk → Map(sig → { item, attempts, nextAt })
+      this._retryT = null;
+      this._retryRun = false;
+      this._acks = new Set();    // peers that have ever said "got it"; an older one never does and is not asked eight times
+      this._ackQ = new Map();    // lk → { peer, sigs: Set<sig>, timer }
+      this._peerSeq = new Map(); // lk → { epoch, seq }
+      this._bootSeq = (this.k.ledger && this.k.ledger._seq) | 0;
       this._unwatch = null;
       if (this.k.db && this.k.db.watch) {
         this._unwatch = this.k.db.watch("", (path, pub, rec) => this._onLedger(path, pub, rec));
@@ -63,9 +77,11 @@
     }
 
     stop() {
-      clearTimeout(this._laterT); clearTimeout(this._holdT);
-      this._laterT = this._holdT = null;
-      this._later = []; this._hold.clear();
+      clearTimeout(this._laterT); clearTimeout(this._holdT); clearTimeout(this._retryT);
+      this._laterT = this._holdT = this._retryT = null;
+      for (const a of this._ackQ.values()) clearTimeout(a.timer);
+      this._ackQ.clear();
+      this._later = []; this._hold.clear(); this._unacked.clear();
       if (this._timer) { clearTimeout(this._timer); this._timer = null; }
       if (this._unwatch) { this._unwatch(); this._unwatch = null; }
     }
@@ -102,8 +118,24 @@
     }
 
     _authedPeers() {
-      if (this.k.p2p && typeof this.k.p2p.authedPeers === "function") return this.k.p2p.authedPeers();
-      return [...((this.k.p2p && this.k.p2p.byPub) ? this.k.p2p.byPub.values() : [])].filter((p) => p && p.authed && p.pub);
+      const me = this.k.id.pubHex;
+      const raw = (this.k.p2p && typeof this.k.p2p.authedPeers === "function")
+        ? this.k.p2p.authedPeers()
+        : [...((this.k.p2p && this.k.p2p.byPub) ? this.k.p2p.byPub.values() : [])].filter((p) => p && p.authed && p.pub);
+      const byLk = new Map();
+      for (const p of raw) {
+        if (!p || !p.authed || !p.pub) continue;
+        const lk = this._linkKey(p);
+        if (p.pub !== me && this.k.p2p && this.k.p2p.byPub) {
+          const canon = this.k.p2p.byPub.get(p.pub);
+          if (canon && canon.authed && canon.dc && canon.dc.readyState === "open") {
+            byLk.set(lk, canon);
+            continue;
+          }
+        }
+        if (!byLk.has(lk)) byLk.set(lk, p);
+      }
+      return [...byLk.values()];
     }
 
     /** A claim we just merged. Relay once, one hop further, never back to the source. */
@@ -206,6 +238,8 @@
 
     async _body(claim) {
       if (!claim.hash) return null;
+      // Static package assets (.pkg/**) are fetched on demand via net.need / port.want; never flood live pipes with them.
+      if (PKG_SEG_RE.test(String(claim.path || ""))) return null;
       const b = await this.k.blobs.get(claim.hash).catch(() => null);
       if (!b || b.length > INLINE_MAX) return null;
       return b;
@@ -268,8 +302,12 @@
       hits.sort((a, b) => b.r - a.r);
       const chosen = hits.slice(0, FANOUT).map((h) => h.peer);
       const rest = new Set(hits.slice(FANOUT).map((h) => this._linkKey(h.peer)));
+      // Dynamic claims (events, keys, votes, messages) always leave ahead of bulk .pkg catalog claims.
+      const ordered = items.length > 1
+        ? items.slice().sort((a, b) => (PKG_SEG_RE.test(String(a.claim.path || "")) ? 1 : 0) - (PKG_SEG_RE.test(String(b.claim.path || "")) ? 1 : 0))
+        : items;
       const byPeer = new Map();
-      for (const it of items) {
+      for (const it of ordered) {
         if (!it.bodyChecked) {
           it.body = await this._body(it.claim);
           it.bodyChecked = true;
@@ -294,8 +332,13 @@
           const g = this.port._groups && this.port._groups();
           if (g && typeof g.liveSendRate === "function") rate = Math.min(g.liveSendRate(peer.pub, this.advertise()), their);
           if (rate > 0 && this.port.pace) rate = Math.max(1, Math.floor(rate * LT.Pace.share(this._w(peer.pub, it.claim.path))));
-          if (rate <= 0 || !this._take(lk, rate)) {
+          if (rate <= 0) {
             this.port.stats.liveSkipped++;
+            continue;
+          }
+          if (!this._take(lk, rate)) {
+            this.port.stats.liveSkipped++;
+            this._trackUnacked(lk, it, RETRY_MS);
             continue;
           }
           let list = byPeer.get(peer);
@@ -311,21 +354,203 @@
       for (const [peer, list] of byPeer) this._emit(peer, list);
     }
 
+    _trackUnacked(lk, it, delayMs = RETRY_MS) {
+      if (!lk || !it || !it.claim || !it.claim.sig) return;
+      // Static .pkg catalog endorsements catch up via Port catalog rounds; never clog live retries with them.
+      if (PKG_SEG_RE.test(String(it.claim.path || ""))) return;
+      let map = this._unacked.get(lk);
+      if (!map) { map = new Map(); this._unacked.set(lk, map); }
+      const sig = it.claim.sig;
+      const prev = map.get(sig);
+      if (prev) {
+        prev.item = it;
+        if (delayMs === 0) prev.nextAt = 0;
+      } else {
+        map.set(sig, { item: it, attempts: 0, nextAt: U.now() + delayMs });
+        while (map.size > UNACKED_MAX) map.delete(map.keys().next().value);
+      }
+      this._armRetry();
+    }
+
+    _armRetry(msOverride) {
+      if (this._retryRun || !this._unacked.size) return;
+      const now = U.now();
+      let earliest = Infinity;
+      for (const map of this._unacked.values()) {
+        for (const rec of map.values()) {
+          if (rec.nextAt < earliest) earliest = rec.nextAt;
+        }
+      }
+      if (!Number.isFinite(earliest)) return;
+      const wait = msOverride != null ? msOverride : Math.max(50, earliest - now);
+      if (this._retryT) {
+        if (wait > 50) return;
+        clearTimeout(this._retryT);
+      }
+      this._retryT = setTimeout(() => {
+        this._retryT = null;
+        this._flushRetries().catch((e) => this.port._log("live retry: " + (e && e.message)));
+      }, wait);
+    }
+
+    async _flushRetries() {
+      if (this._retryRun) return;
+      this._retryRun = true;
+      try {
+        const now = U.now();
+        const me = this.k.id.pubHex;
+        const selfOn = !!(this.port._selfMeshOn && this.port._selfMeshOn());
+        const byLk = new Map();
+        for (const p of this._authedPeers()) {
+          if (!p || !p.authed || !p.pub) continue;
+          if (p.pub === me && !selfOn) continue;
+          byLk.set(this._linkKey(p), p);
+        }
+        for (const [lk, map] of [...this._unacked]) {
+          const peer = byLk.get(lk);
+          if (!peer || !peer.authed || (peer.dc && peer.dc.readyState !== "open")) {
+            // Own-device links get fresh sids on reconnect and catch up via Port._onSelfPeer; drop dead self links.
+            if (lk.startsWith(me + "#")) this._unacked.delete(lk);
+            continue;
+          }
+          const isSelf = peer.pub === me;
+          let their = this._their(peer.pub);
+          if (their == null && isSelf && selfOn) their = this.advertise();
+          if (their == null || their <= 0) continue;
+          const isBridge = peer._via === "bridge";
+          // On a 3 KiB/s EUSS bridge, wait for queued bytes to actually leave before retrying (avoid self-congestion!).
+          if (isBridge && this.k.p2p && typeof this.k.p2p.bridgeBacklog === "function" && this.k.p2p.bridgeBacklog() > 2048) {
+            for (const rec of map.values()) if (rec.nextAt <= now) rec.nextAt = now + BRIDGE_RETRY_MS;
+            continue;
+          }
+          let rate = Math.min(this.advertise(), their);
+          if (isSelf && rate > 0) rate = Math.max(rate, 2400);
+          const g = this.port._groups && this.port._groups();
+          if (g && typeof g.liveSendRate === "function") rate = Math.min(g.liveSendRate(peer.pub, this.advertise()), their);
+          if (rate <= 0) continue;
+          const baseDelay = isBridge ? BRIDGE_RETRY_MS : RETRY_MS;
+          const due = [];
+          for (const [sig, rec] of [...map]) {
+            if (rec.attempts >= (this._acks.has(lk) ? RETRY_MAX_TRIES : 2)) { map.delete(sig); continue; }
+            if (rec.nextAt > now) continue;
+            if (!rec.item.bodyChecked) {
+              rec.item.body = await this._body(rec.item.claim);
+              rec.item.bodyChecked = true;
+            }
+            due.push(rec);
+            if (due.length >= FRAME_MAX) break;
+          }
+          for (const rec of due) {
+            const it = rec.item;
+            const effRate = this.port.pace ? Math.max(1, Math.floor(rate * LT.Pace.share(this._w(peer.pub, it.claim.path)))) : rate;
+            if (!this._take(lk, effRate)) { rec.nextAt = now + baseDelay; break; }
+            const ok = it.body
+              ? peer.send({ t: "port.live", claims: [it.claim], hop: it.hop }, it.body) !== false
+              : peer.send({ t: "port.live", claims: [it.claim], hop: it.hop }) !== false;
+            if (ok) {
+              rec.attempts++;
+              rec.nextAt = now + Math.min(RETRY_MAX_MS, baseDelay + rec.attempts * 500);
+            } else {
+              rec.nextAt = now + baseDelay;
+            }
+          }
+          if (!map.size) this._unacked.delete(lk);
+        }
+      } finally {
+        this._retryRun = false;
+        if (this._unacked.size) this._armRetry();
+      }
+    }
+
+    onAck(peer, h) {
+      if (!peer || !h || !Array.isArray(h.sigs)) return;
+      const lk = this._linkKey(peer);
+      if (this._acks.size > 4096) this._acks.clear();
+      this._acks.add(lk);
+      const map = this._unacked.get(lk);
+      for (const sig of h.sigs) {
+        if (!sig) continue;
+        const s = String(sig);
+        if (map) map.delete(s);
+        this._touch(this._sent, lk + "\0" + s, SENT_MAX);
+      }
+      if (map && !map.size) this._unacked.delete(lk);
+    }
+
+    onPeerReady(peer) {
+      if (!peer || !peer.authed || !peer.pub) return;
+      const lk = this._linkKey(peer);
+      const map = this._unacked.get(lk);
+      if (map && map.size) {
+        for (const rec of map.values()) { rec.nextAt = 0; rec.attempts = 0; }
+        this._armRetry(0);
+      }
+      this._catchUpPeer(peer).catch(() => null);
+    }
+
+    async _catchUpPeer(peer) {
+      if (!peer || !peer.authed || !peer.pub) return;
+      const me = this.k.id.pubHex;
+      // Own devices share a pub across distinct sids and catch up via Port._onSelfPeer (delta cursors + mergeBatch).
+      if (peer.pub === me) return;
+      const their = this._their(peer.pub);
+      if (their == null || their <= 0) return;
+      const led = this.k.ledger;
+      if (!led || typeof led.sinceSeq !== "function") return;
+      const lk = this._linkKey(peer);
+      const curEpoch = led._epoch || "";
+      const curSeq = led._seq | 0;
+      const prev = this._peerSeq.get(lk);
+      const afterSeq = (prev && prev.epoch === curEpoch) ? prev.seq : this._bootSeq;
+      if (curSeq <= afterSeq) {
+        this._peerSeq.set(lk, { epoch: curEpoch, seq: curSeq });
+        return;
+      }
+      const roots = [...new Set(this.port._jobsFor(peer.pub).filter((j) => j.canSup).map((j) => j.path))];
+      const seen = new Set();
+      const cands = [];
+      for (const root of roots) {
+        const list = await led.sinceSeq(root, afterSeq).catch(() => []);
+        for (const c of list) {
+          if (!c || !c.sig || seen.has(c.sig)) continue;
+          if (c.pub !== me && !prev) continue;
+          if (PKG_SEG_RE.test(String(c.path || ""))) continue;
+          if (this._sent.has(lk + "\0" + c.sig)) continue;
+          seen.add(c.sig);
+          const sk = c.path + "\n\u0001" + c.pub;
+          const cSeq = (led._seqByKey && led._seqByKey.get(sk)) || curSeq;
+          cands.push({ c, seq: cSeq });
+        }
+      }
+      cands.sort((a, b) => a.seq - b.seq);
+      const batch = cands.slice(0, 64);
+      const advancedTo = cands.length > 64 ? batch[batch.length - 1].seq : curSeq;
+      this._peerSeq.set(lk, { epoch: curEpoch, seq: advancedTo });
+      for (const { c } of batch) this._enqueue(this._plain(c), 0, "");
+    }
+
     _emit(peer, items) {
       const bare = [];
       let bareHop = 0;
       const lk = this._linkKey(peer);
+      const retryWait = peer._via === "bridge" ? BRIDGE_RETRY_MS : RETRY_MS;
       const mark = (it) => {
         this._touch(this._sent, lk + "\0" + it.claim.sig, SENT_MAX);
         this.port.stats.liveOut++;
         if (it.hop > 0) this.port.stats.relayed++;
         this.port._holderTouch(peer.pub, { ok: true });
+        this._trackUnacked(lk, it, retryWait);
       };
       const flushBare = () => {
         for (let i = 0; i < bare.length; i += FRAME_MAX) {
           const part = bare.slice(i, i + FRAME_MAX);
           const ok = peer.send({ t: "port.live", claims: part.map((x) => x.claim), hop: bareHop }) !== false;
-          if (!ok) { this.port.stats.liveSkipped += part.length; bare.length = 0; return; }
+          if (!ok) {
+            this.port.stats.liveSkipped += part.length;
+            for (const x of part) this._trackUnacked(lk, x, retryWait);
+            bare.length = 0;
+            return;
+          }
           for (const x of part) mark(x);
         }
         bare.length = 0;
@@ -334,7 +559,11 @@
         if (it.body) {
           flushBare();
           const ok = peer.send({ t: "port.live", claims: [it.claim], hop: it.hop }, it.body) !== false;
-          if (!ok) { this.port.stats.liveSkipped++; continue; }
+          if (!ok) {
+            this.port.stats.liveSkipped++;
+            this._trackUnacked(lk, it, retryWait);
+            continue;
+          }
           mark(it);
         } else {
           if (bare.length && bareHop !== it.hop) flushBare();
@@ -343,6 +572,9 @@
         }
       }
       flushBare();
+      if (this.k.ledger) {
+        this._peerSeq.set(lk, { epoch: this.k.ledger._epoch || "", seq: this.k.ledger._seq | 0 });
+      }
     }
 
     /**
@@ -442,6 +674,7 @@
         if (hash === kept[0].hash && await this.port._keepLiveBody(peer.pub, kept[0], bytes.length)) {
           await this.k.blobs.put(bytes);
           stored = true;
+          if (this.port._needHashes && this.port._needHashes.has(hash)) this.port._dropNeedHash(hash);
           if (this.port._schedClass(hash, kept[0].path) === 2) {
             this.port.sched.pfLoad(hash, { size: bytes.length, at: U.now(), path: kept[0].path });
             this.port._pfKeep().catch(() => null);
@@ -452,6 +685,43 @@
         live: true, hop, hasBody: stored, autoRoots: this.port._autoRootsQuiet(peer.pub),
         fromKey: lk,
       });
+      const acked = [];
+      for (const c of kept) {
+        if (!c || !c.sig) continue;
+        if (!c.hash || !bytes || stored || await this.k.blobs.has(c.hash)) acked.push(c.sig);
+      }
+      if (acked.length) this._queueAck(peer, acked);
+    }
+
+    _queueAck(peer, sigs) {
+      const lk = this._linkKey(peer);
+      if (!lk || !sigs.length) return;
+      let rec = this._ackQ.get(lk);
+      if (!rec) {
+        rec = { peer, sigs: new Set(), timer: null };
+        this._ackQ.set(lk, rec);
+      }
+      rec.peer = peer;
+      for (const s of sigs) rec.sigs.add(s);
+      if (rec.sigs.size >= FRAME_MAX) {
+        this._flushAck(lk);
+        return;
+      }
+      if (!rec.timer) {
+        rec.timer = setTimeout(() => this._flushAck(lk), ACK_COALESCE_MS);
+      }
+    }
+
+    _flushAck(lk) {
+      const rec = this._ackQ.get(lk);
+      if (!rec) return;
+      clearTimeout(rec.timer);
+      this._ackQ.delete(lk);
+      const list = [...rec.sigs];
+      if (!list.length || !rec.peer || !rec.peer.authed || (rec.peer.dc && rec.peer.dc.readyState !== "open")) return;
+      for (let i = 0; i < list.length; i += FRAME_MAX) {
+        try { rec.peer.send({ t: "port.live.ack", sigs: list.slice(i, i + FRAME_MAX) }); } catch {}
+      }
     }
   }
 

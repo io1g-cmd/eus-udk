@@ -202,6 +202,15 @@
     for (const segs of Object.values(defs)) add(segs);
     if (k._hosts) for (const hk of k._hosts.keys()) add(hk.split("\n"));
     for (const key of st(k).pathHandlers.keys()) add(key);
+    // Also discover direct signed nodes under /hub (e.g., pure shared modules not pinned on Start)
+    try {
+      const kids = await k.ledger.childrenOf(["hub"]).catch(() => []);
+      const sysSeg = ((window.LT && LT.PATHS && LT.PATHS.SYS_CODE) || ["hub", "sys"])[1] || "sys";
+      for (const c of kids) {
+        if (!c || c.startsWith(".") || c === sysSeg || c === "contract") continue;
+        add(["hub", c]);
+      }
+    } catch {}
     return [...seen.values()];
   }
 
@@ -614,6 +623,200 @@
     return allow.includes(String(type || ""));
   }
 
+  // ---- shared modules ("裝": signed text + meta.need running inside caller, zero extra power) -
+  const MODULE_SKIP_DOT = new Set([".icon", ".talk", ".rate", ".ask", ".round", ".settle"]);
+  const isPathRef = (v) => Array.isArray(v) || (typeof v === "string" && (v.startsWith("/") || v.includes("/") || v.includes("\n")));
+  async function sha256Hex(bytes) {
+    const U = window.LT && window.LT.U;
+    return U.hex(await U.sha256(bytes));
+  }
+
+  async function loadModuleBundle(k, roleOrPath, opts, sessionPins, readCheck) {
+    const o = obj(opts);
+    const s = st(k);
+    const pins = sessionPins || (s.hostModPins || (s.hostModPins = new Map()));
+    const U = window.LT && window.LT.U;
+    const N = window.LT && window.LT.Node;
+    let roleSpec = null;
+    let basePath = null;
+    let pinKey = "";
+
+    if (isPathRef(roleOrPath)) {
+      basePath = toSegs(roleOrPath);
+      if (basePath[0] !== "hub" || basePath.length < 2) throw new Error("module path must live under /hub");
+      pinKey = "path:" + keyOf(basePath);
+    } else {
+      roleSpec = parseRoleSpec(roleOrPath, o);
+      pinKey = "role:" + roleSpec.key + ":" + roleSpec.minor;
+    }
+
+    if (!o.fresh && pins.has(pinKey)) {
+      const pinned = pins.get(pinKey);
+      if (readCheck) {
+        await readCheck(pinned.path);
+        for (const f of Object.values(pinned.files || {})) await readCheck(f.path);
+      }
+      return pinned;
+    }
+
+    let contract = null;
+    if (roleSpec) {
+      contract = await getContract(k, roleSpec);
+      const res = await resolveProvider(k, roleSpec);
+      if (!res || !res.path) throw new Error("no compatible module provider for " + roleSpec.key);
+      basePath = res.path.slice();
+    }
+
+    const sys = (window.LT && LT.PATHS && LT.PATHS.SYS_CODE) || ["hub", "sys"];
+    if (basePath.length >= sys.length && sys.every((seg, i) => basePath[i] === seg)) {
+      throw new Error("cannot load system code as a shared module");
+    }
+    if (readCheck) await readCheck(basePath);
+
+    const view = await k.db.view(basePath);
+    const verdict = view && view.verdict;
+    const bytes = view && view.bytes;
+    if (!verdict || !verdict.hash || bytes === undefined) {
+      throw new Error("module not found or body missing: /" + basePath.join("/"));
+    }
+    if ((await sha256Hex(bytes)) !== verdict.hash) {
+      throw new Error("module hash mismatch: /" + basePath.join("/"));
+    }
+    const meta = verdict.meta ? obj(await k.blobs.getJSON(verdict.meta).catch(() => null)) : {};
+    const curAbi = Number(window.LT && window.LT.BOOT_ABI) || 0;
+    const needAbi = Number(meta.minAbi || meta.abi || 0);
+    if (needAbi > 0 && curAbi > 0 && needAbi > curAbi) {
+      throw new Error("module /" + basePath.join("/") + " requires core ABI " + needAbi + " (current " + curAbi + ")");
+    }
+    if (roleSpec) {
+      const provs = normProvides(meta);
+      if (!provs.some((pr) => compatible(pr, roleSpec))) {
+        throw new Error("/" + basePath.join("/") + " does not provide compatible " + roleSpec.key);
+      }
+    }
+
+    // Gather all files declared in signed meta.need closure (supports multi-file modules!)
+    const files = {};
+    const depHashes = [];
+    const baseKey = basePath.join("\n");
+    const entries = N ? N.closureOf(basePath, meta) : [{ path: basePath, tree: false }];
+    const filePaths = new Map();
+    for (const e of entries) {
+      const ek = e.path.join("\n");
+      if (ek === baseKey) continue;
+      if (e.path[e.path.length - 1] === ((window.LT && LT.PKG_ICON) || ".icon")) continue;
+      if (!e.tree) {
+        filePaths.set(ek, e.path.slice());
+      } else {
+        await k.ledger.each(ek, (c) => {
+          if (!c || !c.hash || !c.path) return;
+          if (c.path !== ek && !c.path.startsWith(ek + "\n")) return;
+          const rel = c.path.slice(ek.length + 1).split("\n").filter(Boolean);
+          if (rel.some((seg) => MODULE_SKIP_DOT.has(seg))) return;
+          filePaths.set(c.path, c.path.split("\n"));
+        });
+      }
+    }
+    for (const fSegs of [...filePaths.values()].sort((a, b) => a.join("/").localeCompare(b.join("/")))) {
+      if (readCheck) await readCheck(fSegs);
+      const fv = await k.db.view(fSegs);
+      if (!fv || !fv.verdict || !fv.verdict.hash || fv.bytes === undefined) {
+        const fm = fv && fv.verdict && fv.verdict.meta ? obj(await k.blobs.getJSON(fv.verdict.meta).catch(() => null)) : null;
+        if (fm && fm.kind === "dir") continue;
+        throw new Error("module dependency missing: /" + fSegs.join("/"));
+      }
+      const fMeta = fv.verdict.meta ? obj(await k.blobs.getJSON(fv.verdict.meta).catch(() => null)) : {};
+      if (fMeta.kind === "dir") continue;
+      if ((await sha256Hex(fv.bytes)) !== fv.verdict.hash) {
+        throw new Error("module dependency hash mismatch: /" + fSegs.join("/"));
+      }
+      const fKey = "/" + fSegs.join("/");
+      files[fKey] = { path: fSegs, hash: fv.verdict.hash, src: U.text(fv.bytes), json: fMeta.mime === "application/json" || fKey.endsWith(".json") };
+      depHashes.push(fKey + ":" + fv.verdict.hash);
+    }
+
+    const bundle = {
+      path: basePath.slice(),
+      key: "/" + basePath.join("/"),
+      hash: verdict.hash,
+      bundleKey: verdict.hash + (depHashes.length ? "|" + depHashes.join(",") : ""),
+      version: String(meta.version || ""),
+      role: roleSpec ? roleSpec.role : null,
+      v: roleSpec ? roleSpec.v : null,
+      contractMethods: contract && Array.isArray(contract.methods) ? contract.methods.slice() : [],
+      mainSrc: U.text(bytes),
+      files,
+    };
+    pins.set(pinKey, bundle);
+    return bundle;
+  }
+
+  /** Evaluate a signed module bundle inside the caller's own realm (gains zero extra power). */
+  function evalModuleBundle(bundle, callerKernel, callerLT, cache) {
+    if (cache && cache.has(bundle.bundleKey)) return cache.get(bundle.bundleKey);
+    const fileMap = bundle.files || {};
+    const evaluated = new Map();
+    const normJoin = (fromPath, rel) => {
+      const r = String(rel || "").trim();
+      if (!r) throw new Error("empty require path");
+      const out = r.startsWith("/") ? [] : fromPath.slice();
+      for (const seg of r.split("/")) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") { if (!out.length) throw new Error("require escapes /hub"); out.pop(); continue; }
+        out.push(seg);
+      }
+      const base = "/" + out.join("/");
+      const tryKeys = [base, base + ".js", base + ".json", base.replace(/\.js$/, "")];
+      for (const cand of tryKeys) if (Object.prototype.hasOwnProperty.call(fileMap, cand)) return cand;
+      // Also allow relative to module root directory (sibling or child)
+      if (!r.startsWith("/") && !r.startsWith(".")) {
+        const under = "/" + bundle.path.concat(r.split("/").filter(Boolean)).join("/");
+        for (const cand of [under, under + ".js", under + ".json"]) {
+          if (Object.prototype.hasOwnProperty.call(fileMap, cand)) return cand;
+        }
+      }
+      throw new Error("module dependency not in signed closure: " + r);
+    };
+    const runFile = (fileKey, filePath, src, isJson) => {
+      if (evaluated.has(fileKey)) return evaluated.get(fileKey).exports;
+      if (isJson) {
+        const parsed = JSON.parse(src);
+        evaluated.set(fileKey, { exports: parsed });
+        return parsed;
+      }
+      const mod = { exports: {} };
+      evaluated.set(fileKey, mod);
+      const req = (rel) => {
+        const targetKey = normJoin(filePath, rel);
+        const f = fileMap[targetKey];
+        return runFile(targetKey, f.path, f.src, f.json);
+      };
+      const fn = new Function("exports", "module", "require", "LT", "kernel", src);
+      const ret = fn(mod.exports, mod, req, callerLT, callerKernel);
+      if (ret !== undefined && mod.exports && typeof mod.exports === "object" && Object.keys(mod.exports).length === 0) {
+        mod.exports = ret;
+      }
+      return mod.exports;
+    };
+    const mainExports = runFile(bundle.key, bundle.path, bundle.mainSrc, false);
+    if (Array.isArray(bundle.contractMethods) && bundle.contractMethods.length) {
+      for (const m of bundle.contractMethods) {
+        if (!mainExports || typeof mainExports[m] !== "function") {
+          throw new Error("module " + bundle.key + " missing contract method: " + m);
+        }
+      }
+    }
+    if (cache) cache.set(bundle.bundleKey, mainExports);
+    return mainExports;
+  }
+
+  async function loadModule(k, roleOrPath, opts) {
+    const s = st(k);
+    if (!s.hostModCache) s.hostModCache = new Map();
+    const bundle = await loadModuleBundle(k, roleOrPath, opts, null, null);
+    return evalModuleBundle(bundle, k, window.LT, s.hostModCache);
+  }
+
   function mount(k) {
     k.svc("parts", {
       contract: (p) => getContract(k, obj(p).role || p, obj(p)),
@@ -628,6 +831,12 @@
         return callRole(k, o, caller, o._chain || []);
       },
       release: (p) => releaseLease(k, obj(p).leaseId || String(p || "")),
+      moduleMeta: (p) => {
+        const o = obj(p);
+        return loadModuleBundle(k, o.path || o.role || p, o, null, null).then((b) => ({
+          path: b.path, hash: b.hash, version: b.version, role: b.role, v: b.v, files: Object.keys(b.files),
+        }));
+      },
     }, {
       _hint: "shared parts: versioned role contracts (/hub/contract/<role>/v<major>), providers, user defaults (desk.roles), on-demand start & idle stop, built-in fallbacks",
       contract: { hint: "read signed role contract {role, v?}", sig: "<json>", readOnly: true },
@@ -638,6 +847,7 @@
       use: { hint: "acquire role handle and start provider on demand {role, v?, timeoutMs?, idleMs?}", sig: "<json>", readOnly: true },
       call: { hint: "call contract method on leased role provider {leaseId, method, params?}", sig: "<json>" },
       release: { hint: "release role lease (stops on-demand provider after idle)", sig: "<leaseId>", readOnly: true },
+      moduleMeta: { hint: "inspect resolved signed shared module {role|path, v?}", sig: "<json>", readOnly: true },
     });
   }
 
@@ -663,6 +873,9 @@
       releaseLease,
       releaseAllForCaller,
       registerPathProvider,
+      loadModuleBundle,
+      evalModuleBundle,
+      loadModule,
       fallbackCall,
       fallbackViewSrc,
       hasFallback,

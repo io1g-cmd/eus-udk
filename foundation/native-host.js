@@ -173,8 +173,15 @@ function createNativeHost(opts = {}) {
     openUdp(id, c);
     let rx = c.rx.get(msgId);
     if (!rx) {
-      if (c.rx.size >= UDP_RX_MAX) return;
-      rx = { parts: new Array(cnt), got: 0, ts: Date.now() };
+      const now = Date.now();
+      for (const [k, v] of c.rx) {
+        if (now - v.ts > UDP_RX_TTL) c.rx.delete(k);
+      }
+      if (c.rx.size >= UDP_RX_MAX) {
+        const oldest = c.rx.keys().next().value;
+        if (oldest !== undefined) c.rx.delete(oldest);
+      }
+      rx = { parts: new Array(cnt), got: 0, ts: now };
       c.rx.set(msgId, rx);
     }
     if (rx.parts[idx]) return;

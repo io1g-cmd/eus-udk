@@ -8,6 +8,7 @@ import { chromium } from "../tools/node_modules/playwright/index.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const wtSrc = readFileSync(join(root, "hub/worldtalk.js"), "utf8");
 const actSrc = readFileSync(join(root, "core/action.js"), "utf8");
+const socSrc = readFileSync(join(root, "core/social.js"), "utf8");
 const shotDir = "/tmp/wt-ext/shots";
 mkdirSync(shotDir, { recursive: true });
 const A = "a".repeat(64), B = "b".repeat(64), C = "c".repeat(64);
@@ -54,7 +55,7 @@ async function boot(page, me) {
   });
   await page.goto(origin);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.evaluate(({ wtSrc, actSrc, me, others, GID }) => {
+  await page.evaluate(({ wtSrc, actSrc, socSrc, me, others, GID }) => {
     const json = new Map();
     json.set(["profile", me.tid, me.pub, "config", "worldtalk"].join("\n"), {
       seededMe: true,
@@ -133,9 +134,9 @@ async function boot(page, me) {
     document.body.style.margin = "0";
     document.body.style.height = "100%";
     document.body.innerHTML = '<div id="app" style="height:100%;position:relative"></div>';
-    const svcs = {}, put = kernel.svc; kernel.svc = (ns, api, d) => { if (ns === "action") svcs.action = api; else if (put) put.call(kernel, ns, api, d); }; if (!kernel.listMenu) kernel.listMenu = async () => []; (0, eval)(actSrc); LT.Action.mount(kernel); const base = kernel.call; kernel.call = async (ref, arg) => (String(ref).startsWith("action.") ? svcs.action[String(ref).slice(7)](arg) : base(ref, arg));
+    const svcs = {}, put = kernel.svc; kernel.svc = (ns, api, d) => { if (ns === "action" || ns === "social") svcs[ns] = api; else if (put) put.call(kernel, ns, api, d); }; if (!kernel.listMenu) kernel.listMenu = async () => []; (0, eval)(actSrc); (0, eval)(socSrc); LT.Action.mount(kernel); LT.Social.mount(kernel); const base = kernel.call; kernel.call = async (ref, arg) => { const [ns, m] = String(ref).split("."); if (ns === "action" || ns === "social") return svcs[ns][m](arg); return base(ref, arg); };
     window.__app(kernel, document.getElementById("app"), LT);
-  }, { wtSrc, actSrc, me, others, GID });
+  }, { wtSrc, actSrc, socSrc, me, others, GID });
   await page.waitForSelector(".wt-row", { timeout: 8000 });
 }
 async function shot(page, name) {

@@ -84,7 +84,6 @@ const VOICE_MAX_MS = 60000;
 const VOICE_MIN_MS = 1000;
 const TYPING_SEND_MS = 3000;
 const TYPING_SHOW_MS = 5000;
-const READ_RECEIPT_WRITE_MS = 10000;
 const CHAT_SEARCH_DEBOUNCE_MS = 300;
 const EMOJI_CHARS = "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗☺️😚😙🥲😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳🥸😎🤓🧐😕😟🙁☹️😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡🤬👍👎👏🙌🙏💪❤️🔥✨🎉";
 
@@ -654,46 +653,10 @@ const ME_SEED_TEXT = zhLabel("User started using WorldTalk.", "用戶開始使�
 const SUPPORT_EMAIL = "fongka2@hotmail.com";
 
 async function readState() {
-  const j = await kernel.db.resolveJSON(statePath()).catch(() => null);
-  const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.assign({}, v) : {});
-  const fav = j && j.favorites;
-  return {
-    read: obj(j && j.read),
-    blocked: obj(j && j.blocked),
-    remarks: obj(j && j.remarks),
-    dismissed: obj(j && j.dismissed),
-    hiddenMsgs: obj(j && j.hiddenMsgs),
-    favorites: Array.isArray(fav) ? fav.slice(-500) : [],
-    pinned: obj(j && j.pinned),
-    muted: obj(j && j.muted),
-    clearedAt: obj(j && j.clearedAt),
-    drafts: obj(j && j.drafts),
-    readReceipts: !(j && j.readReceipts === false),
-    groups: obj(j && j.groups),
-    seededMe: !!(j && j.seededMe),
-    remoteSeen: obj(j && j.remoteSeen),
-  };
+  return kernel.call("social.state");
 }
 async function writeState(partial) {
-  const st = await readState();
-  const next = {
-    read: partial.read !== undefined ? partial.read : st.read,
-    blocked: partial.blocked !== undefined ? partial.blocked : st.blocked,
-    remarks: partial.remarks !== undefined ? partial.remarks : st.remarks,
-    dismissed: partial.dismissed !== undefined ? partial.dismissed : st.dismissed,
-    hiddenMsgs: partial.hiddenMsgs !== undefined ? partial.hiddenMsgs : st.hiddenMsgs,
-    favorites: partial.favorites !== undefined ? partial.favorites : st.favorites,
-    pinned: partial.pinned !== undefined ? partial.pinned : st.pinned,
-    muted: partial.muted !== undefined ? partial.muted : st.muted,
-    clearedAt: partial.clearedAt !== undefined ? partial.clearedAt : st.clearedAt,
-    drafts: partial.drafts !== undefined ? partial.drafts : st.drafts,
-    readReceipts: partial.readReceipts !== undefined ? partial.readReceipts : st.readReceipts,
-    groups: partial.groups !== undefined ? partial.groups : st.groups,
-    seededMe: partial.seededMe !== undefined ? partial.seededMe : st.seededMe,
-    remoteSeen: partial.remoteSeen !== undefined ? partial.remoteSeen : st.remoteSeen,
-  };
-  await kernel.db.writeJSON(statePath(), next);
-  return next;
+  return kernel.call("social.setState", partial || {});
 }
 
 function peopleTags(tags) { return (tags || []).filter((t) => !LT.isThreadTag(t)); }
@@ -740,27 +703,17 @@ async function ensureMeSeed() {
   stateCache = st;
   await writeState({ seededMe: true });
 }
-function socialPath(tid, pub) {
-  return [...PATHS.PROFILE, tid || "?", String(pub || "").toLowerCase(), "social.json"];
-}
-async function loadSocial(tid, pub) {
+async function loadSocial(tid, pub, force) {
   const key = String(pub || "").toLowerCase();
   if (!key || !PUB_RE.test(key)) return null;
-  if (socialCache.has(key)) return socialCache.get(key);
-  const j = await kernel.db.resolveJSON(socialPath(tid, key)).catch(() => null);
-  const row = j && typeof j === "object"
-    ? { name: String(j.name || "").trim().slice(0, 80), avatar: j.avatar || null, about: String(j.about || "").trim().slice(0, 140) }
-    : { name: "", avatar: null, about: "" };
+  if (!force && socialCache.has(key)) return socialCache.get(key);
+  const row = await kernel.call("social.profile", { pub: key, tid: tid || "" }).catch(() => ({ name: "", avatar: null, about: "", work: "", place: "", langs: "", link: "" }));
   socialCache.set(key, row);
   return row;
 }
 async function saveMySocial(patch) {
-  const path = socialPath(kernel.id.traceid, kernel.id.pubHex);
-  const cur = (await kernel.db.resolveJSON(path).catch(() => null)) || {};
-  const next = Object.assign({}, cur, patch || {}, { ts: Date.now() });
-  if (next.name != null) next.name = String(next.name).trim().slice(0, 80);
-  await kernel.db.writeJSON(path, next);
-  socialCache.set(kernel.id.pubHex, { name: next.name || "", avatar: next.avatar || null, about: next.about || "" });
+  const next = await kernel.call("social.setProfile", patch || {});
+  socialCache.set(kernel.id.pubHex, next);
   return next;
 }
 function sectionLetterName(name) {
@@ -793,10 +746,10 @@ async function greetAccepted(tid, pub) {
 }
 function dotLegend(dot) {
   const c = dot && dot.color;
-  if (c === "green") return "Direct · public";
-  if (c === "blue") return "Relay";
-  if (c === "yellow") return "Restricted · " + (dot.reach || "bridge");
-  return "Offline";
+  if (c === "green") return zhLabel("Direct · public", "直連 · 公開", "直连 · 公开");
+  if (c === "blue") return zhLabel("Relay", "中繼", "中继");
+  if (c === "yellow") return zhLabel("Restricted · ", "受限 · ", "受限 · ") + (dot.reach || "bridge");
+  return zhLabel("Offline", "離線", "离线");
 }
 async function tagsOfPeer(pub) {
   return peopleTags(await kernel.call("people.tagsOf", pub).catch(() => []));
@@ -809,38 +762,15 @@ async function setPeerTags(tid, pub, tags) {
   stateCache = null;
 }
 
-function randomGid() {
-  const b = new Uint8Array(6);
-  crypto.getRandomValues(b);
-  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-}
-function groupTagOf(gid) { return "g-" + gid; }
 function groupRoot(member, gid) {
   return [...PATHS.PROFILE, member.traceid || member.tid, String(member.pub || "").toLowerCase(), "groups", gid];
 }
 function normMember(m) {
   return { tid: m.tid || m.traceid || "", pub: String(m.pub || "").toLowerCase() };
 }
-function memberKey(m) { return normMember(m).pub; }
-// Chat and group paths would otherwise inherit profile's daily clock, so a missed live push
-// could wait a day for Port. Both sides advertise the same short law; the slower side still
-// sets the meeting clock, so a peer that does not run WorldTalk is never sped up.
-const LIVE_LAW_FREQ = 15;
-function groupLawTag(gid) { return "E:" + LIVE_LAW_FREQ + ":D:O:" + groupTagOf(gid); }
-function chatLawTag(pub) { return "E:" + LIVE_LAW_FREQ + ":D:O:" + LT.threadTag(pub); }
-/** Every law write re-announces my stance to all peers, so only write what actually changes. */
-async function ensurePathLaw(path, raw) {
-  const scope = await kernel.trust.pathTagsFor(path).catch(() => null);
-  const tags = scope && !scope.cut && scope.at === path.join("\n") ? scope.tags || [] : [];
-  if (tags.length === 1 && tags[0].raw === raw) return false;
-  await kernel.trust.setPathTags(path, [raw]);
-  return true;
-}
 async function ensureChatLaws(peer) {
   if (!peer || !PUB_RE.test(peer.pub || "") || !peer.traceid || peer.pub === kernel.id.pubHex) return;
-  const raw = chatLawTag(peer.pub);
-  await ensurePathLaw(await myThread(peer), raw).catch(() => {});
-  await ensurePathLaw(theirThread(peer), raw).catch(() => {});
+  await kernel.call("social.ensureLaws", { pub: peer.pub, tid: peer.traceid }).catch(() => {});
 }
 async function ensureAllChatLaws() {
   const dir = await kernel.call("people.directory").catch(() => ({ people: [] }));
@@ -951,125 +881,20 @@ async function catchUpThread(peer, gid) {
   if (launchCatch && ((peer && launchCatch.kind === "chat" && launchCatch.id === peer.pub) || (gid && launchCatch.kind === "group" && launchCatch.id === gid))) launchCatch = null;
   if ($("wt-msgs") && screen === "thread" && (gid ? curGid === gid : cur && peer && cur.pub === peer.pub)) await paintThreadBody();
 }
-/**
- * kernel.post pushes once; delivered only means a session object existed. Re-send the same
- * signed claim on a short schedule so a reconnecting peer still gets it live (merge is idempotent).
- */
-const LIVE_RETRY_MS = [3000, 10000, 30000, 60000];
-function retryLivePush(fullPath, members) {
-  const targets = (members || []).map(normMember).filter((m) => PUB_RE.test(m.pub) && m.pub !== kernel.id.pubHex);
-  if (!targets.length) return;
-  LIVE_RETRY_MS.forEach((ms) => setTimeout(async () => {
-    if (!container.isConnected) return;
-    for (const m of targets) await kernel.pushClaim(fullPath, { pub: m.pub, tid: m.tid }).catch(() => {});
-  }, ms));
-}
-/** path is my 1:1 thread (…/to/<tid>/<pub>), so the peer's tid is its second-to-last segment. */
 async function postLive(path, text, pub, opts) {
-  const target = pub === kernel.id.pubHex ? null : { pub, tid: path[path.length - 1] === pub ? path[path.length - 2] : "" };
-  const r = await kernel.post(path, text, target);
-  const fullPath = [...path, r.msgId];
-  // Port delivers every message on its chat-law clock; only flow-gating ones (invites) also
-  // re-push live, so a member who reconnects can join without waiting for the next pull.
-  if (opts && opts.retry && target) retryLivePush(fullPath, [target]);
-  return r;
-}
-async function readGroupMeta(owner, gid) {
-  return kernel.db.resolveJSON([...groupRoot(normMember(owner), gid), "meta"]).catch(() => null);
-}
-async function postGroupLive(path, text, members, opts) {
-  const r = await kernel.post(path, text, null);
-  const fullPath = [...path, r.msgId];
-  const myPub = kernel.id.pubHex;
-  for (const m of (members || []).map(normMember)) {
-    if (!m.pub || m.pub === myPub) continue;
-    kernel.pushClaim(fullPath, { pub: m.pub, tid: m.tid }).catch(() => {});
-  }
-  if (opts && opts.retry) retryLivePush(fullPath, members);
-  return r;
-}
-async function linkGroupTag(m, G) {
-  if ((await tagsOfPeer(m.pub)).includes(G)) return;
-  await kernel.call("people.link", [m.tid, m.pub, G]).catch(() => {});
+  const tid = path[path.length - 1] === pub ? path[path.length - 2] : "";
+  return kernel.call("social.send", { to: { pub, tid }, text, raw: true, retry: !!(opts && opts.retry) });
 }
 async function joinGroupMeta(meta) {
-  const gid = String(meta.gid || "");
-  if (!gid) throw new Error("bad group meta");
-  const G = groupTagOf(gid);
-  const members = (meta.members || []).map(normMember);
-  const me = { tid: kernel.id.traceid, pub: kernel.id.pubHex };
-  for (const m of members) {
-    if (m.pub === me.pub) continue;
-    await linkGroupTag(m, G);
-  }
-  for (const m of members) {
-    await ensurePathLaw(groupRoot(m, gid), groupLawTag(gid)).catch(() => {});
-  }
-  const st = await ensureState();
-  st.groups[gid] = {
-    name: String(meta.name || "Group"),
-    owner: normMember(meta.owner || {}),
-    members,
-    joinedAt: st.groups[gid] && st.groups[gid].joinedAt ? st.groups[gid].joinedAt : Date.now(),
-  };
-  stateCache = st;
-  await writeState({ groups: st.groups });
+  await kernel.call("social.groupJoin", { meta });
   stateCache = null;
 }
 async function reconcileGroupFromOwner(gid) {
-  const st = await ensureState();
-  const local = st.groups[gid];
-  if (!local || !local.owner || !local.owner.pub) return;
-  const meta = await readGroupMeta(local.owner, gid);
-  if (!meta || !meta.members) return;
-  const G = groupTagOf(gid);
-  const oldMap = new Map((local.members || []).map((m) => [memberKey(m), normMember(m)]));
-  const newMembers = (meta.members || []).map(normMember);
-  const newMap = new Map(newMembers.map((m) => [memberKey(m), m]));
-  for (const m of newMembers) {
-    if (m.pub === kernel.id.pubHex) continue;
-    if (!oldMap.has(m.pub)) await linkGroupTag(m, G);
-    await ensurePathLaw(groupRoot(m, gid), groupLawTag(gid)).catch(() => {});
-  }
-  for (const m of local.members || []) {
-    if (!newMap.has(m.pub) && m.pub !== kernel.id.pubHex) {
-      const tags = peopleTags(await kernel.call("people.tagsOf", m.pub).catch(() => []));
-      const rest = tags.filter((t) => t !== G);
-      if (rest.length) await kernel.call("people.set", [m.tid, m.pub, rest]).catch(() => {});
-      else await kernel.call("people.set", [m.tid, m.pub, []]).catch(() => {});
-    }
-  }
-  const next = Object.assign({}, local, {
-    name: String(meta.name || local.name),
-    owner: normMember(meta.owner || local.owner),
-    members: newMembers,
-  });
-  if (JSON.stringify(next) === JSON.stringify(local)) return;
-  st.groups[gid] = next;
-  stateCache = st;
-  await writeState({ groups: st.groups });
-  stateCache = null;
+  const r = await kernel.call("social.groupReconcile", { gid }).catch(() => null);
+  if (r && r.changed) stateCache = null;
 }
 async function leaveGroup(gid) {
-  const st = await ensureState();
-  const g = st.groups[gid];
-  if (!g) return;
-  const G = groupTagOf(gid);
-  const me = { tid: kernel.id.traceid, pub: kernel.id.pubHex };
-  try {
-    await postGroupLive(groupRoot(me, gid), JSON.stringify({ wt: "gleave", gid }), g.members);
-  } catch {}
-  for (const m of g.members || []) {
-    if (m.pub === me.pub) continue;
-    const tags = peopleTags(await kernel.call("people.tagsOf", m.pub).catch(() => []));
-    const rest = tags.filter((t) => t !== G);
-    if (rest.length) await kernel.call("people.set", [m.tid, m.pub, rest]).catch(() => {});
-    else await kernel.call("people.set", [m.tid, m.pub, []]).catch(() => {});
-  }
-  await kernel.trust.setPathTags(groupRoot(me, gid), []).catch(() => {});
-  delete st.groups[gid];
-  stateCache = st;
-  await writeState({ groups: st.groups });
+  await kernel.call("social.groupLeave", { gid });
   stateCache = null;
 }
 async function loadGroupThreadFeeds(gid) {
@@ -1120,31 +945,14 @@ function messageMentionsMe(text) {
   return text.includes("@" + tid);
 }
 async function postToCurrentThread(body) {
-  if (curGid) {
-    const st = await ensureState();
-    const g = st.groups[curGid];
-    if (!g) throw new Error("group gone");
-    const me = { tid: kernel.id.traceid, pub: kernel.id.pubHex };
-    return postGroupLive(groupRoot(me, curGid), body, g.members, { retry: true });
-  }
+  if (curGid) return kernel.call("social.send", { gid: curGid, text: body, raw: true, retry: true });
   if (!cur) throw new Error("no thread");
-  return postLive(await myThread(cur), body, cur.pub);
+  return kernel.call("social.send", { to: { pub: cur.pub, tid: cur.traceid }, text: body, raw: true });
 }
 async function createGroupFromPick(name, pickedPeers) {
-  const gid = randomGid();
-  const me = { tid: kernel.id.traceid, pub: kernel.id.pubHex };
-  const members = [me].concat(pickedPeers.map((p) => normMember(p)));
-  const meta = { gid, name: String(name || "Group").trim(), owner: me, members, v: 1, ts: Date.now() };
-  await kernel.db.writeJSON([...groupRoot(me, gid), "meta"], meta);
-  const inv = JSON.stringify({ wt: "ginv", gid, name: meta.name, owner: me, members });
-  await joinGroupMeta(meta);
-  for (const p of pickedPeers) {
-    if (p.pub === me.pub) continue;
-    const peer = peerOf(p);
-    await ensureChatLaws(peer);
-    await postLive(await myThread(peer), inv, peer.pub, { retry: true }).catch(() => {});
-  }
-  return gid;
+  const g = await kernel.call("social.groupCreate", { name: String(name || "Group").trim(), members: (pickedPeers || []).map(normMember) });
+  stateCache = null;
+  return g.gid;
 }
 function appendMentionHtml(text, bubble) {
   const myTid = kernel.id.traceid;
@@ -1173,22 +981,13 @@ async function loadBlocked() {
 }
 function isBlocked(pub) { return blockedSet.has(String(pub || "").toLowerCase()); }
 async function blockPeer(peer) {
-  const st = await readState();
-  st.blocked[peer.pub] = { tid: peer.traceid || "", ts: Date.now() };
-  await writeState({ blocked: st.blocked });
+  await kernel.call("social.block", { pub: peer.pub, tid: peer.traceid || "", on: true, revokeTags: true });
   blockedSet.add(peer.pub);
-  await kernel.call("net.deny", [peer.pub]).catch(() => {});
-  if (typeof kernel.pushBlock === "function") kernel.pushBlock([...blockedSet]);
-  if (peer.traceid) await kernel.call("people.set", [peer.traceid, peer.pub, []]).catch(() => {});
   stateCache = null;
 }
 async function unblockPeer(pub) {
-  const st = await readState();
-  delete st.blocked[pub];
-  await writeState({ blocked: st.blocked });
+  await kernel.call("social.block", { pub, on: false, relink: false });
   blockedSet.delete(pub);
-  await kernel.call("net.allow", [pub]).catch(() => {});
-  if (typeof kernel.pushBlock === "function") kernel.pushBlock([...blockedSet]);
   stateCache = null;
 }
 async function reportPeer(peer) {
@@ -1352,7 +1151,12 @@ function personTid(pub, tid) {
 }
 function avatarHtml(pub, tid) {
   if (isFoundationPub(pub)) return `<div class="wt-av wt-av-eus">EUS</div>`;
+  const key = String(pub || "").toLowerCase();
+  const s = socialCache.get(key);
   const t = personTid(pub, tid) || "?";
+  if (s && typeof s.avatar === "string" && /^data:image\//.test(s.avatar)) {
+    return `<div class="wt-av" style="background:hsl(${hueFromStr(t)},45%,42%)"><img alt="" src="${esc(s.avatar)}" style="width:100%;height:100%;object-fit:cover;border-radius:inherit"></div>`;
+  }
   return `<div class="wt-av" style="background:hsl(${hueFromStr(t)},45%,42%)">${esc(avatarInitials(t))}</div>`;
 }
 function paintAvatar(el, pub, tid) {
@@ -1643,7 +1447,6 @@ let chatSearchTimer = null;
 let chatSearchCache = new Map();
 let typingPeerUntil = new Map();
 let lastTypingSentAt = 0;
-let lastReadReceiptWriteAt = 0;
 let threadReadMarkerTs = 0;
 let readOnMsgId = null;
 let voiceRecording = null;
@@ -2485,10 +2288,8 @@ $("wt-group-pin").onclick = async () => {
   closeSheets();
   if (!gid) return;
   const st = await ensureState();
-  if (st.pinned[gid]) delete st.pinned[gid];
-  else st.pinned[gid] = Date.now();
-  stateCache = st;
-  await writeState({ pinned: st.pinned });
+  await kernel.call("social.pin", { key: gid, on: !st.pinned[gid] });
+  stateCache = null;
   paintChatsList();
 };
 $("wt-group-mute").onclick = async () => {
@@ -2496,10 +2297,8 @@ $("wt-group-mute").onclick = async () => {
   closeSheets();
   if (!gid) return;
   const st = await ensureState();
-  if (st.muted[gid]) delete st.muted[gid];
-  else st.muted[gid] = 1;
-  stateCache = st;
-  await writeState({ muted: st.muted });
+  await kernel.call("social.mute", { key: gid, on: !st.muted[gid] });
+  stateCache = null;
   paintChatsList();
 };
 $("wt-group-leave").onclick = async () => {
@@ -2676,10 +2475,8 @@ $("wt-chat-pin").onclick = async () => {
   closeSheets();
   if (!key) return;
   const st = await ensureState();
-  if (st.pinned[key]) delete st.pinned[key];
-  else st.pinned[key] = Date.now();
-  stateCache = st;
-  await writeState({ pinned: st.pinned });
+  await kernel.call("social.pin", { key, on: !st.pinned[key] });
+  stateCache = null;
   paintChatsList();
 };
 $("wt-chat-mute").onclick = async () => {
@@ -2687,10 +2484,8 @@ $("wt-chat-mute").onclick = async () => {
   closeSheets();
   if (!key) return;
   const st = await ensureState();
-  if (st.muted[key]) delete st.muted[key];
-  else st.muted[key] = 1;
-  stateCache = st;
-  await writeState({ muted: st.muted });
+  await kernel.call("social.mute", { key, on: !st.muted[key] });
+  stateCache = null;
   paintChatsList();
 };
 $("wt-chat-delete").onclick = async () => {
@@ -2722,33 +2517,21 @@ async function markReadForThread(key, msgs) {
     if (m.dir === "in" && m.ts > maxIn) maxIn = m.ts;
   }
   if (!maxIn) return;
-  const st = await ensureState();
-  const prev = st.read[key] || 0;
-  if (maxIn <= prev) return;
-  st.read[key] = maxIn;
-  stateCache = st;
-  await writeState({ read: st.read });
-  kernel.call("notify.readThread", noticeThread(key)).catch(() => {});
+  const r = await kernel.call("social.markRead", { key, ts: maxIn });
+  if (r && r.updated) stateCache = null;
 }
 async function markReadForPeer(peer, msgs) {
   return markReadForThread(peer.pub, msgs);
 }
 
 async function markReadReceipt(peer, msgs) {
-  const st = await ensureState();
-  if (!st.readReceipts) return;
   let maxIn = 0;
   for (const m of msgs) {
     if (m.dir === "in" && m.ts > maxIn) maxIn = m.ts;
   }
   if (!maxIn) return;
-  const curMark = await kernel.db.resolveJSON([...theirThread(peer), "read"]).catch(() => null);
-  const prevTs = curMark && typeof curMark.ts === "number" ? curMark.ts : 0;
-  if (maxIn <= prevTs) return;
-  const now = Date.now();
-  if (now - lastReadReceiptWriteAt < READ_RECEIPT_WRITE_MS) return;
-  lastReadReceiptWriteAt = now;
-  await kernel.db.writeJSON([...(await myThread(peer)), "read"], { ts: maxIn });
+  const r = await kernel.call("social.markRead", { key: peer.pub, tid: peer.traceid, ts: maxIn, receipt: true });
+  if (r && r.updated) stateCache = null;
 }
 
 async function loadPeerReadMarker(peer) {
@@ -4680,11 +4463,7 @@ async function sendFormTo(spec) {
   const gid = (spec && spec.gid) || to.gid || "";
   if (!desk.formFits(form, gid ? "group" : "direct")) throw new Error("scope");
   if (gid) {
-    const st = await ensureState();
-    const g = st.groups && st.groups[gid];
-    if (!g) throw new Error("group");
-    const me = { tid: kernel.id.traceid, pub: kernel.id.pubHex };
-    await postGroupLive(groupRoot(me, gid), JSON.stringify(form), g.members, { retry: true });
+    await kernel.call("social.send", { gid, text: JSON.stringify(form), raw: true, retry: true });
     return { id: form.id };
   }
   const peer = { pub: String(to.pub || "").toLowerCase(), traceid: to.tid || to.traceid || "", tid: to.tid || to.traceid || "" };
@@ -6156,6 +5935,7 @@ async function paintProfile() {
   const rec = (dir.people || []).find((x) => x.pub === p.pub) || p;
   profilePeer = Object.assign({}, peerOf(rec), { tags: rec.tags || p.tags || [] });
   const peer = profilePeer;
+  const ps = await loadSocial(peer.traceid, peer.pub, true) || {};
   const dn = displayNameSync(peer.pub, peer.traceid);
   const hue = hueFromStr(peer.traceid || peer.pub);
   await loadTagCatalog();
@@ -6167,27 +5947,45 @@ async function paintProfile() {
     ? `<div class="wt-preview" style="margin-top:8px;text-align:center"><b style="font-size:18px;color:var(--wt-text)">${vouchers.length}</b> / ${circle.people} ${esc(zhLabel("of your contacts also trust them", "位聯絡人也信任對方", "位联系人也信任对方"))}
         ${vouchers.length ? `<div class="tp-dots" style="justify-content:center;margin-top:6px">${vouchers.slice(0, 8).map((v) => tpAvatar({ pub: v.pub, tid: v.tid })).join("")}</div>` : ""}</div>`
     : "";
+  const cardRows = [
+    ["work", zhLabel("Work", "工作", "工作"), ps.work],
+    ["place", zhLabel("Place", "所在地", "所在地"), ps.place],
+    ["langs", zhLabel("Languages", "語言", "语言"), ps.langs],
+    ["link", zhLabel("Link", "連結", "链接"), ps.link],
+  ].filter(([, , val]) => !!val);
+  const cardHtml = cardRows.length
+    ? `<div class="wt-cells">${cardRows.map(([k, lbl, val]) => `<div class="wt-cell" data-pf="${k}" style="${k === "link" ? "cursor:pointer" : "cursor:default"}"><span>${esc(lbl)}</span><span style="flex:none;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wt-muted)">${esc(val)}</span></div>`).join("")}</div>`
+    : "";
   main.innerHTML = `
     <div class="wt-scroll">
       <div class="wt-profile-hd">
         ${avatarHtml(peer.pub, peer.traceid)}
         <div class="wt-display-name">${esc(dn)}${officialBadge(peer.pub)}</div>
+        ${ps.about ? `<div class="wt-preview" style="margin-top:4px;max-width:300px;text-align:center;white-space:normal">${esc(ps.about)}</div>` : ""}
         <div class="wt-profile-id">TraceID: ${esc(peer.traceid || "?")}</div>
         <div class="wt-profile-dot"><span class="wt-dot wt-dot-${esc(dot.color || "gray")}">●</span> ${esc(dotLegend(dot))}</div>
         ${ring}
       </div>
       ${labels.length ? `<div class="wt-chips">${labels.map((t) => `<span class="wt-chip">${esc(t)}</span>`).join("")}</div>` : ""}
+      ${cardHtml}
       <div class="wt-cells">
-        <button type="button" class="wt-cell" id="wt-profile-msg"><span>Messages</span><b class="wt-chev">›</b></button>
-        <button type="button" class="wt-cell" id="wt-profile-remark"><span>Set remark</span><b class="wt-chev">›</b></button>
-        <button type="button" class="wt-cell" id="wt-profile-labels"><span>Trust &amp; tags</span><b class="wt-chev">›</b></button>
-        <button type="button" class="wt-cell" id="wt-profile-perms"><span>What they can access</span><b class="wt-chev">›</b></button>
+        <button type="button" class="wt-cell" id="wt-profile-msg"><span>${esc(zhLabel("Messages", "訊息", "消息"))}</span><b class="wt-chev">›</b></button>
+        <button type="button" class="wt-cell" id="wt-profile-remark"><span>${esc(zhLabel("Set remark", "設定備註", "设置备注"))}</span><b class="wt-chev">›</b></button>
+        <button type="button" class="wt-cell" id="wt-profile-labels"><span>${esc(zhLabel("Trust & tags", "信任與標籤", "信任与标签"))}</span><b class="wt-chev">›</b></button>
+        <button type="button" class="wt-cell" id="wt-profile-perms"><span>${esc(zhLabel("What they can access", "對方可存取項目", "对方可访问项目"))}</span><b class="wt-chev">›</b></button>
       </div>
       <div class="wt-cells">
-        <button type="button" class="wt-cell wt-danger-cell" id="wt-profile-block"><span>Block</span></button>
-        <button type="button" class="wt-cell wt-danger-cell" id="wt-profile-delete"><span>Delete contact</span></button>
+        <button type="button" class="wt-cell wt-danger-cell" id="wt-profile-block"><span>${esc(zhLabel("Block", "封鎖", "屏蔽"))}</span></button>
+        <button type="button" class="wt-cell wt-danger-cell" id="wt-profile-delete"><span>${esc(zhLabel("Delete contact", "刪除聯絡人", "删除联系人"))}</span></button>
       </div>
     </div>`;
+  const linkRow = main.querySelector('[data-pf="link"]');
+  if (linkRow && ps.link) {
+    linkRow.onclick = () => {
+      if (/^https?:\/\//i.test(ps.link)) kernel.call("device.openUrl", ps.link).catch(() => kernel.call("device.copy", ps.link).catch(() => {}));
+      else kernel.call("device.copy", ps.link).catch(() => {});
+    };
+  }
   $("wt-profile-msg").onclick = () => openThread(peer);
   $("wt-profile-remark").onclick = async () => {
     const st = await ensureState();
@@ -6787,20 +6585,34 @@ async function paintMe() {
   main.querySelector('[data-set="settings"]').onclick = () => { screen = "set"; setPage = ""; paintAll(); };
 }
 
-/** Profile: how others see me. Name, photo and a line about me are social; TraceID is the address. */
+/** Profile: how others see me. Name, photo, about and card fields are unified social.json; TraceID is the address. */
 async function paintMeProfile() {
   const main = $("wt-main");
   const tid = kernel.id.traceid;
   const pub = kernel.id.pubHex;
-  const s = await loadSocial(tid, pub) || {};
+  const s = await loadSocial(tid, pub, true) || {};
   const av = s.avatar && String(s.avatar).startsWith("data:")
     ? `<img alt="" src="${esc(s.avatar)}" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">` : esc(avatarInitials(tid));
+  const L = {
+    name: zhLabel("Name", "名稱", "名称"),
+    about: zhLabel("About", "簡介", "简介"),
+    work: zhLabel("Work", "工作", "工作"),
+    place: zhLabel("Place", "所在地", "所在地"),
+    langs: zhLabel("Languages", "語言", "语言"),
+    link: zhLabel("Link", "連結", "链接"),
+  };
   main.innerHTML = `<div class="wt-scroll">
-      <div class="wt-prof-av"><button type="button" class="wt-av" id="wt-pf-av" style="background:hsl(${hueFromStr(tid)},45%,42%)">${av}</button>
+      <div class="wt-prof-av"><button type="button" class="wt-av" id="wt-pf-av" style="padding:0;overflow:hidden;background:hsl(${hueFromStr(tid)},45%,42%)">${av}</button>
         <small>${esc(zhLabel("Tap to change", "點按更換", "点按更换"))}</small><input type="file" accept="image/*" class="wt-hidden" id="wt-pf-file"></div>
       <div class="wt-cells">
-        ${setRow({ id: "name", label: zhLabel("Name", "名稱", "名称"), value: s.name || "—", sub: zhLabel("What friends see. Not your TraceID.", "朋友看到的名字，不是 TraceID。", "朋友看到的名字，不是 TraceID。") })}
-        ${setRow({ id: "about", label: zhLabel("About", "簡介", "简介"), value: s.about || "—" })}
+        ${setRow({ id: "name", label: L.name, value: s.name || "—", sub: zhLabel("What friends see. Not your TraceID.", "朋友看到的名字，不是 TraceID。", "朋友看到的名字，不是 TraceID。") })}
+        ${setRow({ id: "about", label: L.about, value: s.about || "—" })}
+      </div>
+      <div class="wt-cells">
+        ${setRow({ id: "work", label: L.work, value: s.work || "—" })}
+        ${setRow({ id: "place", label: L.place, value: s.place || "—" })}
+        ${setRow({ id: "langs", label: L.langs, value: s.langs || "—" })}
+        ${setRow({ id: "link", label: L.link, value: s.link || "—" })}
       </div>
       <div class="wt-cells">
         ${setRow({ id: "tid", label: "TraceID", value: tid, sub: zhLabel("Your address on EUS — tap to copy", "你在 EUS 的位址 — 點按複製", "你在 EUS 的地址 — 点按复制") })}
@@ -6808,15 +6620,17 @@ async function paintMeProfile() {
       </div>
     </div>`;
   const q = (id) => main.querySelector(`[data-set="${id}"]`);
+  const MAX = { name: 80, about: 140, work: 200, place: 200, langs: 200, link: 200 };
   const ask = async (key, label, cur) => {
     const v = await LT.ui.prompt(label, cur || "");
     if (v == null) return;
-    await saveMySocial({ [key]: String(v).trim().slice(0, key === "about" ? 140 : 80) });
+    await saveMySocial({ [key]: String(v).trim().slice(0, MAX[key] || 200) });
     paintMeProfile();
   };
-  q("name").onclick = () => ask("name", zhLabel("Name", "名稱", "名称"), s.name);
-  q("about").onclick = () => ask("about", zhLabel("About", "簡介", "简介"), s.about);
-  q("tid").onclick = () => kernel.call("device.copy", tid).then(() => alert("TraceID copied")).catch(() => {});
+  for (const k of ["name", "about", "work", "place", "langs", "link"]) {
+    q(k).onclick = () => ask(k, L[k], s[k]);
+  }
+  q("tid").onclick = () => kernel.call("device.copy", tid).then(() => alert(zhLabel("TraceID copied", "已複製 TraceID", "已复制 TraceID"))).catch(() => {});
   q("qr").onclick = () => { mainTab = "contacts"; screen = "myqr"; paintAll(); };
   const file = $("wt-pf-file");
   $("wt-pf-av").onclick = () => file.click();
@@ -7068,24 +6882,15 @@ async function paintGroupInfo() {
   if (rn) rn.onclick = async () => {
     const name = String($("wt-gi-name").value || "").trim();
     if (!name) return;
-    const meta = await readGroupMeta(g2.owner, curGid);
-    const next = Object.assign({}, meta || g2, { name, v: ((meta && meta.v) || 1) + 1, ts: Date.now(), gid: curGid, owner: g2.owner, members: g2.members });
-    const meM = { tid: kernel.id.traceid, pub: me };
-    await kernel.db.writeJSON([...groupRoot(meM, curGid), "meta"], next);
-    await postGroupLive(groupRoot(meM, curGid), JSON.stringify({ wt: "gupd", gid: curGid }), g2.members, { retry: true });
-    await reconcileGroupFromOwner(curGid);
+    await kernel.call("social.groupEdit", { gid: curGid, name });
+    stateCache = null;
     paintGroupInfo();
   };
   for (const b of main.querySelectorAll("[data-rm]")) {
     b.onclick = async () => {
       const pub = b.getAttribute("data-rm");
-      const members = (g2.members || []).filter((x) => x.pub !== pub);
-      const meta = await readGroupMeta(g2.owner, curGid);
-      const next = Object.assign({}, meta || {}, { gid: curGid, name: g2.name, owner: g2.owner, members, v: ((meta && meta.v) || 1) + 1, ts: Date.now() });
-      const meM = { tid: kernel.id.traceid, pub: me };
-      await kernel.db.writeJSON([...groupRoot(meM, curGid), "meta"], next);
-      await postGroupLive(groupRoot(meM, curGid), JSON.stringify({ wt: "gupd", gid: curGid }), g2.members, { retry: true });
-      await reconcileGroupFromOwner(curGid);
+      await kernel.call("social.groupEdit", { gid: curGid, remove: [pub] });
+      stateCache = null;
       paintGroupInfo();
     };
   }
@@ -7100,17 +6905,8 @@ async function paintGroupInfo() {
     if (!pub) return;
     const rec = candidates.find((p) => p.tid === pub || p.pub === pub);
     if (!rec) { alert("Not in contacts"); return; }
-    const members = (g2.members || []).concat([normMember(rec)]);
-    const meta = await readGroupMeta(g2.owner, curGid);
-    const next = Object.assign({}, meta || {}, { gid: curGid, name: g2.name, owner: g2.owner, members, v: ((meta && meta.v) || 1) + 1, ts: Date.now() });
-    const meM = { tid: kernel.id.traceid, pub: me };
-    await kernel.db.writeJSON([...groupRoot(meM, curGid), "meta"], next);
-    const inv = JSON.stringify({ wt: "ginv", gid: curGid, name: g2.name, owner: g2.owner, members });
-    await ensureChatLaws(peerOf(rec));
-    await postLive(await myThread(peerOf(rec)), inv, rec.pub, { retry: true });
-    await postGroupLive(groupRoot(meM, curGid), JSON.stringify({ wt: "gupd", gid: curGid }), members, { retry: true });
-    await joinGroupMeta(next);
-    await reconcileGroupFromOwner(curGid);
+    await kernel.call("social.groupEdit", { gid: curGid, add: [normMember(rec)] });
+    stateCache = null;
     paintGroupInfo();
   };
   $("wt-gi-leave").onclick = async () => {

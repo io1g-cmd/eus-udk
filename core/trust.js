@@ -88,7 +88,7 @@
     const mode = modeTok || null;
     const xfer = xferTok || null;
     const audit = auditTok || null;
-    if (mode && !MODES.has(mode)) return null;
+    if (mode && !MODES.has(mode) && !(mode === "X" && isThreadTag(tag))) return null;
     if (xfer && !XFERS.has(xfer)) return null;
     if (audit && !AUDITS.has(audit)) return null;
     let freq = null;
@@ -149,6 +149,20 @@
   }
 
   /** Collapse many overlapping path-laws (stale tags OK) into one runtime offer. Rank: T>E>R=S. */
+  /** Resolve one peer's matched laws at a path node:
+   *  - Explicit per-person exception (p:<pub>) overrides circle laws at that node (X = deny/cut).
+   *  - Otherwise (all existing data), union across circles via collapseTagLaws (T > E > R=S). */
+  function resolvePeerHit(hit) {
+    if (!Array.isArray(hit) || !hit.length) return null;
+    const ex = hit.filter((t) => t && isThreadTag(t.tag));
+    if (ex.length) {
+      if (ex.some((t) => t.mode === "X")) return { cut: true, exception: true };
+      const u = collapseTagLaws(ex);
+      return u ? Object.assign({}, u, { exception: true }) : null;
+    }
+    return collapseTagLaws(hit);
+  }
+
   function collapseTagLaws(tags) {
     const list = (tags || []).filter((t) => t && t.tag && MODES.has(t.mode));
     if (!list.length) return null;
@@ -1560,8 +1574,8 @@
           paths.push({ path: s.path, cut: true, tags: [] });
           continue;
         }
-        const union = collapseTagLaws(hit);
-        if (!union) continue;
+        const union = resolvePeerHit(hit);
+        if (!union || union.cut) { paths.push({ path: s.path, cut: true, tags: [] }); continue; }
         // A derived contact reaches me through somebody's introduction, so nothing I advertise
         // may exceed what that introduction carried — the ceiling rides every path, not just the
         // one it came from, and a direction it cannot cover is advertised as a cut.
@@ -1997,7 +2011,7 @@
     Trust, parsePathTag, formatPathTag, parsePathTagList, fillPathTag, canRequest, canSupply,
     indexPathEntries, resolveAt, advertisedAt, tagAtPolicy, clockDonor, normCaps, normPipe, pipeStance,
     XFERS: ["L", "D"], AUDITS: ["O", "R"], DEFAULT_AUDIT,
-    EVERYONE, isEveryone, modeRank, xferDir, lawShape, collapseTagLaws, clampLaw, parseCap, formatCap,
+    EVERYONE, isEveryone, modeRank, xferDir, lawShape, collapseTagLaws, resolvePeerHit, clampLaw, parseCap, formatCap,
     subsumeJobs, jobDominates,
     threadTag, isThreadTag, THREAD_PREFIX,
   });

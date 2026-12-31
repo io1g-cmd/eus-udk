@@ -111,7 +111,7 @@ LT.registerApp("consense/table", function (kernel, LT, target) {
           try {
             const now = Date.now(), closes = now + S.days * 864e5, seats = S.who ? inC(S.who).map((p) => p.pub) : [], n = count();
             // Everyone counts the same seats: a circle small enough is written out, since its name means other people on another device.
-            const whoIs = !S.who ? { pubs: [kernel.id.pubHex] } : seats.length && seats.length <= 500 && seats.length >= n - 1 ? { tag: S.who, pubs: [...new Set([...seats, kernel.id.pubHex])] } : { tag: S.who };
+            const whoIs = !S.who ? { pubs: [kernel.id.pubHex] } : seats.length && seats.length <= 500 && seats.length >= n - 1 ? { tag: S.who, pubs: [...new Set([...seats, kernel.id.pubHex])] } : { tag: S.who, snapshot: true };
             let agenda = from.paths || [];
             if (!has) { const key = JSON.stringify([title, S.at, S.acts]); if (!raised || raised.key !== key) { const m = await kernel.call("matter.raise", [{ kind: "table.ask", text: title, acts: S.acts.map((label, i) => ({ id: ["yes", "no"][i] || "o" + (i + 1), label })), due: closes }, { at: S.at }]); if (!m || !m.path) throw new Error("no matter path"); raised = { key, path: m.path }; } agenda = [raised.path]; }
             const r = { pass: S.exact ? { n: S.exact } : S.pass, by: "person" }, min = S.more ? Math.floor(+v.min.value) || 0 : 0; if (min > 0) r.min = { n: min }; if (S.more && v.quiet.value !== "none") r.quiet = v.quiet.value;

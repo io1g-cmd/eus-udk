@@ -10,17 +10,17 @@
   const NOTICE_MS = 10000;
   // reach = { read, write }: path roots the app may touch ("*" everything, "@workspace" its own
   // private folder). null = everything. Agents get theirs from their package.
-  const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", bond: "ask", outer: "ask", hw: "ask", clip: "ask", ties: "ask", reach: null, record: true };
-  const ASK = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"]);
+  const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", bond: "ask", outer: "ask", hw: "ask", clip: "ask", ties: "ask", social: "ask", reach: null, record: true };
+  const ASK = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social"]);
   const SWITCH = new Set(["write", "net"]);
-  const PASS_SENSITIVE = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "write", "net"]);
-  const ALL_LIMIT_CAPS = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "civic", "parts", "view", "read"]);
-  const DROPPABLE = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "civic", "read", "parts", "view", "local"]);
+  const PASS_SENSITIVE = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "write", "net"]);
+  const ALL_LIMIT_CAPS = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "civic", "parts", "view", "read"]);
+  const DROPPABLE = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "civic", "read", "parts", "view", "local"]);
   const EDGE_DAYS = 14;
   const EDGE_MAX = 64;
   const MAX_CALL_DEPTH = 16;
-  const LABEL = { civic: "Speak outside its own place", write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach", parts: "Shared parts", view: "Embedded view", compartment: "Zero-power compartment", read: "Read data", local: "Local storage" };
-  const NEED = { camera: "use the camera", ties: "change who is in your circles and what they may exchange with you", clip: "read what you copied", geo: "use your location", mic: "use the microphone",
+  const LABEL = { civic: "Speak outside its own place", write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", social: "Speak as me", kiosk: "Hide button", reach: "Reach", parts: "Shared parts", view: "Embedded view", compartment: "Zero-power compartment", read: "Read data", local: "Local storage" };
+  const NEED = { social: "write to people and show itself to them in your name", camera: "use the camera", ties: "change who is in your circles and what they may exchange with you", clip: "read what you copied", geo: "use your location", mic: "use the microphone",
     key: "sign keys and holdings as you — machines that trust you will act on them",
     bond: "use your bonds to send TP or sign lines as you",
     outer: "make outer keys and sign plain text with them",
@@ -34,10 +34,10 @@
   const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
-  const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
+  const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "social", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
   /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
   const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
@@ -69,7 +69,7 @@
     "peer.send": "net", "peer.online": "read",
     "local.get": "local", "local.set": "local", "local.del": "local", "local.keys": "local",
   };
-  const CALL_CAPS = { "net.pace": "local", "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.circle": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  const CALL_CAPS = { "net.pace": "local", "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.redo": "ties", "relation.circle": "ties", "relation.set": "ties", "relation.import": "ties", "social.block": "ties", "social.groupCreate": "ties", "social.groupEdit": "ties", "social.groupLeave": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
   /** Reads that show whom an app has on screen; net/pace.js lets those people through first. */
   const LOOKS = /^(db\.(resolve\w*|list|meta|view)|trust\.peerInfo|people\.circle|topic\.(thread|get|person))$/;
   const paceOf = (k) => (k.port && k.port.pace) || null;
@@ -165,13 +165,21 @@
     const p = op === "call" ? args[1] : args[0], s = toSegs(op === "call" ? (Array.isArray(p) ? (Array.isArray(p[0]) || String(p[0]).includes("/") ? p[0] : p) : p && p.path) : p);
     return s[0] === "contact" && s[2] === k.id.pubHex && (s[3] === "to" || s[3] === "tag");
   };
+  /** Words under my own name (my card, a letter to somebody), whatever the call is named. */
+  const asMe = (k, op, args) => {
+    const ref = op === "call" ? String(args[0] || "") : op;
+    if (ref.startsWith("social.")) return true;
+    if (!/^(post|db\.(write|writeText|writeJSON|writeStream|remove|endorse|purge))$/.test(ref)) return false;
+    const p = op === "call" ? args[1] : args[0], s = toSegs(op === "call" ? (Array.isArray(p) ? (Array.isArray(p[0]) || String(p[0]).includes("/") ? p[0] : p) : p && p.path) : p);
+    return s[0] === "profile" && s[2] === k.id.pubHex && (s[3] === "to" || s[3] === "social" || s[3] === "social.json" || s[3] === "groups");
+  };
   async function policy(k, path) {
     const s = st(k);
     const key = keyOf(path);
     if (!s.pol.has(key)) {
       const saved = await k.local.get(["os", "perm", ...toSegs(path)]).catch(() => null);
       // The programs this system comes with run its contacts; anything else asks, or opens relation.open.
-      s.pol.set(key, Object.assign({}, DEFAULTS, comesWith(key) ? { ties: "allow" } : {}, saved && typeof saved === "object" ? saved : {}));
+      s.pol.set(key, Object.assign({}, DEFAULTS, comesWith(key) ? { ties: "allow", social: "allow" } : {}, saved && typeof saved === "object" ? saved : {}));
     }
     return s.pol.get(key);
   }
@@ -259,9 +267,9 @@
   // affairs unasked, since only that program acts on them. Anywhere else it is a guest: the system
   // asks, for this once or for that realm until a day. A voice given as me is pressed by me: a
   // program never holds it, except a helper of mine inside a realm I gave it.
-  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer"]);
+  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer", ".programs", ".roster"]);
   const REALM_DAYS = 40, REALM_MAX = 64, NO_MS = 10 * 60000;
-  const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "layer.set"]);
+  const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "round.roster", "layer.set", "layer.acceptProgram", "layer.revokeProgram"]);
   const VOICE = new Set(["matter.answer", "matter.pass", "matter.undo", "matter.way"]);
   function normRealms(v) {
     return (Array.isArray(v) ? v : []).map((r) => ({ at: toSegs(r && r.at), until: Number(r && r.until) || 0 })).filter((r) => r.at.length && r.until > Date.now()).slice(-REALM_MAX);
@@ -903,7 +911,7 @@
         clean._chain = serving && serving.length ? uniqueCallers(serving, app.key).map((x) => x.path.slice()) : [];
         params = clean;
       }
-      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
           const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
           opts._by = app.path.slice();
@@ -1117,6 +1125,7 @@
     if (!run) throw new Error("not available to apps: " + op);
     if (typeof resolved.capAsync === "function") cap = await resolved.capAsync();
     if (tiesPath(k, String(op || ""), a)) cap = "ties";
+    else if (cap === "write" && asMe(k, String(op || ""), a)) cap = "social";
     const label = op === "call" ? String(a[0] || "") : String(op);
     const at = pathHint(op, a);
 
@@ -1648,7 +1657,7 @@
       const capsEl = el.querySelector("[data-el=caps]");
       const paintCaps = () => {
         const p = cached(k, segs);
-        capsEl.innerHTML = ["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"].map((c) => {
+        capsEl.innerHTML = ["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social"].map((c) => {
           const locked = lim.zero || lim.deny.has(c);
           const why = locked ? "<i>Self-limited in signed package</i>"
             : c === "net" ? "<i>Internet and peers · applies next time the app opens</i>"

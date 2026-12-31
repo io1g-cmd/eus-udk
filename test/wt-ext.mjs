@@ -7,6 +7,7 @@ import { chromium } from "../tools/node_modules/playwright/index.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = readFileSync(join(root, "hub/worldtalk.js"), "utf8");
+const socSrc = readFileSync(join(root, "core/social.js"), "utf8");
 const shotDir = "/tmp/wt-ext/shots";
 mkdirSync(shotDir, { recursive: true });
 let pass = 0, fail = 0;
@@ -78,7 +79,7 @@ await page.exposeFunction("wtBusPost", async (row) => {
 });
 try {
   await page.goto(origin);
-  await page.evaluate(({ src, actSrc, A, B }) => {
+  await page.evaluate(({ src, actSrc, socSrc, A, B }) => {
     const json = new Map();
     json.set(["profile", "ann", A, "config", "worldtalk"].join("\n"), {
       seededMe: true,
@@ -169,11 +170,11 @@ try {
       },
       ledger: { childrenOf: async () => [] },
     };
-    (0, eval)(actSrc); LT.Action.mount(kernel); const base = kernel.call; kernel.call = async (ref, arg) => { const [ns, m] = String(ref).split("."); if (ns === "action") { (window.__calls = window.__calls || []).push(ref); return window.__svc.action[m](arg); } return base(ref, arg); };
+    (0, eval)(actSrc); (0, eval)(socSrc); LT.Action.mount(kernel); LT.Social.mount(kernel); const base = kernel.call; kernel.call = async (ref, arg) => { const [ns, m] = String(ref).split("."); if (ns === "action" || ns === "social") { (window.__calls = window.__calls || []).push(ref); return window.__svc[ns][m](arg); } return base(ref, arg); };
     window.__kernel = kernel;
     document.body.innerHTML = '<div id="app" style="width:390px;height:844px;position:relative"></div>';
     window.__app(kernel, document.getElementById("app"), LT);
-  }, { src, actSrc, A, B });
+  }, { src, actSrc, socSrc, A, B });
   await page.waitForSelector(".wt-row", { timeout: 8000 });
   await page.locator(".wt-row[data-pub='" + B + "']").click();
   ok(!(await page.evaluate(() => (window.__calls || []).includes("remote.share"))), "remote.go waits for the share button");

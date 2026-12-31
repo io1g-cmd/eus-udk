@@ -13,9 +13,13 @@
 (function __lt_core_round() {
   const ROUND = ".round";
   const RESULT = ".result";
+  const ROSTER = ".roster";
   const ANS = ".r";
   const ROUND_V = "eus.round/1";
   const RESULT_V = "eus.round.result/1";
+  const ROSTER_V = "eus.roster/1";
+  const ROSTER_CHUNK_V = "eus.roster.chunk/1";
+  const ROSTER_CHUNK_SIZE = 500;
   const PUB_RE = /^[0-9a-f]{64}$/;
   const HASH_RE = /^[0-9a-f]{64}$/;
   const ID_RE = /^[a-z0-9._-]{1,80}$/i;
@@ -65,6 +69,64 @@
     return U().hex(await U().sha256(U().utf8(U().canon(v))));
   }
 
+  // ---- Merkle roster helpers (verifiable electorate for > 500 seats) ------------------------
+  async function rosterLeafHash(pub, weight) {
+    const tag = weight != null && weight !== 1 ? (pub + ":" + weight) : pub;
+    const raw = U().utf8(tag);
+    const buf = new Uint8Array(1 + raw.length);
+    buf[0] = 0x00;
+    buf.set(raw, 1);
+    return U().hex(await U().sha256(buf));
+  }
+  async function merkleParent(leftHex, rightHex) {
+    const l = U().unhex(leftHex), r = U().unhex(rightHex);
+    const buf = new Uint8Array(1 + l.length + r.length);
+    buf[0] = 0x01;
+    buf.set(l, 1);
+    buf.set(r, 1 + l.length);
+    return U().hex(await U().sha256(buf));
+  }
+  async function buildMerkleTree(leafHexes) {
+    if (!leafHexes.length) {
+      const empty = U().hex(await U().sha256(new Uint8Array([0x00])));
+      return { root: empty, levels: [[empty]] };
+    }
+    const levels = [leafHexes.slice()];
+    let cur = leafHexes;
+    while (cur.length > 1) {
+      const next = [];
+      for (let i = 0; i < cur.length; i += 2) {
+        const left = cur[i];
+        const right = i + 1 < cur.length ? cur[i + 1] : left;
+        next.push(await merkleParent(left, right));
+      }
+      levels.push(next);
+      cur = next;
+    }
+    return { root: cur[0], levels };
+  }
+  function extractMerkleProof(levels, index) {
+    const proof = [];
+    let idx = index;
+    for (let lv = 0; lv < levels.length - 1; lv++) {
+      const arr = levels[lv];
+      const isRight = (idx & 1) === 1;
+      const sibIdx = isRight ? idx - 1 : (idx + 1 < arr.length ? idx + 1 : idx);
+      proof.push({ side: isRight ? "L" : "R", hash: arr[sibIdx] });
+      idx = idx >>> 1;
+    }
+    return proof;
+  }
+  async function verifyMerkleProof(pub, weight, proof, expectedRoot) {
+    if (!PUB_RE.test(lc(pub)) || !HASH_RE.test(lc(expectedRoot)) || !Array.isArray(proof)) return false;
+    let cur = await rosterLeafHash(lc(pub), weight);
+    for (const step of proof) {
+      if (!step || !HASH_RE.test(lc(step.hash))) return false;
+      cur = step.side === "L" ? await merkleParent(lc(step.hash), cur) : await merkleParent(cur, lc(step.hash));
+    }
+    return cur === lc(expectedRoot);
+  }
+
   function normRule(raw) {
     const r = obj(raw);
     let pass = "half";
@@ -94,6 +156,12 @@
     if (Array.isArray(w.pubs)) {
       out.pubs = [...new Set(w.pubs.map(lc).filter((p) => PUB_RE.test(p)))].sort();
     }
+    if (w.roster) {
+      try { const rs = toSegs(w.roster); if (rs.length >= 2) out.roster = rs; } catch {}
+    }
+    if (w.root && HASH_RE.test(lc(w.root))) out.root = lc(w.root);
+    if (w.n != null && Number.isFinite(Number(w.n)) && Number(w.n) >= 0) out.n = Math.floor(Number(w.n));
+    if (w.snapshot === true) out.snapshot = true;
     if (w.weights && typeof w.weights === "object" && !Array.isArray(w.weights)) {
       const wm = {};
       for (const [k, v] of Object.entries(w.weights)) {
@@ -245,6 +313,7 @@
         rounds: new Map(),      // roundPathKey -> { path, at, id, doc, author }
         results: new Map(),     // roundPathKey -> { doc, pub, ts, hash }
         allResults: new Map(),  // roundPathKey -> Map<hash, { doc, pub, ts, hash }> (detects contradictions!)
+        rosterCache: new Map(), // rosterPathKey|root -> { pubs, weights, levels, root, n }
         loaded: false,
         ready: null,
       };
@@ -295,10 +364,189 @@
     s.loaded = true;
   }
 
+  // ---- verifiable signed roster (Merkle root + chunks) --------------------------------------
+  async function createRoster(k, p) {
+    const o = obj(p);
+    const at = toSegs(o.at);
+    if (!at.length) throw new Error("round.roster requires at path");
+    const tag = o.tag ? str(o.tag, 48) : "";
+    const weights = {};
+    if (o.weights && typeof o.weights === "object" && !Array.isArray(o.weights)) {
+      for (const [pub, w] of Object.entries(o.weights)) {
+        const lp = lc(pub), n = Number(w);
+        if (PUB_RE.test(lp) && Number.isFinite(n) && n >= 0) weights[lp] = n;
+      }
+    }
+    const set = new Set();
+    if (Array.isArray(o.pubs) && o.pubs.length) {
+      for (const x of o.pubs) { const lp = lc(x); if (PUB_RE.test(lp)) set.add(lp); }
+    } else if (tag) {
+      if (k.trust && typeof k.trust.tagMembers === "function") {
+        for (const pub of await k.trust.tagMembers(tag).catch(() => [])) {
+          const lp = lc(pub); if (PUB_RE.test(lp)) set.add(lp);
+        }
+      } else {
+        const dir = await k.trust.directory().catch(() => ({ people: [] }));
+        for (const row of dir.people || []) if ((row.tags || []).includes(tag)) set.add(lc(row.pub));
+      }
+      if (o.includeSelf !== false && k.id && PUB_RE.test(k.id.pubHex)) set.add(lc(k.id.pubHex));
+    } else {
+      throw new Error("round.roster requires tag or pubs");
+    }
+    const pubs = [...set].sort();
+    const hasWeights = Object.keys(weights).length > 0;
+    const leaves = [];
+    for (let i = 0; i < pubs.length; i++) {
+      leaves.push(await rosterLeafHash(pubs[i], hasWeights ? (weights[pubs[i]] != null ? weights[pubs[i]] : 1) : 1));
+    }
+    const { root, levels } = await buildMerkleTree(leaves);
+    const id = str(o.id, 64) || (root.slice(0, 16) + "-" + String(U().tick()).slice(-6));
+    if (!ID_RE.test(id)) throw new Error("invalid roster id");
+    const rosterPath = [...at, ROSTER, id];
+    const chunkHashes = [];
+    for (let ci = 0, off = 0; off < pubs.length; ci++, off += ROSTER_CHUNK_SIZE) {
+      const slice = pubs.slice(off, off + ROSTER_CHUNK_SIZE);
+      const chunkDoc = { v: ROSTER_CHUNK_V, i: ci, pubs: slice };
+      if (hasWeights) {
+        const cw = {};
+        for (const pb of slice) if (weights[pb] != null) cw[pb] = weights[pb];
+        if (Object.keys(cw).length) chunkDoc.weights = cw;
+      }
+      chunkHashes.push(await sha256Canon(chunkDoc));
+      await k.db.writeJSON([...rosterPath, "c", String(ci)], chunkDoc);
+    }
+    const header = {
+      v: ROSTER_V,
+      root,
+      n: pubs.length,
+      chunkSize: ROSTER_CHUNK_SIZE,
+      chunks: chunkHashes,
+      tag: tag || undefined,
+      author: k.id.pubHex,
+      ts: Date.now(),
+    };
+    await k.db.writeJSON(rosterPath, header);
+    st(k).rosterCache.set(keyOf(rosterPath) + "|" + root, { pubs, weights, levels, root, n: pubs.length, header });
+    return { path: rosterPath, root, n: pubs.length, chunks: chunkHashes.length, tag: tag || null };
+  }
+
+  async function readRosterJson(k, segs) {
+    const viaDb = await k.db.resolveJSON(segs).catch(() => null);
+    if (viaDb && typeof viaDb === "object") return viaDb;
+    const claims = await k.ledger.at(segs).catch(() => []);
+    let best = null;
+    for (const c of claims) if (c && c.hash && (!best || c.ts >= best.ts)) best = c;
+    if (!best) return null;
+    return k.blobs.getJSON(best.hash).catch(() => null);
+  }
+
+  async function loadVerifiedRoster(k, rosterPath, expectedRoot) {
+    const segs = toSegs(rosterPath);
+    const wantRoot = lc(expectedRoot);
+    const cacheKey = keyOf(segs) + "|" + wantRoot;
+    const s = st(k);
+    if (s.rosterCache.has(cacheKey)) return s.rosterCache.get(cacheKey);
+    const header = await readRosterJson(k, segs);
+    if (!header || header.v !== ROSTER_V || !HASH_RE.test(lc(header.root)) || !Array.isArray(header.chunks)) return null;
+    if (wantRoot && lc(header.root) !== wantRoot) return null;
+    const pubs = [];
+    const weights = {};
+    let hasWeights = false;
+    for (let ci = 0; ci < header.chunks.length; ci++) {
+      const ch = await readRosterJson(k, [...segs, "c", String(ci)]);
+      if (!ch || ch.v !== ROSTER_CHUNK_V || ch.i !== ci || !Array.isArray(ch.pubs)) return null;
+      const chHash = await sha256Canon(ch);
+      if (chHash !== header.chunks[ci]) return null; // tampered chunk!
+      for (const pb of ch.pubs) {
+        const lp = lc(pb);
+        if (!PUB_RE.test(lp)) return null;
+        pubs.push(lp);
+      }
+      if (ch.weights && typeof ch.weights === "object") {
+        hasWeights = true;
+        for (const [pb, w] of Object.entries(ch.weights)) {
+          const lp = lc(pb), n = Number(w);
+          if (PUB_RE.test(lp) && Number.isFinite(n) && n >= 0) weights[lp] = n;
+        }
+      }
+    }
+    if (pubs.length !== Number(header.n)) return null;
+    // Verify sorted & unique, then recompute Merkle root
+    for (let i = 1; i < pubs.length; i++) if (pubs[i] <= pubs[i - 1]) return null;
+    const leaves = [];
+    for (let i = 0; i < pubs.length; i++) {
+      leaves.push(await rosterLeafHash(pubs[i], hasWeights ? (weights[pubs[i]] != null ? weights[pubs[i]] : 1) : 1));
+    }
+    const { root, levels } = await buildMerkleTree(leaves);
+    if (root !== lc(header.root)) return null; // Merkle root mismatch!
+    const verified = { pubs, weights, levels, root, n: pubs.length, header };
+    s.rosterCache.set(cacheKey, verified);
+    return verified;
+  }
+
+  async function rosterProof(k, p) {
+    const o = obj(p);
+    const pub = lc(o.pub || "");
+    if (!PUB_RE.test(pub)) throw new Error("round.proof requires 64-hex pub");
+    let rosterPath = o.roster ? toSegs(o.roster) : null;
+    let expectedRoot = o.root ? lc(o.root) : "";
+    if (!rosterPath && o.path) {
+      const segs = toSegs(o.path);
+      const entry = st(k).rounds.get(keyOf(segs));
+      const doc = entry ? entry.doc : await k.db.resolveJSON(segs).catch(() => null);
+      if (doc && doc.v === ROUND_V && doc.who && doc.who.roster) {
+        rosterPath = toSegs(doc.who.roster);
+        expectedRoot = lc(doc.who.root || "");
+      } else {
+        rosterPath = segs;
+      }
+    }
+    if (!rosterPath) throw new Error("round.proof requires path or roster");
+    const verified = await loadVerifiedRoster(k, rosterPath, expectedRoot);
+    if (!verified) return { ok: false, reason: "roster unavailable or invalid" };
+    // Binary search in sorted pubs
+    let lo = 0, hi = verified.pubs.length - 1, idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const cur = verified.pubs[mid];
+      if (cur === pub) { idx = mid; break; }
+      if (cur < pub) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (idx < 0) return { ok: false, pub, root: verified.root, n: verified.n, reason: "not in roster" };
+    const weight = verified.weights[pub] != null ? verified.weights[pub] : 1;
+    const leaf = verified.levels[0][idx];
+    const proof = extractMerkleProof(verified.levels, idx);
+    return { ok: true, pub, weight, index: idx, leaf, proof, root: verified.root, n: verified.n };
+  }
+
+  async function verifyProofApi(p) {
+    const o = obj(p);
+    const ok = await verifyMerkleProof(o.pub, o.weight != null ? Number(o.weight) : 1, o.proof, o.root);
+    return { ok, pub: lc(o.pub || ""), root: lc(o.root || "") };
+  }
+
   // ---- eligible voters & strict single-person cutoff-enforced answer reader -----------------
   async function resolveEligible(k, doc) {
     const who = normWho(doc.who);
     const rolesMap = k._svc && k._svc.has("key") ? await k.call("key.roles").catch(() => ({})) : {};
+    if (who.roster && who.root) {
+      const verified = await loadVerifiedRoster(k, who.roster, who.root);
+      if (!verified) return []; // Tampered or missing verifiable roster -> never silently fall back to local contacts!
+      const out = new Array(verified.pubs.length);
+      for (let i = 0; i < verified.pubs.length; i++) {
+        const pub = verified.pubs[i];
+        const roles = rolesMap[pub] || [];
+        let role = "";
+        if (pub === lc(doc.chair)) role = "chair";
+        else if (roles.includes("chair")) role = "chair";
+        else if (roles.includes("clerk")) role = "clerk";
+        else if (roles.length) role = roles[0];
+        const w = verified.weights[pub] != null ? verified.weights[pub] : (who.weights && who.weights[pub] != null ? who.weights[pub] : 1);
+        out[i] = { pub, name: pub === k.id.pubHex ? k.id.traceid : pub.slice(0, 8), role, weight: w };
+      }
+      return out;
+    }
     const set = new Set();
     if (Array.isArray(who.pubs) && who.pubs.length) {
       for (const p of who.pubs) set.add(p);
@@ -623,6 +871,14 @@
     return false;
   }
 
+  async function programAcceptance(k, at, by) {
+    const Layer = L() && L().Layer;
+    if (!Layer || typeof Layer.checkProgram !== "function") return null;
+    const chk = await Layer.checkProgram(k, { at, program: by, can: "speak" }).catch(() => null);
+    if (!chk || !chk.hasRegister || chk.accepted) return null;
+    return { unaccepted: true, program: Array.isArray(by) ? by.slice() : toSegs(by), programReason: chk.reason || "not registered" };
+  }
+
   // ---- service API --------------------------------------------------------------------------
   async function listRounds(k, p) {
     const s = st(k);
@@ -644,7 +900,8 @@
       if (roundPred && !roundPred({ at: entry.at, opens: entry.doc.opens || 0, closes: entry.doc.closes || 0, state })) continue;
       const { itemResults, here, of, seatReports } = await computeRoundTally(k, s, entry);
       const done = itemResults.filter((x) => x.tally.passed !== null).length;
-      out.push({
+      const progFlag = await programAcceptance(k, entry.at, entry.doc.by);
+      out.push(Object.assign({
         path: entry.path.slice(),
         title: entry.doc.title,
         at: entry.at.slice(),
@@ -658,7 +915,8 @@
         of,
         up: entry.doc.up || null,
         kids: seatReports.length,
-      });
+        ...(entry.doc.who && entry.doc.who.roster ? { roster: entry.doc.who.roster, rosterRoot: entry.doc.who.root } : {}),
+      }, progFlag || {}));
     }
     out.sort((a, b) => (b.opens || 0) - (a.opens || 0) || keyOf(a.path).localeCompare(keyOf(b.path)));
     return out;
@@ -751,7 +1009,8 @@
     }
 
     const curState = roundState(entry.doc, !!resRec, Date.now());
-    return {
+    const progFlag = await programAcceptance(k, entry.at, entry.doc.by);
+    return Object.assign({
       path: entry.path.slice(),
       id: entry.id,
       title: entry.doc.title,
@@ -779,7 +1038,8 @@
       discussion: items,
       talk: talkPath,
       mayClose: curState !== "done" && (await canChair(k, entry)),
-    };
+      ...(entry.doc.who && entry.doc.who.roster ? { roster: entry.doc.who.roster, rosterRoot: entry.doc.who.root } : {}),
+    }, progFlag || {});
   }
 
   async function openRound(k, p) {
@@ -795,6 +1055,24 @@
       agenda = (listed.items || []).map((m) => m.path).filter((x) => Array.isArray(x) && x.length >= 3);
     }
     const who = normWho(o.who);
+    // Verifiable electorate: auto-snapshot when snapshot:true or when a circle has > 500 members!
+    if (!who.roster && !who.pubs && who.tag) {
+      const tagM = k.trust && typeof k.trust.tagMembers === "function" ? await k.trust.tagMembers(who.tag).catch(() => []) : [];
+      if (who.snapshot || tagM.length > ROSTER_CHUNK_SIZE) {
+        const snap = await createRoster(k, { at, tag: who.tag, weights: who.weights });
+        who.roster = snap.path;
+        who.root = snap.root;
+        who.n = snap.n;
+        delete who.snapshot;
+      }
+    } else if (who.snapshot && who.pubs && who.pubs.length) {
+      const snap = await createRoster(k, { at, pubs: who.pubs, weights: who.weights, tag: who.tag });
+      who.roster = snap.path;
+      who.root = snap.root;
+      who.n = snap.n;
+      delete who.pubs;
+      delete who.snapshot;
+    }
     const rule = normRule(o.rule);
     const { seats, seatsHash } = await normSeats(o.seats);
     const opens = o.opens != null && Number.isFinite(Number(o.opens)) ? Math.floor(Number(o.opens)) : Date.now();
@@ -809,6 +1087,7 @@
       const rootPost = await k.call("topic.post", { kind: "note", about: at, subject: label.slice(0, 80), text: label }).catch(() => null);
       if (rootPost && Array.isArray(rootPost.path)) talk = rootPost.path.slice();
     }
+    const by = Array.isArray(o._by) && o._by.length ? toSegs(o._by) : null;
     const doc = {
       v: ROUND_V,
       title,
@@ -823,12 +1102,13 @@
       up,
       talk,
       chair: k.id.pubHex,
+      ...(by ? { by } : {}),
       ts: Date.now(),
     };
     await k.db.writeJSON(path, doc);
     st(k).rounds.set(keyOf(path), { path, at, id, doc, author: k.id.pubHex });
     emitRound(k, { t: "open", path, at });
-    return { id, path, at, seatsHash, talk };
+    return { id, path, at, seatsHash, talk, ...(who.roster ? { roster: who.roster, rosterRoot: who.root, n: who.n } : {}) };
   }
 
   /** Accept/add a child seat on a `by: "realm"` parent round before closing (updates seatsHash). */
@@ -996,8 +1276,11 @@
       say: ready(say),
       close: ready(closeRound),
       live: ready(liveRound),
+      roster: ready(createRoster),
+      proof: ready(rosterProof),
+      verifyProof: (p) => verifyProofApi(p),
     }, {
-      _hint: "group rounds at <path>/.round/<id>: reader-computed tallies, seated nested realms (counted|claimed|contradicting|missing), rule.js once proofs, signed minutes",
+      _hint: "group rounds at <path>/.round/<id>: reader-computed tallies, Merkle verifiable electorate (>500 seats), seated nested realms, rule.js once proofs, signed minutes",
       list: { hint: "rounds under realm {at?, state?}", sig: "<json>", readOnly: true },
       get: { hint: "one round with agenda tallies, participants, seated kids, discussion {path}", sig: "<json>", readOnly: true },
       open: { hint: "open a round {at, title, agenda|pile, who, rule, seats?, opens?, closes?, live?, up?}", sig: "<json>" },
@@ -1006,6 +1289,9 @@
       say: { hint: "post discussion note via topic {path, text, parent?}", sig: "<json>" },
       close: { hint: "close round and sign minutes + rule.js once line {path, next?}", sig: "<json>" },
       live: { hint: "attach or start live media room {path, video?}", sig: "<json>" },
+      roster: { hint: "sign a Merkle-committed voter roster for >500 seats {at, tag|pubs, weights?} -> {path, root, n, chunks}", sig: "<json>" },
+      proof: { hint: "compute Merkle membership proof for a voter {path|roster, pub}", sig: "<json>", readOnly: true },
+      verifyProof: { hint: "verify a voter Merkle membership proof offline {pub, weight?, proof, root}", sig: "<json>", readOnly: true },
     });
     return s.ready;
   }

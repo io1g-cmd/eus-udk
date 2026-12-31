@@ -548,12 +548,22 @@
       kernel.trust.onStance(() => this._pushTerms());
       if (kernel.on) {
         kernel.on("peer", (peer) => {
-          if (!peer || !peer.authed || !this._isSelf(peer.pub) || !this._selfMeshOn()) return;
+          if (!peer || !peer.authed) return;
+          if (this.live) this.live.onPeerReady(peer);
+          if (!this._isSelf(peer.pub) || !this._selfMeshOn()) return;
           this._onSelfPeer(peer).catch(() => {});
         });
       }
+      this._nudgeAt = new Map();
       this.pace = (window.LT && LT.Pace) ? new LT.Pace(this) : null;
       this.live = (window.LT && LT.Live) ? new LT.Live(this) : null;
+      if (kernel.p2p) {
+        const prevUpgrade = kernel.p2p.onUpgrade;
+        kernel.p2p.onUpgrade = (peer) => {
+          if (typeof prevUpgrade === "function") prevUpgrade(peer);
+          if (this.live) this.live.onPeerReady(peer);
+        };
+      }
     }
 
     _sessKey(peerOrPub, sid) {
@@ -1211,19 +1221,33 @@
         if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta) && !(await this.k.blobs.has(c.meta)))
           this._registerNeedHash(c.meta, c.path);
       });
-      for (const e of [...this._needs.values()]) {
-        if (e.path.includes("\n.keys\n")) this._nudgeNeedPull(e.path);
-      }
-      for (const j of this._jobs.values()) {
-        if (p === j.path || p.startsWith(j.path + "\n") || (opts.subtree && j.path.startsWith(p + "\n")))
-          j.nextDue = 0;
-      }
       this._log(`need ${opts.subtree ? "tree " : ""}${p.replace(/\n/g, "/") || "/"}`);
       const instantBundled = this._armBundled(p, opts);
       if (instantBundled) await instantBundled;
-      this._nudgeResponderNeed(p);
-      this._nudgeNeedPull(p);
-      this._kickNeedHolders();
+      let satisfiedLocally = false;
+      if (instantBundled && !opts.subtree) {
+        const localClaims = await this.k.ledger.at(p.split("\n")).catch(() => []);
+        let hasAny = false, missing = false;
+        for (const c of localClaims) {
+          if (!c || !c.hash) continue;
+          hasAny = true;
+          if (!(await this.k.blobs.has(c.hash))) { missing = true; break; }
+          if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta) && !(await this.k.blobs.has(c.meta))) { missing = true; break; }
+        }
+        satisfiedLocally = hasAny && !missing;
+      }
+      if (!satisfiedLocally) {
+        for (const e of [...this._needs.values()]) {
+          if (e.path.includes("\n.keys\n")) this._nudgeNeedPull(e.path);
+        }
+        for (const j of this._jobs.values()) {
+          if (p === j.path || p.startsWith(j.path + "\n") || (opts.subtree && j.path.startsWith(p + "\n")))
+            j.nextDue = 0;
+        }
+        this._nudgeResponderNeed(p);
+        this._nudgeNeedPull(p);
+        this._kickNeedHolders();
+      }
       if (this._needHashes.size) {
         await this._planNeed().catch(() => null);
         if (this._sealedPending.size) {
@@ -1797,12 +1821,37 @@
       }
     }
     _nudgeNeedPull(path) {
+      const now = U.now();
+      const byPeer = new Map();
       for (const j of this._jobs.values()) {
         if (!j.canReq) continue;
         if (path !== j.path && !path.startsWith(j.path + "\n") && !j.path.startsWith(path + "\n")) continue;
         const peer = this.k.p2p.byPub.get(j.peer);
         if (!peer || !peer.authed) continue;
-        peer.send({ t: "port.wantpaths", paths: [j.path] });
+        const ck = j.peer + "\0" + j.path;
+        if (now - (this._nudgeAt.get(ck) || 0) < 1500) continue;
+        this._nudgeAt.set(ck, now);
+        let list = byPeer.get(peer);
+        if (!list) { list = []; byPeer.set(peer, list); }
+        list.push(j.path);
+      }
+      for (const [peer, rawPaths] of byPeer) {
+        // Prefer the most specific covering job root(s) so we never pull both "hub" and "hub\nad33" redundantly.
+        const uniq = [...new Set(rawPaths)].sort((a, b) => b.length - a.length);
+        const pruned = [];
+        for (const r of uniq) {
+          if (!pruned.some((d) => d === r || d.startsWith(r + "\n"))) pruned.push(r);
+        }
+        const sk = this._sessKey(peer);
+        const have = {};
+        if (this.k.ledger && typeof this.k.ledger.rootDigest === "function") {
+          for (const r of pruned) {
+            if (r.includes("\n")) continue;
+            const cur = this._rootCursor.get(sk + "\0" + r);
+            if (cur && cur.epoch && cur.seq > 0) have[r] = { epoch: cur.epoch, seq: cur.seq, count: cur.count || 0, xor: cur.xor || "" };
+          }
+        }
+        peer.send({ t: "port.wantpaths", paths: pruned, have });
       }
     }
     _nudgeResponderNeed(path) {
@@ -1957,12 +2006,27 @@
             this._noteHashPeer(c.hash, peer.pub, c.path, peer.sid);
             const wantBlob = autoRoots.has(c.path) || [...autoRoots].some((r) => c.path.startsWith(r + "\n"))
               || this._isSmallFactPath(c.path) || this._pathNeeded(c.path) || this._needHashes.has(c.hash);
-            if (wantBlob && !(await this.k.blobs.has(c.hash)))
-              this._registerNeedHash(c.hash, c.path, { ts: c.ts });
+            if (wantBlob) {
+              if (await this.k.blobs.has(c.hash)) {
+                if (this._needHashes.has(c.hash)) this._dropNeedHash(c.hash);
+              } else {
+                const cur2 = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+                if (cur2.some((r) => r.pub === c.pub && r.sig === c.sig)) {
+                  this._registerNeedHash(c.hash, c.path, { ts: c.ts });
+                }
+              }
+            }
           }
           if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta)) {
             this._noteHashPeer(c.meta, peer.pub, c.path, peer.sid);
-            if (!(await this.k.blobs.has(c.meta))) this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+            if (await this.k.blobs.has(c.meta)) {
+              if (this._needHashes.has(c.meta)) this._dropNeedHash(c.meta);
+            } else {
+              const cur2 = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+              if (cur2.some((r) => r.pub === c.pub && r.sig === c.sig)) {
+                this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+              }
+            }
           }
         }
         return;
@@ -2008,16 +2072,28 @@
           const wantBlob = autoRoots.has(c.path) || [...autoRoots].some((r) => c.path.startsWith(r + "\n"))
             || (isSelf && this._isSmallFactPath(c.path))
             || this._pathNeeded(c.path) || this._needHashes.has(c.hash);
-          if (wantBlob && !(await this.k.blobs.has(c.hash))) {
-            this._registerNeedHash(c.hash, c.path, { ts: c.ts });
-            addedNeed = true;
+          if (wantBlob) {
+            if (await this.k.blobs.has(c.hash)) {
+              if (this._needHashes.has(c.hash)) this._dropNeedHash(c.hash);
+            } else {
+              const cur2 = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+              if (cur2.some((r) => r.pub === c.pub && r.sig === c.sig)) {
+                this._registerNeedHash(c.hash, c.path, { ts: c.ts });
+                addedNeed = true;
+              }
+            }
           }
         }
         if (c.meta && /^[0-9a-f]{64}$/i.test(c.meta)) {
           this._noteHashPeer(c.meta, peer.pub, c.path, peer.sid);
-          if (!(await this.k.blobs.has(c.meta))) {
-            this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
-            addedNeed = true;
+          if (await this.k.blobs.has(c.meta)) {
+            if (this._needHashes.has(c.meta)) this._dropNeedHash(c.meta);
+          } else {
+            const cur2 = await this.k.ledger.at(c.path.split("\n")).catch(() => []);
+            if (cur2.some((r) => r.pub === c.pub && r.sig === c.sig)) {
+              this._registerNeedHash(c.meta, c.path, { ts: c.ts, meta: true });
+              addedNeed = true;
+            }
           }
         }
       }
@@ -3056,6 +3132,10 @@
         if (this.live) await this.live.ingest(peer, h, payload);
         return;
       }
+      if (h.t === "port.live.ack") {
+        if (this.live) this.live.onAck(peer, h);
+        return;
+      }
       const s = this._session(peer, false);
 
       if (h.t === "port.policy") {
@@ -3081,6 +3161,7 @@
             s.gotPolicy = true;
             // Only a new body makes a responder resend; a cache hit must not ping-pong.
             if (!s.initiator && body) s.sentPolicy = false;
+            if (this.live) this.live.onPeerReady(peer);
           }
         }
         for (const c of h.claims || []) {

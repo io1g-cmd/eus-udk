@@ -170,16 +170,29 @@
         else d(conn, host, port).catch(() => {});
       };
       const f = await new Promise((res) => {
-        this.dialWaiters.set(peer.sid, { resolve: res, conns });
-        setTimeout(() => {
+        let settled = false;
+        let udpTimer = null;
+        const done = (val) => {
+          if (settled) return;
+          settled = true;
+          if (udpTimer) clearTimeout(udpTimer);
           const w = this.dialWaiters.get(peer.sid);
-          if (w && w.resolve === res) { this.dialWaiters.delete(peer.sid); res(null); }
-        }, Math.min(budgetMs, 6000));
-        if (udp) {
-          for (const host of theirs.udp.addrs) dialOne(host, theirs.udp.port, "udp");
-        }
+          if (w && w.resolve === done) this.dialWaiters.delete(peer.sid);
+          res(val);
+        };
+        this.dialWaiters.set(peer.sid, { resolve: done, conns });
+        setTimeout(() => done(null), Math.min(budgetMs, 6000));
+        // Prefer reliable ordered TCP first; fall back to UDP after 250ms if TCP has not connected yet.
         if (tcp) {
           for (const host of theirs.addrs) dialOne(host, theirs.port, "tcp");
+        }
+        if (udp) {
+          const startUdp = () => {
+            if (settled) return;
+            for (const host of theirs.udp.addrs) dialOne(host, theirs.udp.port, "udp");
+          };
+          if (tcp) udpTimer = setTimeout(startUdp, 250);
+          else startUdp();
         }
       });
       for (const conn of conns) {

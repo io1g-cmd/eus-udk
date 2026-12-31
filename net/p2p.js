@@ -225,6 +225,7 @@
       this.onPeer = null;
       this.onGone = null;
       this.onFrame = null;
+      this.onUpgrade = null;
       const urls = Array.isArray(opts.signals) && opts.signals.length
         ? opts.signals
         : (opts.signalUrl ? [opts.signalUrl] : []);
@@ -654,6 +655,7 @@
       if (this._bridgeQ.has(peer.sid)) this._drainBridge();
       else if (this.signal.euss) { try { this._sendSig(peer, { type: "bridge_close", to: peer.sid }); } catch {} }
       this._noteReach(peer).catch(() => {});
+      if (this.onUpgrade && peer.authed) { try { this.onUpgrade(peer); } catch {} }
       if (!peer.authed) this._auth1(peer);
     }
 
@@ -935,6 +937,12 @@
     /** Dialer side: a native pipe opened toward `peer` becomes its channel. */
     _wireNative(peer, facade) {
       if (!facade || facade.readyState !== "open") return;
+      if (peer._via === "bridge" && this.signal.euss) {
+        try { this._sendSig(peer, { type: "bridge_close", to: peer.sid }); } catch {}
+      }
+      this._bridgeQ.delete(peer.sid);
+      clearInterval(peer._rtcRetry);
+      peer._rtcRetry = null;
       peer._via = "native";
       peer.reach = "native";
       peer.dc = facade;
@@ -1054,8 +1062,18 @@
       if (!peer.dc || peer.dc.readyState !== "open") { this._drop(peer); return; }
       peer.authed = true;
       const had = this.byPub.get(peer.pub);
-      if (!(peer.dc && peer.dc.claimsOnly && had && had.authed && had.dc && had.dc.readyState === "open")) {
+      const isSelf = peer.pub === this.id.pubHex;
+      const hadLive = !!(had && had !== peer && had.authed && had.dc && had.dc.readyState === "open");
+      const rank = (p) => (p.dc && p.dc.claimsOnly) ? 0 : p._via === "bridge" ? 1 : 2;
+      if (!isSelf && hadLive && rank(peer) < rank(had)) {
+        if (peer._via === "bridge") this._drop(peer);
+        return;
+      }
+      if (!isSelf || !hadLive || rank(peer) >= rank(had)) {
         this.byPub.set(peer.pub, peer);
+      }
+      if (!isSelf && hadLive && had._via === "bridge" && rank(peer) > rank(had)) {
+        this._drop(had);
       }
       this._noteReach(peer).catch(() => {});
       this.onPeer && this.onPeer(peer);

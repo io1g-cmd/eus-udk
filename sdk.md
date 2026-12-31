@@ -64,9 +64,11 @@ Everything that touches data, peers or devices is **async**. Results are plain d
 | `kernel.on(ev, cb)` → `off()` | `post` (`{ claim, msg, notify, from }`), `identity`, `install`, `bg`, `svc`, `config`, `geo.pos`, `keyboard` (`{ kb }`) |
 | `kernel.svc(name, api, docs)` | Publish **one** namespace = your app name (`hub/foo` → `foo`). Others reach it with `kernel.call("foo.x")`. Handlers receive `(params, ctx)` with host-stamped `ctx = { caller, key, chain, callId, role, kernel }` |
 | `kernel.use(role, { v?, timeoutMs?, idleMs? })` | Bind a versioned capability role (e.g. `kernel.use("map", { v: 1 })`). Starts the user's default provider on demand, stops when idle, falls back to built-in (`LT.MapKit` for `map@1`) when absent, incompatible or slow. Call `handle.release()` when done |
+| `kernel.module(role \| path, { v?, minor?, fresh? })` | Load a signed shared module (single or multi-file via `meta.need`) running inside the caller for speed. Pinned by hash per session, cached by hash, checks contract & ABI, gains zero extra power |
 | `kernel.view(el, { role?, v?, path?, props?, timeoutMs? })` | Mount another app's live view inside `el` (OS-owned, isolated both ways, clipped to `el`, cannot cover system sheets). Returns `{ id, provider, fallback, send, on, sync, focus, remount, close }` |
 | `kernel.compartment(el, { html \| src, props? })` | Zero-power isolated frame for untrusted content: no network, no kernel RPCs, stamped `{ untrusted: true }` view messages only |
 | `kernel.drop(caps \| { caps?, reach? })` | Monotonically drop capabilities or narrow reach for this frame; cannot be regained until restart |
+| `kernel.onBeforeUpdate(cb)` | Briefly veto an idle background reload while unsaved work is open (returns `off()`; capped so a veto cannot block forever) |
 | `kernel.caller` | Active frozen caller context during synchronous `svc` dispatch (`null` outside a served call) |
 | `kernel.local.get/set/del/keys` | Device-local KV **private to your app** (secrets, layout). Never signed, never synced |
 | `kernel.peer.send(pub, frame, bytes?, { tid, live })` | Live frame to a peer (`live: true` = only an open session, never dial). `frame.t` must start with `"<name>."` · `peer.on(cb(from, frame, bytes))` · `peer.online(pub)` |
@@ -104,6 +106,7 @@ Records = writes, network, device and denials (who · what · path · ok). Reads
 - **Caller identity**: the gate stamps unforgeable `ctx = { caller, key, chain, callId, role, kernel }` on every app-to-app call and strips any caller-supplied `_caller`/`_ctx`. Call cycles and depth ≥ 16 are rejected.
 - **No added power by passing through**: while B serves A (or renders inside A via `kernel.view`), sensitive capabilities (`camera`, `geo`, `mic`, `key`, `bond`, `outer`, `hw`, `clip`, `ties`, `write`, `net`, reach-limited reads/writes, civic speak/voice) require both A and B to allow them, or a user-approved revocable expiring edge (`A` via `B` for capability, 14 days by default, stored in `pol.edges` and shown in **Access**). Use `ctx.kernel` inside async `svc` handlers for exact per-call attribution; unattributed sensitive calls while B is actively serving default safely to checking all active callers. B's own background work when idle is unaffected.
 - **Roles & contracts**: contracts live as signed JSON at `/hub/contract/<role>/v<major>` (`v: "eus.contract/1"`, `methods`, `events`, `view: { in, out }`). Providers declare `meta.provides: [{ role, v, minor?, view?, methods? }]` (or `"map@1"`). User defaults live in `desk.roles` (`parts.contract` · `parts.providers` · `parts.defaults` · `parts.setDefault` · `parts.resolve`). Role calls dispatch by full signed path, not leaf name.
+- **Shared modules**: `kernel.module(role | path, { v? })` loads signed code (and its `meta.need` files via `require(...)`) directly inside the caller's realm, hash-pinned per session, hash-cached, with only the caller's own power.
 - **Embedded views**: `kernel.view(el, { role | path, props })` mounts an OS-owned opaque iframe clipped inside `el` (`overflow: hidden; contain: strict`), below all OS sheets. Only contract-checked, host-stamped messages cross via `handle.send`/`on` and `kernel.viewHost.send`/`on` (`target.view`).
 - **Self-restraint**: signed `meta.limits` (`"none"` or `{ deny: [...], reach?: { read, write } }`) is an immutable ceiling no policy or edge can exceed. `kernel.drop([...])` drops power until restart. `kernel.compartment(el, { html | src })` runs untrusted content with zero kernel power and `connect-src 'none'`.
 
@@ -136,6 +139,13 @@ A tag is a roster; its laws (path · mode · clock) decide whose data I take and
 | `people.tags()` | Every tag: members, laws, `shared`, preset label/hint |
 | `people.setLaw(path, tag, { freq } \| null)` | Edit or drop one tag's law at one path; other tags there untouched |
 | `people.share(tag, on)` | List a tag in my vouch |
+| `relation.circle({ tag, add?, remove?, rename?, drop?, mergeInto?, merge?, into?, move?, from?, to?, contains?, rule?, share?, dry? })` | Circle operations at scale: merge circles, nested circles (`contains`/`rule`), bulk moves between circles, and dry-run previews |
+| `relation.stance({ who \| circle, at?, changes? })` · `relation.set({ who \| circle, at?, mode?, freq?, body?, voice?, clear?, dry? })` | Foreign-policy read model (what they read/write/introduce, what I take, why, what-if diff) and single undoable setter (including per-person exceptions `p:<pub>` overriding circles) |
+| `relation.undo({ batch? })` · `relation.redo({ batch? })` · `relation.history()` | Persistent multi-step undo/redo across reloads |
+| `relation.export({ tag?, format? })` · `relation.import({ tag, members \| csv, mode?, dry? })` | Export or bulk-import circle member lists (JSON or CSV) |
+| `round.roster({ at, tag \| pubs, weights? })` · `round.proof({ path \| roster, pub })` · `round.verifyProof({ pub, weight?, proof, root })` | Signed Merkle-committed electorate for tables with > 500 seats (auto-snapshotted on `round.open` for > 500 or `who.snapshot: true`), frozen at opening with offline membership proof |
+| `layer.programs({ at })` · `layer.acceptProgram({ at, program, can?, until?, note? })` · `layer.revokeProgram({ at, program?, all? })` · `layer.checkProgram({ at, program, can? })` | Realm owner's signed register (`<realm>/.programs`, `speak` \| `layer`); tables opened by unaccepted programs are flagged `unaccepted: true` |
+| `social.profile` · `social.setProfile` · `social.state` · `social.setState` · `social.send` · `social.markRead` · `social.ensureLaws` · `social.mute` · `social.pin` · `social.block` · `social.groups` · `social.groupCreate` · `social.groupEdit` · `social.groupJoin` · `social.groupReconcile` · `social.groupLeave` | Official core commands for unified profile (`social.json`: `name, about, avatar, work, place, langs, link`), unified state (`config/worldtalk`), DM/group messages (`/to/`, `/groups`) with live retry, read marks, thread laws, mute/pin/block, and groups (shared by WorldTalk, ConSense, ops, MI) |
 
 ### Keys (authority that travels)
 
@@ -260,6 +270,19 @@ Hub › **Publish** signs a program from your private workspace (`activity/<me>/
 Publishing to a path someone else already signed adds a version beside theirs. Nothing replaces the main version: each signature is a vote, and the version the user's circle backs most is the one that runs.
 
 Hub › **Updates** is the open early-access lane. `pkg.rising({ days: 40, limit?, under?, fresh? })` lists versions with signatures in the last 40 days that are not the main one, most backed first, with `pioneers` (signers whose versions others backed). **Back this** is `db.endorse(path, hash, meta)`. **Try this version** is `pkg.track({ path, hash, pub })`: this identity runs that version (and the signer's payload) while consensus stays as it is. `pkg.track({ path, pub })` follows one signer's latest, `pkg.track({ path, off: true })` goes back to main, and `pkg.track({})` lists what you are trying. The choice is device-local and is never signed.
+
+### Automatic updates
+
+Installed programs and content follow community consensus straight to the newest version (never stepping through intermediates), coalescing rapid bursts until quiet, downloading in the background via Port, verifying SHA-256 over the full `meta.need` closure before switching atomically, and rolling back to the last working version (remembering the bad hash and notifying once) on boot failure or repeated early crashes. Core (`/hub/sys`, `BOOT_ABI`) is never auto-switched; programs declaring `meta.minAbi > BOOT_ABI` wait until the core catches up. Versions that ask for more power (loosened `meta.limits`, new `provides`, or new sensitive caps) never switch silently. Running apps are never interrupted while active; they swap on close, on user request, or when idle and hidden (with `meta.restorable: true` or reload-on-return; `kernel.onBeforeUpdate` may veto briefly).
+
+| Call | Effect |
+|---|---|
+| `pkg.updates({ path? })` | Per-app `{ path, from:{version,hash}, to:{version,hash,votes,notes}, behind, bytes, got, state, sources, needsAbi, morePower, policy, running, pinned, bad }` (read-only) |
+| `pkg.update({ path, now \| later \| useOld \| skip })` | Promote to demand download & switch now, defer, run old now, or skip this hash |
+| `pkg.updatePolicy({ path?, auto \| ask \| off })` | Read or set global or per-app update policy (device-local) |
+| `pkg.launchCheck({ path })` | Launcher check when opening an outdated app: `{ outdated, canRunOld, from, to, behind, bytes, got, state, needsAbi, morePower }` |
+
+Progress and state changes emit event `pkg.update`.
 
 ## Content nodes
 

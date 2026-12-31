@@ -520,6 +520,26 @@
     if (op === "viewRemount") {
       return remountChildView(g, String(args[0] || ""));
     }
+    if (op === "module") {
+      if (!window.LT.Parts) throw new Error("core/parts.js missing");
+      const lim = await LT.Gate.limitsFor(k, g.app);
+      if (lim.zero || lim.deny.has("parts") || lim.deny.has("read") || (g.dropped && (g.dropped.has("parts") || g.dropped.has("read")))) {
+        throw Object.assign(new Error("permission denied: Shared parts"), { name: "PermissionDenied", kind: "parts" });
+      }
+      const [roleOrPath, opts] = args;
+      const readCheck = async (segs) => {
+        const ok = await LT.Gate.reachOk(k, g.app.path, segs, "read");
+        if (!ok) throw Object.assign(new Error("permission denied: Reach"), { name: "PermissionDenied", kind: "reach" });
+        if (lim.reach && Array.isArray(lim.reach.read) && !lim.reach.read.includes("*")) {
+          const allowed = lim.reach.read.some((r) => {
+            const rs = r === "@workspace" ? k.appStatePath(g.app.name) : toSegs(r);
+            return rs.length <= segs.length && rs.every((x, i) => x === segs[i]);
+          });
+          if (!allowed) throw Object.assign(new Error("permission denied: Reach"), { name: "PermissionDenied", kind: "reach" });
+        }
+      };
+      return LT.Parts.loadModuleBundle(k, roleOrPath, opts || {}, g.modPins, readCheck);
+    }
     if (op === "reload") {
       setTimeout(() => remount(g).catch((e) => console.error("reload", g.app.name, e)), 0);
       return true;
@@ -531,7 +551,7 @@
     }
     return undefined;
   }
-  const SANDBOX_OPS = new Set(["svc", "drop", "use", "useCall", "useRelease", "viewMount", "viewMsg", "viewEmit", "viewFocus", "viewClose", "viewRemount", "reload", "targetFn"]);
+  const SANDBOX_OPS = new Set(["svc", "drop", "use", "useCall", "useRelease", "module", "viewMount", "viewMsg", "viewEmit", "viewFocus", "viewClose", "viewRemount", "reload", "targetFn"]);
 
   async function onRpc(g, m) {
     let ok = true;
@@ -632,6 +652,23 @@
       case "viewRect": {
         const rec = g.views && g.views.get(String(m.vid || ""));
         if (rec) updateViewGeometry(g, rec, m);
+        return;
+      }
+      case "active": {
+        g.lastActive = Date.now();
+        return;
+      }
+      case "crash": {
+        if (!g.zeroPower && window.LT && LT.Pkg && typeof LT.Pkg.noteCrash === "function") {
+          LT.Pkg.noteCrash(g.k, g.app.path, g.app.hash, String((m.error && m.error.message) || "runtime crash"), false).catch(() => {});
+        }
+        return;
+      }
+      case "vetoRes": {
+        const p = g.vetoWait && g.vetoWait.get(m.id);
+        if (!p) return;
+        g.vetoWait.delete(m.id);
+        p(m.veto);
         return;
       }
     }
@@ -766,6 +803,8 @@
       subs: new Map(), invokes: new Map(), fns: [], seq: 0,
       ns: null, booted: false, destroyed: false, onReady: null, onFail: null,
       dropped: new Set(), droppedReaches: [], leases: new Set(), views: new Map(),
+      modPins: new Map(), vetoWait: new Map(),
+      mountedAt: Date.now(), lastActive: Date.now(),
       zeroPower, viewDepth: spec.viewDepth || 0,
       hostChain: spec.hostChain || null, viewRole: spec.viewRole || null, viewRec: spec.viewRec || null,
     };
@@ -809,6 +848,13 @@
     if (![...guests].some(same)) {
       if (window.LT.Gate && LT.Gate.release) LT.Gate.release(g.k, g.app.path).catch(() => {});
       if (window.LT.Gate && LT.Gate.clearGuestDrop) LT.Gate.clearGuestDrop(g.k, g.app.path);
+      if (!g.zeroPower && window.LT.Pkg && typeof LT.Pkg.onGuestClosed === "function") {
+        LT.Pkg.onGuestClosed(g.k, g.app.path).catch(() => {});
+      }
+    }
+    if (g.vetoWait && g.vetoWait.size) {
+      for (const res of g.vetoWait.values()) { try { res(false); } catch {} }
+      g.vetoWait.clear();
     }
     if (pathMap(g.k).get(g.app.key) === g) pathMap(g.k).delete(g.app.key);
     if (g.ns && owners.get(g.ns) === g) {
@@ -829,6 +875,52 @@
       if (g.container === container || (container && container.contains && container.contains(g.frame))) destroy(g);
     }
   }
+  function liveGuestsFor(k, path) {
+    const key = toSegs(path).join("/");
+    const out = [];
+    for (const g of guests) if (!g.destroyed && g.k === k && g.app.key === key && !g.zeroPower) out.push(g);
+    return out;
+  }
+  function isRunning(k, path) { return liveGuestsFor(k, path).length > 0; }
+  function runningInfo(k, path) {
+    const list = liveGuestsFor(k, path);
+    if (!list.length) return { running: false, hidden: true, lastActive: 0, hashes: [] };
+    let lastActive = 0;
+    let allHidden = true;
+    const hashes = [];
+    for (const g of list) {
+      if (g.lastActive > lastActive) lastActive = g.lastActive;
+      if (g.app.hash) hashes.push(g.app.hash);
+      const visDoc = typeof document !== "undefined" ? !document.hidden : false;
+      const boxVis = g.frame && g.frame.isConnected && g.container && g.container.style.display !== "none"
+        && (g.frame.offsetWidth > 0 || g.frame.offsetHeight > 0);
+      if (visDoc && boxVis) allHidden = false;
+    }
+    return { running: true, hidden: allHidden, lastActive, hashes };
+  }
+  async function checkUpdateVeto(k, path, info) {
+    const list = liveGuestsFor(k, path);
+    for (const g of list) {
+      const id = ++g.seq;
+      const res = await new Promise((resolve) => {
+        const t = setTimeout(() => { g.vetoWait.delete(id); resolve(false); }, 1500);
+        g.vetoWait.set(id, (v) => { clearTimeout(t); resolve(v); });
+        if (!send(g, { t: "updateCheck", id, info: info || {} })) {
+          clearTimeout(t); g.vetoWait.delete(id); resolve(false);
+        }
+      });
+      if (res === true || (res && typeof res === "object" && res.veto)) {
+        return { veto: true, reason: (res && res.reason) || "unsaved work" };
+      }
+    }
+    return { veto: false };
+  }
+  async function remountApp(k, path) {
+    const list = liveGuestsFor(k, path);
+    const out = [];
+    for (const g of list) out.push(await remount(g));
+    return out.length;
+  }
 
   // ---- runs inside the frame (opaque origin); must not close over anything above ----------
   function guestMain() {
@@ -841,11 +933,15 @@
     const childViews = new Map(); // vid -> { listeners: Map<type, Set<cb>>, any: Set<cb>, closeLocal }
     const viewInListeners = new Map(); // type -> Set<cb> (when this frame IS an embedded view)
     const viewInAny = new Set();
+    const modCache = new Map(); // bundleKey -> evaluated module exports (cached by hash)
+    const updateVetoCbs = new Set();
     let seq = 0;
     let api = null;
     let K = null;
     let currentCaller = null;
     let bootOps = [];
+    let lastActiveSent = 0;
+    let bootedAt = Date.now();
 
     function errIn(e) {
       const err = new Error((e && e.message) || "failed");
@@ -1098,6 +1194,62 @@
       return handle;
     }
 
+    function evalModuleLocal(bundle) {
+      if (modCache.has(bundle.bundleKey)) return modCache.get(bundle.bundleKey);
+      const fileMap = bundle.files || {};
+      const evaluated = new Map();
+      const normJoin = (fromPath, rel) => {
+        const r = String(rel || "").trim();
+        if (!r) throw new Error("empty require path");
+        const out = r.startsWith("/") ? [] : fromPath.slice();
+        for (const seg of r.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") { if (!out.length) throw new Error("require escapes /hub"); out.pop(); continue; }
+          out.push(seg);
+        }
+        const base = "/" + out.join("/");
+        for (const cand of [base, base + ".js", base + ".json", base.replace(/\.js$/, "")]) {
+          if (Object.prototype.hasOwnProperty.call(fileMap, cand)) return cand;
+        }
+        if (!r.startsWith("/") && !r.startsWith(".")) {
+          const under = "/" + bundle.path.concat(r.split("/").filter(Boolean)).join("/");
+          for (const cand of [under, under + ".js", under + ".json"]) {
+            if (Object.prototype.hasOwnProperty.call(fileMap, cand)) return cand;
+          }
+        }
+        throw new Error("module dependency not in signed closure: " + r);
+      };
+      const runFile = (fileKey, filePath, src, isJson) => {
+        if (evaluated.has(fileKey)) return evaluated.get(fileKey).exports;
+        if (isJson) {
+          const parsed = JSON.parse(src);
+          evaluated.set(fileKey, { exports: parsed });
+          return parsed;
+        }
+        const mod = { exports: {} };
+        evaluated.set(fileKey, mod);
+        const req = (rel) => {
+          const targetKey = normJoin(filePath, rel);
+          const f = fileMap[targetKey];
+          return runFile(targetKey, f.path, f.src, f.json);
+        };
+        const fn = new Function("exports", "module", "require", "LT", "kernel", src);
+        const ret = fn(mod.exports, mod, req, window.LT, K);
+        if (ret !== undefined && mod.exports && typeof mod.exports === "object" && Object.keys(mod.exports).length === 0) {
+          mod.exports = ret;
+        }
+        return mod.exports;
+      };
+      const exp = runFile(bundle.key, bundle.path, bundle.mainSrc, false);
+      if (Array.isArray(bundle.contractMethods) && bundle.contractMethods.length) {
+        for (const m of bundle.contractMethods) {
+          if (!exp || typeof exp[m] !== "function") throw new Error("module " + bundle.key + " missing contract method: " + m);
+        }
+      }
+      modCache.set(bundle.bundleKey, exp);
+      return exp;
+    }
+
     function makeKernel(m) {
       if (m.zeroPower) {
         const vh = makeViewHost(m.viewInfo);
@@ -1128,9 +1280,15 @@
         },
         call: (ref, params) => rpc("call", [ref, params === undefined ? null : params]),
         use: (role, opts) => makeUseHandle(role, opts, null),
+        module: async (roleOrPath, opts) => evalModuleLocal(await rpc("module", [roleOrPath, opts || {}])),
         view: (el, opts) => mountEmbeddedView(el, opts),
         compartment: (el, opts) => mountEmbeddedView(el, Object.assign({}, opts || {}, { compartment: true })),
         drop: (capsOrSpec) => rpc("drop", [capsOrSpec]),
+        onBeforeUpdate(cb) {
+          if (typeof cb !== "function") throw new TypeError("onBeforeUpdate needs fn");
+          updateVetoCbs.add(cb);
+          return () => updateVetoCbs.delete(cb);
+        },
         on(ev, cb) {
           const name = String(ev || "");
           if (name === "keyboard") {
@@ -1297,7 +1455,30 @@
         case "id": if (K && K.id) Object.assign(K.id, m.id || {}); return;
         case "pad": onPad(m); return;
         case "input": onInput(m.input); return;
+        case "updateCheck": {
+          let veto = false;
+          for (const cb of [...updateVetoCbs]) {
+            try {
+              const r = await cb(m.info || {});
+              if (r === false || r === true || (r && typeof r === "object" && r.veto)) {
+                veto = (r && typeof r === "object") ? r : { veto: true, reason: "unsaved work" };
+                break;
+              }
+            } catch {}
+          }
+          send({ t: "vetoRes", id: m.id, veto });
+          return;
+        }
       }
+    });
+    const noteAct = () => { const now = Date.now(); if (now - lastActiveSent > 5000) { lastActiveSent = now; send({ t: "active" }); } };
+    window.addEventListener("pointerdown", noteAct, true);
+    window.addEventListener("keydown", noteAct, true);
+    window.addEventListener("error", (ev) => {
+      if (Date.now() - bootedAt <= 20000) send({ t: "crash", error: errOut(ev.error || ev.message || "error") });
+    });
+    window.addEventListener("unhandledrejection", (ev) => {
+      if (Date.now() - bootedAt <= 20000) send({ t: "crash", error: errOut(ev.reason || "unhandledrejection") });
     });
     // ---- system keys out, controller in --------------------------------------------------
     const SYS_KEY = (e) => {
@@ -1469,7 +1650,11 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Sandbox: { mount, unmount, pad, input, gpu: probeGpu, env, guestByPath, invokeByPath, GUEST_MODULES: GUEST_MODULES.slice() },
+    Sandbox: {
+      mount, unmount, pad, input, gpu: probeGpu, env, guestByPath, invokeByPath,
+      isRunning, runningInfo, checkUpdateVeto, remountApp,
+      GUEST_MODULES: GUEST_MODULES.slice(),
+    },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/sandbox.js", __lt_core_sandbox);
 })();

@@ -113,6 +113,7 @@
       if (window.LT.Round) await window.LT.Round.mount(k);
       if (window.LT.Layer) await window.LT.Layer.mount(k);
       if (window.LT.Relation) window.LT.Relation.mount(k);
+      if (window.LT.Social) window.LT.Social.mount(k);
       if (window.LT.Action) window.LT.Action.mount(k);
       if (window.LT.Sense) window.LT.Sense.mount(k);
       if (window.LT.About) window.LT.About.mount(k);
@@ -263,6 +264,11 @@
     use(role, opts) {
       if (!window.LT.Parts) throw new Error("core/parts.js missing — reload sys");
       return window.LT.Parts.makeHandle(this, role, opts, null, []);
+    }
+    /** Load a signed shared module running inside the caller (by role/version or /hub path). */
+    module(roleOrPath, opts) {
+      if (!window.LT.Parts) throw new Error("core/parts.js missing — reload sys");
+      return window.LT.Parts.loadModule(this, roleOrPath, opts);
     }
     _mountDbSvc() {
       const db = this.db;
@@ -2178,10 +2184,10 @@
     async _rebuildP2P() {
       const deny = this.p2p && this.p2p.denied ? this.p2p.denied() : [];
       try { this.port && this.port.stop(); } catch {}
-      try { this.p2p && this.p2p.signal && this.p2p.signal.close(); } catch {}
-      try { if (this.p2p && this.p2p._helloTimer) clearInterval(this.p2p._helloTimer); } catch {}
+      try { this.p2p && this.p2p.close(); } catch {}
       this.p2p = new window.LT.P2P(this.id, signalOpts(this.config));
       this._bindPush(this.p2p);
+      this.p2p.onUpgrade = (peer) => { if (this.port && this.port.live) this.port.live.onPeerReady(peer); };
       this.p2p._tagAllowed = (pub) => this.trust.hasSystemTag(pub);
       this.p2p.onFrame = (peer, h, payload) => {
         const pfx = String((h && h.t) || "").split(".")[0];
@@ -2565,11 +2571,10 @@
     // run: hub programs that canRun. The shell is the session host and runs in this realm;
     // every other program runs sandboxed (LT.Sandbox) and reaches the kernel through LT.Gate.
     // An agent path (/hub/mi/<id>) runs the /hub/mi program under the agent's own identity.
-    async run(programPath, container, target) {
+    async run(programPath, container, target, _retry) {
       programPath = window.LT.movedPath(programPath);
       programPath = toSegs(programPath);
       if (!(await this.canRun(programPath))) throw new Error("only runnable /hub programs may run");
-      if (window.LT.Pkg && this.local) window.LT.Pkg.noteRun(this, programPath).catch(() => {});
       const agent = (window.LT.Mi && window.LT.Mi.isAgent(this, programPath) && window.LT.Mi.idOfPath(programPath)) || "";
       if (agent && this._hosts.get(this._appKey(programPath)) !== container) {
         await this.ensureApp(programPath);
@@ -2580,8 +2585,9 @@
       // open, or svc.start racing startBg) must not mount another copy.
       const hostEl = this._hosts.get(this._appKey(codePath));
       if (hostEl && hostEl !== container) return;
-      const v = await this.db.verdict(codePath);
-      const src = await this.db.resolveText(codePath);
+      const vw = await this.db.view(codePath);
+      const v = vw && vw.verdict;
+      const src = vw && vw.bytes !== undefined ? U.text(vw.bytes) : undefined;
       const tgt = agent
         ? { agent, service: true }
         : (target != null && typeof target === "object" && !Array.isArray(target))
@@ -2591,10 +2597,24 @@
       this.unmount(container);
       container._ltApp = LineTree.toPath(programPath);
       container._ltAppHash = v && v.hash;
-      if (this._appKey(programPath) === this._appKey(this._shellPath()))
+      if (this._appKey(programPath) === this._appKey(this._shellPath())) {
+        if (window.LT.Pkg && this.local) window.LT.Pkg.noteRun(this, programPath, v).catch(() => {});
         return new Function("kernel", "container", "LT", "target", src)(this, container, window.LT, tgt);
+      }
       if (!window.LT.Sandbox) throw new Error("core/sandbox.js missing — reload sys");
-      return window.LT.Sandbox.mount(this, { path: programPath, hash: v && v.hash, src, container, target: tgt });
+      try {
+        const mounted = await window.LT.Sandbox.mount(this, { path: programPath, hash: v && v.hash, src, container, target: tgt });
+        if (window.LT.Pkg && this.local) window.LT.Pkg.noteRun(this, programPath, v).catch(() => {});
+        return mounted;
+      } catch (e) {
+        if (!_retry && v && v.hash && window.LT.Pkg && typeof window.LT.Pkg.noteCrash === "function") {
+          const rb = await window.LT.Pkg.noteCrash(this, programPath, v.hash, String((e && e.message) || e), true).catch(() => null);
+          if (rb && rb.rolledBack) {
+            return this.run(programPath, container, target, true);
+          }
+        }
+        throw e;
+      }
     }
     /** Tear down any sandboxed program living in container (before clearing or removing it). */
     unmount(container) {
@@ -2608,7 +2628,8 @@
     }
     async appUpgraded(container) {
       if (!container._ltApp) return false;
-      const v = await this.db.verdict(container._ltApp.split("\n"));
+      const vw = await this.db.view(container._ltApp.split("\n"));
+      const v = vw && vw.verdict;
       return !!(v && v.hash !== container._ltAppHash);
     }
   }

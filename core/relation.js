@@ -175,13 +175,13 @@
       if (!res || res.cut || !res.tags.length) continue;
       const hit = res.tags.filter(peerHits);
       if (!hit.length) { out.set(key, { cut: true }); continue; }
-      const union = L().collapseTagLaws(hit);
-      if (!union) continue;
+      const union = L().resolvePeerHit ? L().resolvePeerHit(hit) : L().collapseTagLaws(hit);
+      if (!union || union.cut) { out.set(key, { cut: true, exception: !!(union && union.exception) }); continue; }
       const c = L().clampLaw(union, cap);
       if (!c) { out.set(key, { cut: true }); continue; }
       out.set(key, {
         cut: false, mode: c.mode, freq: c.freq | 0, xfer: c.xfer, audit: c.audit,
-        tag: c.tag, raw: c.raw, intro: !!c.intro,
+        tag: c.tag, raw: c.raw, intro: !!c.intro, exception: !!union.exception,
       });
     }
     return out;
@@ -230,13 +230,13 @@
       if (!res || res.cut || !res.tags.length) continue;
       const hit = res.tags.filter(peerHits);
       if (!hit.length) { out.set(key, { cut: true }); continue; }
-      const union = L().collapseTagLaws(hit);
-      if (!union) continue;
+      const union = L().resolvePeerHit ? L().resolvePeerHit(hit) : L().collapseTagLaws(hit);
+      if (!union || union.cut) { out.set(key, { cut: true, exception: !!(union && union.exception) }); continue; }
       const c = L().clampLaw(union, cap);
       if (!c) { out.set(key, { cut: true }); continue; }
       out.set(key, {
         cut: false, mode: c.mode, freq: c.freq | 0, xfer: c.xfer, audit: c.audit,
-        tag: c.tag, raw: c.raw, intro: !!c.intro,
+        tag: c.tag, raw: c.raw, intro: !!c.intro, exception: !!union.exception,
       });
     }
     return out;
@@ -281,9 +281,12 @@
         // Policy trie + cached policy epoch
         policy: null,
         policyEpoch: -1,
-        // Undo batches
+        // Undo / redo batches (persisted in k.local across reloads)
         undo: new Map(),
         undoOrder: [],
+        redo: new Map(),
+        redoOrder: [],
+        undoLoaded: false,
         // Custom bulk benchmark mode (skips ledger overwrite when seeded directly)
         bulkMode: false,
         bulkBonds: null,
@@ -480,10 +483,15 @@
       const kids = tree.children.get(cur);
       if (kids) for (const ch of kids) stack.push(ch);
     }
-    // Refresh tree.resolve closure so memo reflects updated nodes
+    // Refresh tree.resolve closure so memo reflects updated nodes (without recursing through resolveAtTree)
     tree.resolve = (key) => {
-      const hit = resolveAtTree(tree, key);
-      return hit ? hit.res : null;
+      let cur = key;
+      while (cur != null) {
+        const n = tree.nodes.get(cur);
+        if (n) return n.resolved;
+        cur = cur === "" ? null : parentOf(cur);
+      }
+      return null;
     };
   }
 
@@ -1053,11 +1061,23 @@
   function effectAt(tree, key, tagSet, cap, denied) {
     const gov = resolveAtTree(tree, key);
     if (!gov || !gov.res || gov.res.cut) return null;
-    const union = L().collapseTagLaws(gov.res.tags.filter((t) => (!denied && isEvery(t.tag)) || tagSet.has(t.tag)));
-    const law = union && L().clampLaw(union, cap);
-    return law ? { law, at: gov.at } : null;
+    const hit = gov.res.tags.filter((t) => (!denied && isEvery(t.tag)) || tagSet.has(t.tag));
+    if (!hit.length) return null;
+    const union = L().resolvePeerHit ? L().resolvePeerHit(hit) : L().collapseTagLaws(hit);
+    if (!union || union.cut) return union && union.exception ? { law: null, cut: true, exception: true, at: gov.at } : null;
+    const law = L().clampLaw(union, cap);
+    return law ? { law, at: gov.at, exception: !!union.exception } : null;
   }
-  const lawsOf = (changes) => (Array.isArray(changes) ? changes : []).filter((c) => c && c.path != null && c.tag != null);
+  const normLawChange = (c) => {
+    if (!c || typeof c !== "object") return null;
+    if (c.path != null && c.tag != null) return c;
+    // Per-person exception shorthand: { path, pub, patch } -> { path, tag: "p:<pub>", only: true, keep: true, patch }
+    if (c.path != null && c.pub && PUB_RE.test(lc(c.pub)) && !Array.isArray(c.tags)) {
+      return Object.assign({}, c, { tag: "p:" + lc(c.pub), only: true, keep: c.keep !== false });
+    }
+    return null;
+  };
+  const lawsOf = (changes) => (Array.isArray(changes) ? changes : []).map(normLawChange).filter(Boolean);
   const treeWith = (s, changes) => { const l = lawsOf(changes); return l.length ? clonePatchedPolicyTree(s.policy, l).tree : s.policy; };
 
   // ---- 2. relation.table --------------------------------------------------------------------
@@ -1172,22 +1192,37 @@
     const above = up == null ? [] : doc[up], rest = (own ? doc[key] : above).filter((r) => of(r) !== tag);
     let mine;
     if (patch == null) mine = above.filter((r) => of(r) === tag);
-    else if (!patch.mode) mine = [];
-    else {
-      const body = patch.xfer || "D", row = (x, f) => L().formatPathTag({ mode: patch.mode, freq: f, xfer: x, audit: patch.audit || "O", tag });
-      mine = patch.later ? [row("L", patch.freq), row("D", patch.later)] : [row(body, patch.freq)];
+    else if (!patch.mode || patch.mode === "X") {
+      // For a per-person exception (p:<pub>), mode null or "X" writes explicit per-person deny X:0:L:R:p:<pub>
+      // so this person is excluded even if their circles have access at this path!
+      mine = isThread(tag) ? ["X:0:L:R:" + tag] : [];
+    } else {
+      const body = patch.xfer || patch.body || "D", row = (x, f) => L().formatPathTag({ mode: patch.mode, freq: f != null ? f : 3600, xfer: x, audit: patch.audit || patch.voice || "O", tag });
+      mine = patch.later ? [row("L", patch.freq != null ? patch.freq : 1800), row("D", patch.later)] : [row(body, patch.freq != null ? patch.freq : 3600)];
       if (mine.some((r) => !L().parsePathTag(r))) throw new Error("invalid law patch");
     }
     const next = [...rest, ...mine], sig = (l) => l.slice().sort().join("\u0001");
     if (up == null ? !next.length : sig(next) === sig(above)) delete doc[key]; else doc[key] = next;
   }
-  function applyLawChangeToDoc(doc, change) {
+  function applyLawChangeToDoc(doc, rawChange) {
+    const change = normLawChange(rawChange) || rawChange;
     const segs = toSegs(change.path);
     const key = segs.join(SEP);
     const tag = String(change.tag || "").trim();
     if (!tag || (isThread(tag) && !change.only)) return;
-    if (change.as) { // the circle under another name, its rules unchanged
-      if (Array.isArray(doc[key])) doc[key] = doc[key].map((r) => { const t = L().parsePathTag(r); return t && t.tag === tag ? String(r).slice(0, String(r).length - tag.length) + change.as : r; });
+    if (change.as) { // the circle under another name, its rules unchanged (or merge into existing target)
+      if (Array.isArray(doc[key])) {
+        const parsed = doc[key].map((r) => ({ r, t: L().parsePathTag(r) }));
+        const hasTarget = parsed.some((x) => x.t && x.t.tag === change.as);
+        const mapped = [];
+        for (const { r, t } of parsed) {
+          if (t && t.tag === tag) {
+            if (hasTarget) continue; // target already has explicit rule here: keep target's rule
+            mapped.push(String(r).slice(0, String(r).length - tag.length) + change.as);
+          } else mapped.push(r);
+        }
+        doc[key] = mapped;
+      }
       return;
     }
     if (change.keep) return keepLaw(doc, key, tag, change.patch);
@@ -1355,11 +1390,12 @@
     for (const ch of changes) if (ch && ch.rule && ch.rule.tag) { rulesNext = rulesNext || new Map(k.trust._rules); const d = k.trust.constructor.normRule(ch.rule.doc); if (d) rulesNext.set(ch.rule.tag, d); else rulesNext.delete(ch.rule.tag); }
     for (const ch of changes) {
       if (!ch || typeof ch !== "object") continue;
-      if (ch.path != null && ch.tag != null) {
-        const key = pathKey(ch.path);
+      const lch = normLawChange(ch);
+      if (lch) {
+        const key = pathKey(lch.path);
         directChangedPaths.add(key);
-        touchedTags.add(String(ch.tag));
-        lawChanges.push(ch);
+        touchedTags.add(String(lch.tag));
+        lawChanges.push(lch);
       } else if (ch.rule) { /* weighed together, below */
       } else if (ch.pub && Array.isArray(ch.tags)) {
         const pub = lc(ch.pub);
@@ -1613,7 +1649,26 @@
     k.trust._ruleDays = m; k.trust.invalidateTagIndex();
   }
 
-  // ---- 4. relation.apply & relation.undo ----------------------------------------------------
+  async function ensureUndoStacks(k) {
+    const s = st(k);
+    if (s.undoLoaded) return s;
+    s.undoLoaded = true;
+    if (!k.local) return s;
+    const [uStack, rStack] = await Promise.all([
+      k.local.get(["relation", "undoStack"]).catch(() => null),
+      k.local.get(["relation", "redoStack"]).catch(() => null),
+    ]);
+    if (Array.isArray(uStack)) s.undoOrder = uStack.map(String).filter(Boolean).slice(-UNDO_MAX);
+    if (Array.isArray(rStack)) s.redoOrder = rStack.map(String).filter(Boolean).slice(-UNDO_MAX);
+    return s;
+  }
+  async function saveUndoStacks(k, s) {
+    if (!k.local) return;
+    await Promise.all([
+      k.local.set(["relation", "undoStack"], s.undoOrder.slice(-UNDO_MAX)).catch(() => {}),
+      k.local.set(["relation", "redoStack"], s.redoOrder.slice(-UNDO_MAX)).catch(() => {}),
+    ]);
+  }
   function apply(k, p) {
     const l = obj(p).changes, many = Array.isArray(l) && l.length > 1 && typeof k.trust.asOne === "function";
     return many ? k.trust.asOne(() => applyAll(k, p)) : applyAll(k, p);
@@ -1627,7 +1682,7 @@
 
     // Snapshot policyDoc before any law OR peer changes (people.set may add dyad path laws!)
     const initialDoc = await k.trust.readPolicyDoc().catch(() => ({}));
-    const lawChanges = changes.filter((c) => c && c.path != null && c.tag != null);
+    const lawChanges = changes.map(normLawChange).filter(Boolean);
     if (lawChanges.length) {
       const nextDoc = Object.assign({}, initialDoc);
       const touched = new Map();
@@ -1701,18 +1756,30 @@
     }
     if (peerN && s.warm) { s.policy = buildPolicyTree(await k.trust.readPolicyDoc().catch(() => ({}))); s.policyEpoch = k.trust.stanceEpoch; }
 
-    const rec = { batch, ts: U().now(), steps: revertSteps, count: changes.length };
+    await ensureUndoStacks(k);
+    const rec = { batch, ts: U().now(), steps: revertSteps, forward: changes, count: changes.length };
     s.undo.set(batch, rec);
     s.undoOrder.push(batch);
-    while (s.undoOrder.length > UNDO_MAX) s.undo.delete(s.undoOrder.shift());
+    while (s.undoOrder.length > UNDO_MAX) {
+      const oldB = s.undoOrder.shift();
+      s.undo.delete(oldB);
+      if (k.local) k.local.del(["relation", "undo", oldB]).catch(() => {});
+    }
+    // New apply clears redo stack (unless called internally by redo)
+    if (!o._fromRedo) {
+      for (const rb of s.redoOrder) { s.redo.delete(rb); if (k.local) k.local.del(["relation", "redo", rb]).catch(() => {}); }
+      s.redoOrder = [];
+    }
     await k.local.set(["relation", "undo", batch], rec).catch(() => {});
+    await saveUndoStacks(k, s);
     if (k.emit) k.emit("relation", { t: "apply", batch });
     return { batch };
   }
 
   async function undo(k, p) {
-    const o = obj(p), batch = String(o.batch || "");
-    const s = st(k);
+    const o = obj(p);
+    const s = await ensureUndoStacks(k);
+    const batch = String(o.batch || (s.undoOrder.length ? s.undoOrder[s.undoOrder.length - 1] : ""));
     let rec = s.undo.get(batch);
     if (!rec && batch) rec = await k.local.get(["relation", "undo", batch]).catch(() => null);
     if (!rec || !Array.isArray(rec.steps)) throw new Error("unknown undo batch");
@@ -1732,14 +1799,29 @@
       }
     }
     for (const step of rec.steps) if (step.kind === "rule") await writeRule(k, step.tag, step.prev);
+    const peerSteps = [];
     for (let i = rec.steps.length - 1; i >= 0; i--) {
       const step = rec.steps[i];
-      if (step.kind === "peer") {
-        await k.call("people.set", [step.tid, step.pub, step.prevTags]);
-        if (s.warm) {
-          patchPersonInIndex(s, step.pub, step.tid, await k.trust.tagsOf(step.pub), await k.trust.peerInfo(step.pub));
+      if (step.kind === "peer") peerSteps.push(step);
+      else if (step.kind === "grant") await k.call("key.revoke", { path: step.path }).catch(() => {});
+    }
+    if (peerSteps.length > 1 && typeof k.trust.asOne === "function") {
+      await k.trust.asOne(async () => {
+        const w = [];
+        for (const step of peerSteps) {
+          w.push(k.trust.setPeer(step.tid, step.pub, step.prevTags, { _bulk: true }));
+          if (w.length >= 32) await Promise.all(w.splice(0));
         }
-      } else if (step.kind === "grant") await k.call("key.revoke", { path: step.path }).catch(() => {});
+        await Promise.all(w);
+        await k.trust.reconcileDerived();
+        await k.trust.publishVouch();
+      });
+      if (s.warm) for (const step of peerSteps) patchPersonInIndex(s, step.pub, step.tid, await k.trust.tagsOf(step.pub), await k.trust.peerInfo(step.pub));
+    } else {
+      for (const step of peerSteps) {
+        await k.call("people.set", [step.tid, step.pub, step.prevTags]);
+        if (s.warm) patchPersonInIndex(s, step.pub, step.tid, await k.trust.tagsOf(step.pub), await k.trust.peerInfo(step.pub));
+      }
     }
     // Re-apply law steps AFTER people.set so undo removes any newly created dyad path entries cleanly
     if (lawSteps.length) {
@@ -1754,9 +1836,56 @@
       }
     }
     s.undo.delete(batch);
+    s.undoOrder = s.undoOrder.filter((x) => x !== batch);
     await k.local.del(["relation", "undo", batch]).catch(() => {});
+    if (Array.isArray(rec.forward) && rec.forward.length) {
+      const rRec = { batch, ts: U().now(), forward: rec.forward, count: rec.count };
+      s.redo.set(batch, rRec);
+      s.redoOrder.push(batch);
+      while (s.redoOrder.length > UNDO_MAX) {
+        const oldR = s.redoOrder.shift();
+        s.redo.delete(oldR);
+        if (k.local) k.local.del(["relation", "redo", oldR]).catch(() => {});
+      }
+      await k.local.set(["relation", "redo", batch], rRec).catch(() => {});
+    }
+    await saveUndoStacks(k, s);
     if (k.emit) k.emit("relation", { t: "undo", batch });
     return { ok: true, batch, reverted: rec.count != null ? rec.count : rec.steps.length };
+  }
+
+  async function redo(k, p) {
+    const o = obj(p);
+    const s = await ensureUndoStacks(k);
+    const batch = String(o.batch || (s.redoOrder.length ? s.redoOrder[s.redoOrder.length - 1] : ""));
+    let rec = s.redo.get(batch);
+    if (!rec && batch) rec = await k.local.get(["relation", "redo", batch]).catch(() => null);
+    if (!rec || !Array.isArray(rec.forward)) throw new Error("nothing to redo");
+    s.redo.delete(batch);
+    s.redoOrder = s.redoOrder.filter((x) => x !== batch);
+    await k.local.del(["relation", "redo", batch]).catch(() => {});
+    const res = await apply(k, { changes: rec.forward, _fromRedo: true });
+    await saveUndoStacks(k, s);
+    if (k.emit) k.emit("relation", { t: "redo", batch: res.batch });
+    return { ok: true, batch: res.batch, redone: rec.count != null ? rec.count : rec.forward.length };
+  }
+
+  async function historyView(k) {
+    const s = await ensureUndoStacks(k);
+    const loadList = async (order, cache, prefix) => {
+      const out = [];
+      for (let i = order.length - 1; i >= 0; i--) {
+        const id = order[i];
+        let r = cache.get(id);
+        if (!r && k.local) r = await k.local.get(["relation", prefix, id]).catch(() => null);
+        if (r) out.push({ batch: id, ts: r.ts || 0, count: r.count || 0 });
+      }
+      return out;
+    };
+    return {
+      undo: await loadList(s.undoOrder, s.undo, "undo"),
+      redo: await loadList(s.redoOrder, s.redo, "redo"),
+    };
   }
 
   // ---- 5. relation.person -------------------------------------------------------------------
@@ -2038,33 +2167,427 @@
   }
 
   // ---- 8. relation.circle: a circle as one thing ---------------------------------------------
-  /** {tag, add?, remove?, rename?, drop?, rule?, share?, dry?} — the same act for a screen, a typed command or a helper. */
+  /** {tag, add?, remove?, rename?, drop?, mergeInto?, merge?, into?, move?, from?, to?,
+   *   contains?, addCircles?, removeCircles?, rule?, share?, dry?} — same act for UI, ops, mi. */
   async function circleAct(k, p) {
-    const o = obj(p), tag = String(o.tag || "").trim(), to = String(o.rename || "").trim(), s = await ensureIndex(k);
+    const o = obj(p), s = await ensureIndex(k);
     const bad = (t) => !t || isThread(t) || isEvery(t) || /[\n/:]/.test(t) || t.length > 48 || (k.trust.isSystemTag && k.trust.isSystemTag(t));
+    const pubOf = (x) => lc(x && typeof x === "object" ? x.pub : x);
+    const swap = (changes, id, f) => changes.push({ pub: s.idToPub[id], tid: s.idToTid[id], tags: [...new Set(f(s.idToTags[id].filter((t) => !k.trust.isRuled(t))))] });
+    const refs = (from, into) => [...k.trust._rules].filter(([t, d]) => t !== from && [...d.any, ...d.all, ...d.not].includes(from)).map(([t, d]) => {
+      const f = (l) => [...new Set(l.map((x) => (x === from ? into : x)).filter(Boolean))];
+      return { rule: { tag: t, doc: { any: f(d.any), all: f(d.all), not: f(d.not), days: d.days } } };
+    });
+
+    // A. Bulk move people between circles: { move: [pubs], from, to, dry? } or { tag: to, moveFrom: from, pubs }
+    if (Array.isArray(o.move) || o.moveFrom) {
+      const fromTag = String(o.from || o.moveFrom || "").trim();
+      const toTag = String(o.to || o.tag || "").trim();
+      if (bad(fromTag) || bad(toTag) || fromTag === toTag) throw new Error("move requires distinct valid from and to circles");
+      if (k.trust.isRuled(fromTag) || k.trust.isRuled(toTag)) throw new Error("cannot manually move members of a ruled circle");
+      const rawList = Array.isArray(o.move) ? o.move : (Array.isArray(o.pubs) ? o.pubs : []);
+      const moveSet = new Set(rawList.map(pubOf).filter((x) => PUB_RE.test(x)));
+      const changes = [];
+      const fromSet = s.tagMembers.get(fromTag);
+      for (const pub of moveSet) {
+        const id = s.pubToId.get(pub);
+        if (id === undefined) {
+          const rec = rawList.find((x) => pubOf(x) === pub);
+          changes.push({ pub, tid: (rec && rec.tid) || "", tags: [toTag] });
+          continue;
+        }
+        const cur = s.idToTags[id].filter((t) => !k.trust.isRuled(t));
+        const hasFrom = fromSet ? fromSet.has(id) : cur.includes(fromTag);
+        if (!hasFrom && cur.includes(toTag)) continue;
+        const next = [...new Set(cur.filter((t) => t !== fromTag).concat(toTag))];
+        changes.push({ pub, tid: s.idToTid[id], tags: next });
+      }
+      if (o.dry) return { changes };
+      const r = changes.length ? await apply(k, { changes }) : { batch: null };
+      return { batch: r.batch, changed: changes.length, moved: changes.length };
+    }
+
+    // B. Merge circle(s) into target: { tag, mergeInto } or { merge: [tags], into }
+    const mergeSources = Array.isArray(o.merge) ? o.merge.map((x) => String(x || "").trim()).filter(Boolean)
+      : (o.mergeInto ? [String(o.tag || "").trim()] : null);
+    if (mergeSources && mergeSources.length) {
+      const target = String(o.into || o.mergeInto || o.tag || "").trim();
+      if (bad(target)) throw new Error("invalid merge target: " + target);
+      if (k.trust.isRuled(target)) throw new Error("cannot merge directly into a ruled circle: " + target);
+      const srcs = [...new Set(mergeSources.filter((t) => t && t !== target))];
+      if (!srcs.length) throw new Error("merge requires at least one source circle distinct from target");
+      for (const stg of srcs) if (bad(stg)) throw new Error("invalid source circle: " + stg);
+      const changes = [];
+      const peerTags = new Map(); // id -> Set<tag>
+      const touchPeer = (id) => {
+        let set = peerTags.get(id);
+        if (!set) { set = new Set(s.idToTags[id].filter((t) => !k.trust.isRuled(t))); peerTags.set(id, set); }
+        return set;
+      };
+      for (const src of srcs) {
+        if (k.trust.isRuled(src)) {
+          changes.push({ rule: { tag: src, doc: null } });
+        } else {
+          for (const id of s.tagMembers.get(src) || []) {
+            const set = touchPeer(id);
+            set.delete(src);
+            set.add(target);
+          }
+        }
+        changes.push(...refs(src, target));
+        for (const pk of s.policy.tagToPaths.get(src) || []) {
+          changes.push({ path: pk.split(SEP).filter(Boolean), tag: src, as: target });
+        }
+      }
+      for (const [id, set] of peerTags) {
+        changes.push({ pub: s.idToPub[id], tid: s.idToTid[id], tags: [...set] });
+      }
+      if (o.dry) return { changes };
+      const sharedList = await k.trust.vouchShare().catch(() => []);
+      const anyShared = srcs.some((t) => sharedList.includes(t));
+      const r = changes.length ? await apply(k, { changes }) : { batch: null };
+      if (o.share != null) await k.call("people.share", [target, !!o.share]);
+      else if (anyShared && !sharedList.includes(target)) await k.call("people.share", [target, true]);
+      return { batch: r.batch, changed: changes.length, merged: srcs, into: target };
+    }
+
+    const tag = String(o.tag || "").trim(), to = String(o.rename || "").trim();
     if (bad(tag)) throw new Error("not a circle that can be changed: " + tag);
-    const pubOf = (x) => lc(x && typeof x === "object" ? x.pub : x), members = [...(s.tagMembers.get(tag) || [])], changes = [];
-    const swap = (id, f) => changes.push({ pub: s.idToPub[id], tid: s.idToTid[id], tags: [...new Set(f(s.idToTags[id]))] });
-    const ruled = k.trust.isRuled(tag), refs = (from, into) => [...k.trust._rules].filter(([t, d]) => t !== from && [...d.any, ...d.all, ...d.not].includes(from)).map(([t, d]) => { const f = (l) => l.map((x) => (x === from ? into : x)).filter(Boolean); return { rule: { tag: t, doc: { any: f(d.any), all: f(d.all), not: f(d.not), days: d.days } } }; });
-    if (o.rule !== undefined) {
-      const doc = o.rule === null ? null : k.trust.constructor.normRule(o.rule); if (o.rule !== null && !doc) throw new Error("say which circles, or how long a bond");
-      if (doc) { circular(new Map([...k.trust._rules, [tag, doc]]), tag); if (!ruled) for (const id of members) swap(id, (l) => l.filter((t) => t !== tag)); }
+    const members = [...(s.tagMembers.get(tag) || [])], changes = [];
+    const ruled = k.trust.isRuled(tag);
+
+    // C. Nested circles shorthand: { tag, contains?, addCircles?, removeCircles?, rule? }
+    if (o.rule !== undefined || o.contains !== undefined || o.addCircles !== undefined || o.removeCircles !== undefined) {
+      let nextRuleSpec = o.rule;
+      if (nextRuleSpec === undefined) {
+        const cur = k.trust._rules.get(tag) || { any: [], all: [], not: [], days: 0 };
+        let any = o.contains !== undefined ? [].concat(o.contains || []).map(String) : cur.any.slice();
+        if (o.addCircles) any = [...new Set([...any, ...[].concat(o.addCircles).map(String)])];
+        if (o.removeCircles) {
+          const rm = new Set([].concat(o.removeCircles).map(String));
+          any = any.filter((x) => !rm.has(x));
+        }
+        nextRuleSpec = (any.length || cur.all.length || cur.days) ? { any, all: cur.all.slice(), not: cur.not.slice(), days: cur.days } : null;
+      }
+      const doc = nextRuleSpec === null ? null : k.trust.constructor.normRule(nextRuleSpec);
+      if (nextRuleSpec !== null && !doc) throw new Error("say which circles, or how long a bond");
+      if (doc) {
+        circular(new Map([...k.trust._rules, [tag, doc]]), tag);
+        if (!ruled) for (const id of members) swap(changes, id, (l) => l.filter((t) => t !== tag));
+      }
       changes.push({ rule: { tag, doc } });
     } else if (to || o.drop) {
       if (to && (bad(to) || s.tagMembers.has(to) || s.policy.tagToPaths.has(to))) throw new Error("that name is taken or cannot be used: " + to);
       if (ruled) { if (to) changes.push({ rule: { tag: to, doc: k.trust._rules.get(tag) } }); changes.push({ rule: { tag, doc: null } }); }
       changes.push(...refs(tag, to));
-      if (!ruled) for (const id of members) swap(id, (l) => (to ? l.map((t) => (t === tag ? to : t)) : l.filter((t) => t !== tag)));
+      if (!ruled) for (const id of members) swap(changes, id, (l) => (to ? l.map((t) => (t === tag ? to : t)) : l.filter((t) => t !== tag)));
       for (const pk of s.policy.tagToPaths.get(tag) || []) changes.push(to ? { path: pk.split(SEP).filter(Boolean), tag, as: to } : { path: pk.split(SEP).filter(Boolean), tag, keep: true, patch: { mode: null } });
     } else {
       if (ruled) throw new Error("this circle fills itself: " + tag);
       const out = new Set([].concat(o.remove || []).map(pubOf));
-      for (const x of [].concat(o.add || [])) { const pub = pubOf(x), id = s.pubToId.get(pub); if (id !== undefined && s.idToTags[id].length) { if (!s.idToTags[id].includes(tag)) swap(id, (l) => [...l, tag]); } else if (PUB_RE.test(pub)) changes.push({ pub, tid: (x && x.tid) || "", tags: [tag] }); }
-      for (const id of members) if (out.has(s.idToPub[id])) swap(id, (l) => l.filter((t) => t !== tag));
+      for (const x of [].concat(o.add || [])) {
+        const pub = pubOf(x), id = s.pubToId.get(pub);
+        if (id !== undefined && s.idToTags[id].length) {
+          if (!s.idToTags[id].includes(tag)) swap(changes, id, (l) => [...l, tag]);
+        } else if (PUB_RE.test(pub)) {
+          changes.push({ pub, tid: (x && x.tid) || "", tags: [tag] });
+        }
+      }
+      for (const id of members) if (out.has(s.idToPub[id])) swap(changes, id, (l) => l.filter((t) => t !== tag));
     }
     if (o.dry) return { changes };
     const shared = (await k.trust.vouchShare().catch(() => [])).includes(tag), r = changes.length ? await apply(k, { changes }) : { batch: null };
     if (o.share != null) await k.call("people.share", [tag, !!o.share]); else if (to && shared) await k.call("people.share", [to, true]);
+    return { batch: r.batch, changed: changes.length };
+  }
+
+  // ---- 9. relation.export & relation.import (member lists, JSON or CSV) ---------------------
+  function csvCell(v) {
+    const s = String(v == null ? "" : v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  async function exportMembers(k, p) {
+    const o = obj(p);
+    const tag = o.tag ? String(o.tag).trim() : "";
+    const format = String(o.format || "json").toLowerCase();
+    const s = await ensureIndex(k);
+    const ids = tag ? [...(s.tagMembers.get(tag) || [])] : Array.from({ length: s.count }, (_, i) => i).filter((id) => s.idToTags[id].length);
+    ids.sort((a, b) => s.idToName[a].localeCompare(s.idToName[b]) || (s.idToPub[a] < s.idToPub[b] ? -1 : 1));
+    const members = ids.map((id) => ({
+      pub: s.idToPub[id],
+      tid: s.idToTid[id],
+      name: s.idToName[id],
+      tags: s.idToTags[id].slice(),
+    }));
+    if (format === "csv") {
+      const lines = ["pub,tid,name,tags"];
+      for (const m of members) lines.push([csvCell(m.pub), csvCell(m.tid), csvCell(m.name), csvCell(m.tags.join("|"))].join(","));
+      return { tag: tag || null, format: "csv", count: members.length, exportedAt: U().now(), csv: lines.join("\n") };
+    }
+    return { tag: tag || null, format: "json", count: members.length, exportedAt: U().now(), members };
+  }
+
+  function parseCsvMembers(csv) {
+    const out = [];
+    const lines = String(csv || "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || (i === 0 && /^pub\s*,/i.test(line))) continue;
+      // Minimal RFC4180 field split
+      const cols = [];
+      let cur = "", inQ = false;
+      for (let j = 0; j < line.length; j++) {
+        const ch = line[j];
+        if (inQ) {
+          if (ch === '"' && line[j + 1] === '"') { cur += '"'; j++; }
+          else if (ch === '"') inQ = false;
+          else cur += ch;
+        } else {
+          if (ch === '"') inQ = true;
+          else if (ch === ",") { cols.push(cur.trim()); cur = ""; }
+          else cur += ch;
+        }
+      }
+      cols.push(cur.trim());
+      const pub = lc(cols[0]);
+      if (!PUB_RE.test(pub)) continue;
+      out.push({ pub, tid: cols[1] || "", name: cols[2] || "" });
+    }
+    return out;
+  }
+
+  async function importMembers(k, p) {
+    const o = obj(p);
+    const tag = String(o.tag || "").trim();
+    const bad = (t) => !t || isThread(t) || isEvery(t) || /[\n/:]/.test(t) || t.length > 48 || (k.trust.isSystemTag && k.trust.isSystemTag(t));
+    if (bad(tag)) throw new Error("import requires a valid circle tag");
+    if (k.trust.isRuled(tag)) throw new Error("cannot import into a ruled circle: " + tag);
+    const mode = o.mode === "replace" ? "replace" : "add";
+    const raw = typeof o.csv === "string" ? parseCsvMembers(o.csv) : (Array.isArray(o.members) ? o.members : []);
+    const incoming = new Map();
+    for (const r of raw) {
+      const pub = lc(r && typeof r === "object" ? r.pub : r);
+      if (!PUB_RE.test(pub) || pub === k.id.pubHex) continue;
+      const tid = String((r && (r.tid || r.traceid)) || "").trim();
+      incoming.set(pub, { pub, tid });
+    }
+    const s = await ensureIndex(k);
+    const changes = [];
+    for (const { pub, tid } of incoming.values()) {
+      const id = s.pubToId.get(pub);
+      if (id !== undefined) {
+        const cur = s.idToTags[id].filter((t) => !k.trust.isRuled(t));
+        if (!cur.includes(tag)) changes.push({ pub, tid: s.idToTid[id] || tid, tags: [...cur, tag] });
+      } else if (tid) {
+        changes.push({ pub, tid, tags: [tag] });
+      }
+    }
+    if (mode === "replace") {
+      for (const id of s.tagMembers.get(tag) || []) {
+        const pub = s.idToPub[id];
+        if (incoming.has(pub)) continue;
+        const cur = s.idToTags[id].filter((t) => !k.trust.isRuled(t));
+        changes.push({ pub, tid: s.idToTid[id], tags: cur.filter((t) => t !== tag) });
+      }
+    }
+    if (o.dry) return { changes, count: incoming.size };
+    const r = changes.length ? await apply(k, { changes }) : { batch: null };
+    return { batch: r.batch, imported: incoming.size, changed: changes.length };
+  }
+
+  // ---- 10. Item 2: Foreign policy read model (relation.stance) & single-call relation.set ---
+  function normAtList(at) {
+    if (!at) return (L().USER_ROOTS || [["hub"], ["contact"], ["profile"], ["activity"], ["store"], ["topic"], ["key"]]).map(toSegs);
+    if (Array.isArray(at) && at.length && (Array.isArray(at[0]) || at.some((x) => typeof x === "string" && x.includes("/")))) {
+      return at.slice(0, 64).map(toSegs).filter((x) => x.length);
+    }
+    const single = toSegs(at);
+    return single.length ? [single] : (L().USER_ROOTS || [["hub"], ["contact"], ["profile"], ["activity"], ["store"], ["topic"], ["key"]]).map(toSegs);
+  }
+
+  function formatStanceRealm(segs, offer, gov, whyKind, whyTag, isOwn, isException) {
+    const mode = offer && !offer.cut ? offer.mode : null;
+    const freq = mode ? (offer.freq | 0) : 0;
+    const later = mode && offer.blobFreq ? (offer.blobFreq | 0) : 0;
+    const they = {
+      read: !!(mode && "SET".includes(mode)),
+      write: !!(mode && "RET".includes(mode)),
+      intro: mode === "T",
+    };
+    const iTake = {
+      claims: !!(mode && "RET".includes(mode)),
+      bodies: !!(mode && "RET".includes(mode) && ((offer.xfer || "D") === "D" || later > 0)),
+      voice: mode ? (offer.audit || "O") : null,
+    };
+    const from = gov && gov.at ? gov.at.split(SEP).filter(Boolean) : [];
+    return {
+      path: segs,
+      label: segs.length === 1 ? (ROOT_LABELS[segs[0]] || segs[0]) : segs.join("/"),
+      they,
+      iTake,
+      mode,
+      freq,
+      later,
+      why: { kind: whyKind, tag: whyTag || null, from },
+      exception: !!isException,
+      own: !!isOwn,
+    };
+  }
+
+  async function stanceView(k, p) {
+    const o = obj(p);
+    const s = await ensureIndex(k);
+    const paths = normAtList(o.at);
+    const tree = s.policy;
+    const hypoChanges = Array.isArray(o.changes) ? o.changes : (o.try ? [].concat(o.try) : []);
+    const afterTree = hypoChanges.length ? treeWith(s, hypoChanges) : null;
+
+    if (o.who) {
+      const pub = lc(typeof o.who === "string" ? o.who : (o.who.pub || o.who.key));
+      if (!PUB_RE.test(pub)) throw new Error("relation.stance who needs 64-hex pub");
+      const id = s.pubToId.get(pub);
+      const tid = (id !== undefined ? s.idToTid[id] : "") || (typeof o.who === "object" ? String(o.who.tid || o.who.traceid || "") : "");
+      const name = id !== undefined ? s.idToName[id] : nameOf(tid, pub);
+      const tags = id !== undefined ? s.idToTags[id].slice() : [];
+      const denied = !!(k.trust && k.trust._deniedFilter && k.trust._deniedFilter(pub));
+      const cap = id !== undefined ? s.idToCap[id] : null;
+      const keyRoles = s.bulkMode ? {} : await k.call("key.roles").catch(() => ({}));
+      const roleSet = new Set((keyRoles && keyRoles[pub]) || []);
+
+      const evalRealmsFor = (tr, tagList) => {
+        const effTags = new Set(denied ? tagList.filter((t) => k.trust && k.trust.isSystemTag(t)) : [...tagList, "p:" + pub]);
+        return paths.map((segs) => {
+          const pk = segs.join(SEP);
+          const gov = resolveAtTree(tr, pk);
+          const r = effectAt(tr, pk, effTags, cap, denied);
+          const isOwn = !!(gov && gov.at === pk);
+          if (!r || r.cut || !r.law) {
+            const wk = r && r.exception ? "exception" : (gov && gov.res && gov.res.cut ? "cut" : "none");
+            return formatStanceRealm(segs, null, gov, wk, r && r.exception ? "p:" + pub : null, isOwn, !!(r && r.exception));
+          }
+          const w = r.law;
+          let whyKind = "circle";
+          if (r.exception || isThread(w.tag)) whyKind = "exception";
+          else if (isEvery(w.tag)) whyKind = "everyone";
+          else if (id !== undefined && s.idToVia[id] >= 0) whyKind = "intro";
+          else if (roleSet.has(w.tag)) whyKind = "key";
+          else if (k.trust && k.trust.isRuled(w.tag)) whyKind = "nested";
+          return formatStanceRealm(segs, w, gov, whyKind, isThread(w.tag) ? "p:" + pub : w.tag, isOwn, !!(r.exception || isThread(w.tag)));
+        });
+      };
+
+      const realms = evalRealmsFor(tree, tags);
+      const out = {
+        target: { kind: "person", pub, tid, name, tags },
+        realms,
+      };
+      if (hypoChanges.length) {
+        const peerOv = hypoChanges.find((c) => c && lc(c.pub) === pub && Array.isArray(c.tags));
+        const nextTags = peerOv ? k.trust.withRules([...new Set([...peerOv.tags, ...tags.filter((t) => k.trust && k.trust.isSystemTag(t))])], pub) : tags;
+        const afterRealms = evalRealmsFor(afterTree, nextTags);
+        const prev = await preview(k, { changes: hypoChanges });
+        const diff = [];
+        for (let i = 0; i < realms.length; i++) {
+          const b = realms[i], a = afterRealms[i];
+          if (b.mode !== a.mode || b.freq !== a.freq || b.iTake.bodies !== a.iTake.bodies || b.iTake.voice !== a.iTake.voice || b.exception !== a.exception) {
+            diff.push({ path: b.path, before: { mode: b.mode, freq: b.freq, why: b.why }, after: { mode: a.mode, freq: a.freq, why: a.why } });
+          }
+        }
+        out.wouldChange = Object.assign({}, prev, { diff });
+      }
+      return out;
+    }
+
+    if (o.circle) {
+      const circle = String(o.circle).trim();
+      if (!circle) throw new Error("relation.stance circle required");
+      const n = isEvery(circle) ? s.count : (s.tagMembers.get(circle) ? s.tagMembers.get(circle).size : 0);
+      const rule = k.trust && k.trust._rules ? (k.trust._rules.get(circle) || null) : null;
+      const evalCircle = (tr) => paths.map((segs) => {
+        const pk = segs.join(SEP);
+        const gov = resolveAtTree(tr, pk);
+        const isOwn = !!(gov && gov.at === pk);
+        if (!gov || !gov.res || gov.res.cut) return formatStanceRealm(segs, null, gov, gov && gov.res && gov.res.cut ? "cut" : "none", null, isOwn, false);
+        const hit = gov.res.tags.filter((t) => t.tag === circle);
+        if (!hit.length) return formatStanceRealm(segs, null, gov, "none", null, isOwn, false);
+        const w = L().collapseTagLaws(hit);
+        return formatStanceRealm(segs, w, gov, isEvery(circle) ? "everyone" : (rule ? "nested" : "circle"), circle, isOwn && gov.node.raw.some((t) => t.tag === circle), false);
+      });
+      const realms = evalCircle(tree);
+      const out = {
+        target: { kind: "circle", circle, label: tagLabel(circle), n, rule },
+        realms,
+      };
+      if (hypoChanges.length) {
+        const afterRealms = evalCircle(afterTree);
+        const prev = await preview(k, { changes: hypoChanges });
+        const diff = [];
+        for (let i = 0; i < realms.length; i++) {
+          const b = realms[i], a = afterRealms[i];
+          if (b.mode !== a.mode || b.freq !== a.freq || b.iTake.bodies !== a.iTake.bodies || b.iTake.voice !== a.iTake.voice) {
+            diff.push({ path: b.path, before: { mode: b.mode, freq: b.freq }, after: { mode: a.mode, freq: a.freq } });
+          }
+        }
+        out.wouldChange = Object.assign({}, prev, { diff });
+      }
+      return out;
+    }
+
+    throw new Error("relation.stance requires who or circle");
+  }
+
+  /** Single undoable call for ConSense, WorldTalk, games, ops & mi: set stance at realm(s) or circle membership. */
+  async function setRelation(k, p) {
+    const o = obj(p);
+    const s = await ensureIndex(k);
+    const changes = [];
+    const whoPub = o.who ? lc(typeof o.who === "string" ? o.who : (o.who.pub || o.who.key)) : "";
+    const whoTid = o.who && typeof o.who === "object" ? String(o.who.tid || o.who.traceid || "") : "";
+    const circle = o.circle ? String(o.circle).trim() : "";
+    if (!whoPub && !circle) throw new Error("relation.set requires who or circle");
+    if (whoPub && !PUB_RE.test(whoPub)) throw new Error("relation.set invalid pub");
+
+    // 1. Optional circle membership edits for `who`
+    if (whoPub && (Array.isArray(o.tags) || o.add || o.remove)) {
+      const id = s.pubToId.get(whoPub);
+      const cur = id !== undefined ? s.idToTags[id].filter((t) => !k.trust.isRuled(t)) : [];
+      let next = Array.isArray(o.tags) ? o.tags.map(String).filter(Boolean) : cur.slice();
+      if (o.add) next = [...new Set([...next, ...[].concat(o.add).map(String).filter(Boolean)])];
+      if (o.remove) { const rm = new Set([].concat(o.remove).map(String)); next = next.filter((t) => !rm.has(t)); }
+      changes.push({ pub: whoPub, tid: (id !== undefined ? s.idToTid[id] : "") || whoTid, tags: next });
+    }
+
+    // 2. Realm stance edit (circle law or per-person exception)
+    if (o.at !== undefined && (o.mode !== undefined || o.patch !== undefined || o.clear || o.inherit)) {
+      const paths = normAtList(o.at);
+      const tag = whoPub ? "p:" + whoPub : circle;
+      const isPerson = !!whoPub;
+      let patch;
+      if (o.clear || o.inherit || o.mode === "inherit" || o.patch === null) {
+        patch = null;
+      } else if (o.patch && typeof o.patch === "object") {
+        patch = o.patch;
+      } else if (o.mode === null || o.mode === "" || o.mode === "none" || o.mode === "X") {
+        patch = { mode: isPerson ? "X" : null };
+      } else {
+        patch = {
+          mode: String(o.mode).toUpperCase(),
+          freq: o.freq != null ? Number(o.freq) : 3600,
+          xfer: o.body || o.xfer || "D",
+          audit: o.voice || o.audit || "O",
+        };
+        if (o.later != null && Number(o.later) > 0) patch.later = Number(o.later);
+      }
+      for (const path of paths) {
+        changes.push({ path, tag, keep: true, ...(isPerson ? { only: true } : {}), patch });
+      }
+    }
+
+    if (o.dry) {
+      const stView = await stanceView(k, { who: o.who, circle: o.circle, at: o.at, changes });
+      return { changes, preview: stView.wouldChange, stance: stView };
+    }
+    const r = changes.length ? await apply(k, { changes }) : { batch: null };
     return { batch: r.batch, changed: changes.length };
   }
 
@@ -2128,22 +2651,34 @@
       preview: (p) => preview(k, p),
       apply: (p) => apply(k, p),
       undo: (p) => undo(k, p),
+      redo: (p) => redo(k, p),
+      history: () => historyView(k),
       person: (p) => personView(k, p),
       find: (p) => findView(k, p),
       health: () => healthView(k),
       circle: (p) => circleAct(k, p),
+      stance: (p) => stanceView(k, p),
+      set: (p) => setRelation(k, p),
+      export: (p) => exportMembers(k, p),
+      import: (p) => importMembers(k, p),
       open: (p) => { if (!L().Relate) throw new Error("no screen here"); return L().Relate.open(k, p); },
       pick: (p) => { if (!L().Relate) throw new Error("no screen here"); return L().Relate.pick(k, p); },
     }, {
-      _hint: "network read model, semantic-zoom map, policy table, exact previews, undoable apply, search, and health facts",
+      _hint: "network read model, semantic-zoom map, policy table, foreign-policy stance, exact previews, persistent multi-step undo/redo, circles at scale, import/export, search, and health facts",
       map: { hint: "semantic-zoom network view {lens, focus?, q?, limit?}", sig: "<json>", readOnly: true },
       table: { hint: "tag × realm policy table {at:[segs], tags?}", sig: "<json>", readOnly: true },
       preview: { hint: "exact dry-run diff before signing {changes}", sig: "<json>", readOnly: true },
-      apply: { hint: "sign a batch of policy/tag/grant changes {changes} -> {batch}", sig: "<json>" },
-      undo: { hint: "sign one step back for an applied batch {batch}", sig: "<json>" },
+      apply: { hint: "sign a batch of policy/tag/exception/grant changes {changes} -> {batch}", sig: "<json>" },
+      undo: { hint: "sign one step back for an applied batch (or latest if omitted) {batch?}", sig: "<json>" },
+      redo: { hint: "re-apply the most recently undone batch {batch?}", sig: "<json>" },
+      history: { hint: "persistent multi-step undo/redo stacks", sig: "", readOnly: true },
       person: { hint: "one person's tags, intro chain, vouchers, grants, reach, and why {pub}", sig: "<json>", readOnly: true },
       find: { hint: "search & filter across all contacts {q?, where?, limit?, after?}", sig: "<json>", readOnly: true },
-      circle: { hint: "one circle: add, remove, rename, drop, share it, or let it fill itself {tag, add?, remove?, rename?, drop?, share?, rule?: {any:[circles], all:[circles], not:[circles], days}|null, dry?}; dry returns the changes for preview", sig: "<json>" },
+      circle: { hint: "one circle: add, remove, rename, drop, mergeInto/merge, bulk move, contains/rule (nested), share, dry? {tag, ...}", sig: "<json>" },
+      stance: { hint: "foreign-policy read model for one person or circle in realm(s), with optional what-if {who|circle, at?, changes?}", sig: "<json>", readOnly: true },
+      set: { hint: "set foreign-policy stance or per-person exception with optional dry preview & undo {who|circle, at?, mode?, freq?, body?, voice?, later?, tags?, add?, remove?, clear?, dry?}", sig: "<json>" },
+      export: { hint: "export member list for a circle or all contacts {tag?, format?:'json'|'csv'}", sig: "<json>", readOnly: true },
+      import: { hint: "import member list into a circle (JSON or CSV) {tag, members|csv, mode?:'add'|'replace', dry?}", sig: "<json>" },
       open: { hint: "the system's own relation panel; nothing changes until the person signs {who?: {tid,pub}|[..], circle?, at?: path|[paths], title?} -> {changed, batch}", sig: "<json>" },
       pick: { hint: "choose people in the system's own list {title?, many?, circle?} -> [{tid,pub,name}] or null", sig: "<json>" },
       health: { hint: "factual network observations with counts and changes", sig: "", readOnly: true },

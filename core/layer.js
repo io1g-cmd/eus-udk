@@ -3474,6 +3474,118 @@
     } catch {}
   }
 
+  // ---- realm owner's register of accepted programs (<realm>/.programs, eus.programs/1) ------
+  const PROGRAMS_SEG = ".programs";
+  const PROGRAMS_V = "eus.programs/1";
+  const PROGRAM_CANS = new Set(["speak", "layer"]);
+
+  function normProgramEntry(raw) {
+    const o = obj(raw);
+    const segs = safeSegs(o.path || o.program);
+    if (!segs || segs.length < 2 || segs[0] !== "hub") return null;
+    const rawCan = Array.isArray(o.can) ? o.can : (typeof o.can === "string" ? [o.can] : ["speak"]);
+    const can = [...new Set(rawCan.map((x) => String(x || "").trim().toLowerCase()).filter((x) => PROGRAM_CANS.has(x)))];
+    if (!can.length) return null;
+    const until = o.until != null && Number.isFinite(Number(o.until)) && Number(o.until) > 0 ? Math.floor(Number(o.until)) : 0;
+    const note = cleanText(o.note || "", 160);
+    const out = { path: segs, can };
+    if (until) out.until = until;
+    if (note) out.note = note;
+    return out;
+  }
+
+  function normProgramsDoc(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (raw.v !== PROGRAMS_V) return null;
+    const seen = new Set();
+    const items = [];
+    for (const r of (Array.isArray(raw.items) ? raw.items : []).slice(0, 128)) {
+      const e = normProgramEntry(r);
+      if (!e) continue;
+      const pk = keyOf(e.path);
+      if (seen.has(pk)) continue;
+      seen.add(pk);
+      items.push(e);
+    }
+    return { v: PROGRAMS_V, items, ts: Number(raw.ts) || 0 };
+  }
+
+  async function readPrograms(k, p) {
+    const o = obj(p);
+    const segs = toSegs(o.at || o.path || (Array.isArray(p) || typeof p === "string" ? p : []));
+    const now = Date.now();
+    for (let i = segs.length; i >= 1; i--) {
+      const at = segs.slice(0, i);
+      const raw = await k.db.resolveJSON([...at, PROGRAMS_SEG]).catch(() => null);
+      const doc = normProgramsDoc(raw);
+      if (doc) {
+        const items = doc.items.map((e) => Object.assign({}, e, {
+          active: !e.until || e.until > now,
+          expired: !!(e.until && e.until <= now),
+        }));
+        return { hasRegister: true, at, items, ts: doc.ts };
+      }
+    }
+    return { hasRegister: false, at: null, items: [], ts: 0 };
+  }
+
+  async function checkProgram(k, p) {
+    const o = obj(p);
+    const at = toSegs(o.at || o.path || []);
+    const reg = await readPrograms(k, { at });
+    if (!reg.hasRegister) return { hasRegister: false, accepted: true, reason: "no register", registerAt: null, entry: null };
+    const prog = safeSegs(o.program || o.by);
+    if (!prog || !prog.length) return { hasRegister: true, accepted: true, reason: "direct", registerAt: reg.at, entry: null };
+    const pk = keyOf(prog);
+    const entry = reg.items.find((e) => keyOf(e.path) === pk) || null;
+    if (!entry) return { hasRegister: true, accepted: false, reason: "not registered", registerAt: reg.at, entry: null };
+    const now = Date.now();
+    if (entry.until && entry.until <= now) return { hasRegister: true, accepted: false, reason: "expired", registerAt: reg.at, entry };
+    const wantCan = o.can ? String(o.can).trim().toLowerCase() : "";
+    if (wantCan && PROGRAM_CANS.has(wantCan) && !entry.can.includes(wantCan)) {
+      return { hasRegister: true, accepted: false, reason: "not allowed to " + wantCan, registerAt: reg.at, entry };
+    }
+    return { hasRegister: true, accepted: true, reason: "accepted", registerAt: reg.at, entry };
+  }
+
+  async function acceptProgram(k, p) {
+    const o = obj(p);
+    const at = toSegs(o.at || o.path);
+    if (!at.length) throw new Error("layer.acceptProgram requires at path");
+    await assertCanWrite(k, at, o._by);
+    const entry = normProgramEntry({ path: o.program || o.app, can: o.can || ["speak"], until: o.until, note: o.note });
+    if (!entry) throw new Error("invalid program entry (needs /hub path and can: speak|layer)");
+    const curRaw = await k.db.resolveJSON([...at, PROGRAMS_SEG]).catch(() => null);
+    const cur = normProgramsDoc(curRaw) || { v: PROGRAMS_V, items: [], ts: 0 };
+    const pk = keyOf(entry.path);
+    const items = cur.items.filter((e) => keyOf(e.path) !== pk).concat(entry);
+    const next = { v: PROGRAMS_V, items, ts: Date.now() };
+    await k.db.writeJSON([...at, PROGRAMS_SEG], next);
+    if (k.emit) k.emit("layer", { t: "programs", path: at });
+    return { at, entry, items };
+  }
+
+  async function revokeProgram(k, p) {
+    const o = obj(p);
+    const at = toSegs(o.at || o.path);
+    if (!at.length) throw new Error("layer.revokeProgram requires at path");
+    await assertCanWrite(k, at, o._by);
+    if (o.all) {
+      await k.db.remove([...at, PROGRAMS_SEG]).catch(() => {});
+      if (k.emit) k.emit("layer", { t: "programs", path: at, removed: true });
+      return { at, removed: true, items: [] };
+    }
+    const prog = toSegs(o.program || o.app);
+    const curRaw = await k.db.resolveJSON([...at, PROGRAMS_SEG]).catch(() => null);
+    const cur = normProgramsDoc(curRaw) || { v: PROGRAMS_V, items: [], ts: 0 };
+    const pk = keyOf(prog);
+    const items = cur.items.filter((e) => keyOf(e.path) !== pk);
+    const next = { v: PROGRAMS_V, items, ts: Date.now() };
+    await k.db.writeJSON([...at, PROGRAMS_SEG], next);
+    if (k.emit) k.emit("layer", { t: "programs", path: at });
+    return { at, removed: true, items };
+  }
+
   function mount(k) {
     const s = st(k);
     const ready = indexExistingLayers(k);
@@ -3546,14 +3658,22 @@
       get: async (p) => { await ready; return get(k, p); },
       set: async (p) => { await ready; return set(k, p); },
       mine: async (p) => { await ready; return mine(k, p); },
+      programs: async (p) => { await ready; return readPrograms(k, p); },
+      checkProgram: async (p) => { await ready; return checkProgram(k, p); },
+      acceptProgram: async (p) => { await ready; return acceptProgram(k, p); },
+      revokeProgram: async (p) => { await ready; return revokeProgram(k, p); },
     }, {
-      _hint: "object-declared divisions: facets, levels, contained parts, belonging, deep search, and narrowing",
+      _hint: "object-declared divisions: facets, levels, contained parts, belonging, realm program register, deep search, and narrowing",
       tree: { hint: "layered tree view {ref?, facet?, lens?, state?, q?, sort?, after?, limit?}", sig: "<json>", readOnly: true },
       find: { hint: "deep search across all depths, languages, kinds, facets, realms, rounds and /hub apps {q?, from?, lens?, limit?, after?}", sig: "<json>", readOnly: true },
       next: { hint: "best next narrowing question by relevance-weighted information gain {ref?, limit?, lens?, after?}", sig: "<json>", readOnly: true },
       get: { hint: "read resolved layer declaration at {path}", sig: "<json>", readOnly: true },
       set: { hint: "write signed .layer declaration at {path, body}", sig: "<json>" },
       mine: { hint: "set or clear personal division at {path, body|null}", sig: "<json>" },
+      programs: { hint: "read realm owner's register of accepted programs {at}", sig: "<json>", readOnly: true },
+      checkProgram: { hint: "check if a program is accepted at a realm {at, program, can?:'speak'|'layer'}", sig: "<json>", readOnly: true },
+      acceptProgram: { hint: "register an accepted program at a realm {at, program, can?:['speak','layer'], until?, note?}", sig: "<json>" },
+      revokeProgram: { hint: "remove a program (or all:true) from a realm's register {at, program?, all?}", sig: "<json>" },
     });
     return ready;
   }
@@ -3562,6 +3682,7 @@
     Layer: {
       mount, parse, format, normDecl, minePath, readDecl, slots, matchRound,
       tree, find, next, get, set, mine,
+      programs: readPrograms, checkProgram, acceptProgram, revokeProgram,
       _state: st, _resolveRef: resolveRef, _timeBucket: timeBucket, _extractFact: extractFact,
     },
   });

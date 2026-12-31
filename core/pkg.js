@@ -241,29 +241,44 @@
   }
   async function usage(k) { return obj(await k.local.get(USAGE).catch(() => null)); }
   async function history(k) { return obj(await k.local.get(HISTORY).catch(() => null)); }
-  async function noteRun(k, path) {
+  async function noteRun(k, path, verdictIn) {
     const segs = toSegs(path);
     const key = segs.join("/");
+    const nKey = segs.join("\n");
     const u = await usage(k);
     const row = obj(u[key]);
-    u[key] = { n: (Number(row.n) || 0) + 1, last: Date.now() };
+    u[key] = { n: (Number(row.n) || 0) + 1, last: nowMs(k) };
     await k.local.set(USAGE, u).catch(() => null);
-    // Record which version actually ran here (track lens applied), so the version view can show
+    // Record which version actually ran here (track/active lens applied), so the version view can show
     // "what I have run" — device-local, never signed. A builtin version is flagged as such.
-    if (!k.db || !k.db.verdict) return;
-    const v = await k.db.verdict(segs).catch(() => null);
+    if (!k.db) return;
+    let v = verdictIn || null;
+    if (!v || !v.hash) {
+      const vw = k.db.view ? await k.db.view(segs).catch(() => null) : null;
+      v = (vw && vw.verdict) || (k.db.verdict ? await k.db.verdict(segs).catch(() => null) : null);
+    }
     if (!v || !v.hash) return;
     const meta = obj(v.meta ? await k.blobs.getJSON(v.meta).catch(() => null) : null);
     const h = await history(k);
     const list = Array.isArray(h[key]) ? h[key] : [];
     const ver = String(meta.version || "").slice(0, 40);
-    const stamp = Date.now();
+    const stamp = nowMs(k);
     const at = list.findIndex((x) => x && x.hash === v.hash);
     const builtinAbi = Number(meta.builtin) || 0;
     if (at >= 0) { list[at] = { hash: v.hash, version: ver, builtin: builtinAbi || undefined, n: (Number(list[at].n) || 0) + 1, last: stamp }; }
     else list.unshift({ hash: v.hash, version: ver, builtin: builtinAbi || undefined, n: 1, last: stamp });
     h[key] = list.slice(0, HIST_MAX);
     await k.local.set(HISTORY, h).catch(() => null);
+    // Pin first observed runnable version into active map (non-sys, non-shell /hub nodes)
+    if (segs[0] === "hub" && segs.length >= 2 && !isSysPath(segs) && !isShellPath(segs)) {
+      const act = await activeMap(k);
+      const cur = act[nKey];
+      if (!cur || !cur.hash) {
+        const snap = await captureActiveSnapshot(k, segs, v, meta);
+        act[nKey] = snap;
+        await saveActive(k, act);
+      }
+    }
   }
   async function info(k, path) {
     const segs = toSegs(path);
@@ -419,17 +434,96 @@
   // Consensus is untouched: the choice is device-local and only changes what runs here.
   // { hash } pins one version of the program; { pub } follows that signer's latest, payload too.
   const TRACK = ["pkg", "track"];
+  const ACTIVE = ["pkg", "active"];
+  const UP_POLICY = ["pkg", "updatePolicy"];
+  const BAD = ["pkg", "bad"];
+  const SKIP = ["pkg", "skip"];
+  const unref = (t) => { if (t && typeof t.unref === "function") t.unref(); return t; };
+  const SENSITIVE_META_CAPS = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "write", "net", "civic"]);
+  const DEFAULT_UP_CFG = {
+    settleMs: 3 * 60 * 1000,       // coalesce bursts for 3 min of quiet
+    maxCoalesceMs: 15 * 60 * 1000, // cap coalescing at 15 min
+    idleSwapMs: 5 * 60 * 1000,     // idle & hidden 5 min before overnight swap
+    maxVetoMs: 30 * 60 * 1000,     // app may veto unsaved work up to 30 min, not forever
+    crashWindowMs: 15 * 1000,      // repeated crashes within 15 s of boot trigger rollback
+    crashLimit: 2,
+    checkMs: 30 * 60 * 1000,       // gentle background check (event-driven is primary)
+  };
   const S = new WeakMap();
   function state(k) {
     let s = S.get(k);
-    if (!s) { s = { track: null, loading: null, rising: null }; S.set(k, s); }
+    if (!s) {
+      s = {
+        track: null, loading: null, rising: null,
+        active: null, activeLoading: null,
+        upPolicy: null, upPolicyLoading: null,
+        bad: null, badLoading: null,
+        skip: null, skipLoading: null,
+        clock: () => Date.now(),
+        cfg: Object.assign({}, DEFAULT_UP_CFG),
+        recs: new Map(),      // pathKey ("\n") -> update record
+        seenVers: new Map(),  // pathKey ("\n") -> Map<hash, { base, ts, version }>
+        crashes: new Map(),   // pathKey|hash -> { count, firstAt }
+        notifiedBad: new Set(),
+        mockRun: new Map(),   // pathKey ("\n") -> { hidden, lastActive, vetoFn }
+        checkT: 0,
+        debounce: new Map(),
+      };
+      S.set(k, s);
+    }
     return s;
   }
+  const nowMs = (k) => state(k).clock();
   async function trackMap(k) {
     const s = state(k);
     if (s.track) return s.track;
     if (!s.loading) s.loading = k.local.get(TRACK).catch(() => null).then((v) => { s.track = obj(v); return s.track; });
     return s.loading;
+  }
+  async function activeMap(k) {
+    const s = state(k);
+    if (s.active) return s.active;
+    if (!s.activeLoading) s.activeLoading = k.local.get(ACTIVE).catch(() => null).then((v) => { s.active = obj(v); return s.active; });
+    return s.activeLoading;
+  }
+  async function saveActive(k, map) {
+    state(k).active = map;
+    await k.local.set(ACTIVE, map).catch(() => null);
+  }
+  async function badMap(k) {
+    const s = state(k);
+    if (s.bad) return s.bad;
+    if (!s.badLoading) s.badLoading = k.local.get(BAD).catch(() => null).then((v) => { s.bad = obj(v); return s.bad; });
+    return s.badLoading;
+  }
+  async function saveBad(k, map) {
+    state(k).bad = map;
+    await k.local.set(BAD, map).catch(() => null);
+  }
+  async function skipMap(k) {
+    const s = state(k);
+    if (s.skip) return s.skip;
+    if (!s.skipLoading) s.skipLoading = k.local.get(SKIP).catch(() => null).then((v) => { s.skip = obj(v); return s.skip; });
+    return s.skipLoading;
+  }
+  async function saveSkip(k, map) {
+    state(k).skip = map;
+    await k.local.set(SKIP, map).catch(() => null);
+  }
+  async function policyStore(k) {
+    const s = state(k);
+    if (s.upPolicy) return s.upPolicy;
+    if (!s.upPolicyLoading) {
+      s.upPolicyLoading = k.local.get(UP_POLICY).catch(() => null).then((v) => {
+        const o = obj(v);
+        s.upPolicy = {
+          default: ["auto", "ask", "off"].includes(o.default) ? o.default : "auto",
+          byPath: obj(o.byPath),
+        };
+        return s.upPolicy;
+      });
+    }
+    return s.upPolicyLoading;
   }
   function trackHit(map, segs) {
     const key = segs.join("\n");
@@ -439,22 +533,57 @@
     }
     return best ? { root: best, spec: obj(map[best]) } : null;
   }
+  async function claimForHash(k, segs, hash) {
+    const claims = await k.ledger.at(segs).catch(() => []);
+    const c = claims.filter((x) => x && x.hash === hash).sort((a, b) => b.ts - a.ts)[0];
+    if (c) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts };
+    return null;
+  }
   async function lensTrack(k, segs, v) {
     const s = state(k);
     const map = s.track || await trackMap(k);
-    if (!Object.keys(map).length) return v;
-    const hit = trackHit(map, segs);
-    if (!hit) return v;
-    const claims = await k.ledger.at(segs).catch(() => []);
-    const live = (c) => c && c.hash;
-    if (hit.spec.hash && segs.join("\n") === hit.root) {
-      const c = claims.filter((x) => live(x) && x.hash === hit.spec.hash).sort((a, b) => b.ts - a.ts)[0];
-      if (c) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts, tracked: "hash" };
+    if (Object.keys(map).length) {
+      const hit = trackHit(map, segs);
+      if (hit) {
+        const claims = await k.ledger.at(segs).catch(() => []);
+        const live = (c) => c && c.hash;
+        if (hit.spec.hash && segs.join("\n") === hit.root) {
+          const c = claims.filter((x) => live(x) && x.hash === hit.spec.hash).sort((a, b) => b.ts - a.ts)[0];
+          if (c) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts, tracked: "hash" };
+          if (await k.blobs.has(hit.spec.hash)) {
+            return { hash: hit.spec.hash, meta: hit.spec.meta || "", votes: 1, pub: "", ts: hit.spec.at || 0, tracked: "hash" };
+          }
+        }
+        const pub = String(hit.spec.pub || "").toLowerCase();
+        if (pub) {
+          const c = claims.filter((x) => String(x.pub).toLowerCase() === pub).sort((a, b) => b.ts - a.ts)[0];
+          if (live(c)) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts, tracked: "pub" };
+        }
+        return v;
+      }
     }
-    const pub = String(hit.spec.pub || "").toLowerCase();
-    if (pub) {
-      const c = claims.filter((x) => String(x.pub).toLowerCase() === pub).sort((a, b) => b.ts - a.ts)[0];
-      if (live(c)) return { hash: c.hash, meta: c.meta, votes: 1, pub: c.pub, ts: c.ts, tracked: "pub" };
+    // Atomic active-version lens for managed /hub apps & content: keeps the committed complete
+    // version (and its closure files) running until a newer version is settled, complete, safe, and swapped.
+    if (segs.length >= 2 && segs[0] === "hub" && !isSysPath(segs) && !isShellPath(segs)) {
+      const act = s.active || await activeMap(k);
+      const key = segs.join("\n");
+      const direct = act[key];
+      if (direct && direct.hash && (!v || v.hash !== direct.hash)) {
+        if (await k.blobs.has(direct.hash)) {
+          const c = await claimForHash(k, segs, direct.hash);
+          if (c) return Object.assign(c, { active: true });
+          return { hash: direct.hash, meta: direct.meta || "", votes: 1, pub: "", ts: direct.at || 0, active: true };
+        }
+      }
+      // Also serve the committed hash for closure members of an active app so a running v1 never mixes with v2 files
+      for (const [rootKey, entry] of Object.entries(act)) {
+        if (!entry || !entry.files || rootKey === key) continue;
+        const fh = entry.files[key];
+        if (fh && (!v || v.hash !== fh) && (await k.blobs.has(fh))) {
+          const c = await claimForHash(k, segs, fh);
+          if (c) return Object.assign(c, { active: true });
+        }
+      }
     }
     return v;
   }
@@ -479,12 +608,13 @@
       if (hash && !/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad hash");
       if (pub && !/^[0-9a-f]{64}$/.test(pub)) throw new Error("bad pub");
       if (!hash && !pub) throw new Error("track needs hash or pub");
-      const signed = (await k.ledger.at(base)).some((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
-      if (!signed) throw new Error("nobody signed that version here");
+      const matched = (await k.ledger.at(base)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
+      if (!matched) throw new Error("nobody signed that version here");
       const what = hash ? "run version " + hash.slice(0, 12) + "…" : "follow " + pub.slice(0, 12) + "…'s latest";
       if (!(await confirmFor(spec.by, "wants this identity to " + what + " of /" + base.join("/") + ". Others are not affected."))) throw new Error("cancelled");
-      map[key] = { hash: hash || undefined, pub: pub || undefined, at: Date.now() };
+      map[key] = { hash: hash || undefined, meta: (hash && matched.meta) || undefined, pub: pub || undefined, at: Date.now() };
       if (!map[key].hash) delete map[key].hash;
+      if (!map[key].meta) delete map[key].meta;
       if (!map[key].pub) delete map[key].pub;
     }
     state(k).track = map;
@@ -658,9 +788,825 @@
     return res;
   }
 
+  // ---- automatic updates for programs and content -------------------------------------------
+  // Event-driven on new /hub claims + gentle background check; uses Port's Sched classes & carry
+  // lanes directly (no second downloader). Never touches /hub/sys or shell (core ABI is separate).
+  async function shaHex(bytes) {
+    const U = window.LT && window.LT.U;
+    return U.hex(await U.sha256(bytes));
+  }
+
+  async function captureActiveSnapshot(k, segs, verdict, meta) {
+    const files = {};
+    const rootKey = segs.join("\n");
+    if (verdict && verdict.hash) files[rootKey] = verdict.hash;
+    const entries = N().closureOf(segs, meta || {});
+    for (const e of entries) {
+      const ek = e.path.join("\n");
+      if (ek === rootKey) continue;
+      if (!e.tree) {
+        const b = await k.trust.best(e.path).catch(() => null);
+        if (b && b.hash) files[ek] = b.hash;
+      } else {
+        await k.ledger.each(ek, async (c) => {
+          if (!c || !c.hash || !c.path) return;
+          if (c.path !== ek && !c.path.startsWith(ek + "\n")) return;
+          const rel = c.path.slice(ek.length + 1).split("\n");
+          if (rel.some((seg) => SKIP_TREE_DOT.has(seg))) return;
+          const b = await k.trust.best(c.path.split("\n")).catch(() => null);
+          if (b && b.hash) files[c.path] = b.hash;
+        });
+      }
+    }
+    return {
+      hash: (verdict && verdict.hash) || "",
+      meta: (verdict && verdict.meta) || "",
+      version: String((meta && meta.version) || "").slice(0, 40),
+      at: nowMs(k),
+      files,
+      prevGood: null,
+    };
+  }
+
+  function reachSubsumed(oldRoots, newRoots) {
+    if (!Array.isArray(oldRoots) || oldRoots.includes("*")) return true;
+    if (!Array.isArray(newRoots) || newRoots.includes("*")) return false;
+    return newRoots.every((nr) => {
+      const ns = toSegs(nr);
+      return oldRoots.some((or) => {
+        if (or === nr) return true;
+        if (or === "@workspace" || nr === "@workspace") return or === nr;
+        const os = toSegs(or);
+        return os.length <= ns.length && os.every((seg, i) => seg === ns[i]);
+      });
+    });
+  }
+
+  /** Detect whether toMeta asks for more power than fromMeta (loosened limits, new provides, new sensitive caps). */
+  function checkMorePower(fromMeta, toMeta) {
+    const fm = obj(fromMeta);
+    const tm = obj(toMeta);
+    const reasons = [];
+    const normLim = window.LT && LT.Gate && LT.Gate.normLimits
+      ? LT.Gate.normLimits
+      : (raw) => ({ zero: raw === "none" || !!(raw && raw.zero), deny: new Set(Array.isArray(raw && raw.deny) ? raw.deny : []), reach: raw && raw.reach || null });
+    const fLim = normLim(fm.limits);
+    const tLim = normLim(tm.limits);
+
+    if (fLim.zero && !tLim.zero) reasons.push("limits:zero-removed");
+    for (const c of fLim.deny) {
+      if (!tLim.deny.has(c)) reasons.push("limits:" + c);
+    }
+    if (fLim.reach) {
+      for (const mode of ["read", "write"]) {
+        if (Array.isArray(fLim.reach[mode]) && !fLim.reach[mode].includes("*")) {
+          if (!tLim.reach || !reachSubsumed(fLim.reach[mode], tLim.reach[mode])) reasons.push("reach:" + mode);
+        }
+      }
+    }
+
+    const normProv = window.LT && LT.Parts && LT.Parts.normProvides ? LT.Parts.normProvides : () => [];
+    const fProvs = new Set(normProv(fm).map((p) => p.role + "@" + p.v));
+    for (const p of normProv(tm)) {
+      const pk = p.role + "@" + p.v;
+      if (!fProvs.has(pk)) reasons.push("provides:" + pk);
+    }
+
+    const collectSens = (m) => {
+      const set = new Set();
+      for (const key of ["caps", "ask", "uses", "permissions"]) {
+        const list = Array.isArray(m[key]) ? m[key] : [];
+        for (const item of list) {
+          const c = String(item || "").trim().toLowerCase();
+          if (SENSITIVE_META_CAPS.has(c)) set.add(c);
+        }
+      }
+      if (m.background === true) set.add("background");
+      if (m.autostart === true) set.add("autostart");
+      return set;
+    };
+    const fSens = collectSens(fm);
+    for (const c of collectSens(tm)) if (!fSens.has(c)) reasons.push("cap:" + c);
+
+    const actionIds = (m) => {
+      const list = Array.isArray(m.chatAction) ? m.chatAction : (m.chatAction && typeof m.chatAction === "object" ? [m.chatAction] : []);
+      return new Set(list.map((a) => String((a && a.id) || "").trim()).filter(Boolean));
+    };
+    const fActs = actionIds(fm);
+    for (const id of actionIds(tm)) if (!fActs.has(id)) reasons.push("chatAction:" + id);
+
+    return reasons.length ? reasons : false;
+  }
+
+  async function closureFilesFor(k, segs, targetVerdict, targetMeta) {
+    const entries = N().closureOf(segs, targetMeta || {});
+    const rootKey = segs.join("\n");
+    const paths = new Map();
+    for (const e of entries) {
+      const ek = e.path.join("\n");
+      paths.set(ek, e.path.slice());
+      if (!e.tree) continue;
+      await k.ledger.each(ek, (c) => {
+        if (!c || !c.hash || !c.path) return;
+        if (c.path !== ek && !c.path.startsWith(ek + "\n")) return;
+        const rel = c.path.slice(ek.length + 1).split("\n");
+        if (rel.some((seg) => SKIP_TREE_DOT.has(seg))) return;
+        paths.set(c.path, c.path.split("\n"));
+      });
+    }
+    const files = [];
+    for (const [ek, fSegs] of paths.entries()) {
+      let best = ek === rootKey ? targetVerdict : await k.trust.best(fSegs).catch(() => null);
+      if (!best || !best.hash) continue;
+      const meta = ek === rootKey
+        ? obj(targetMeta)
+        : obj(best.meta ? await k.blobs.getJSON(best.meta).catch(() => null) : null);
+      if (meta.kind === "dir") continue;
+      let size = Number(meta.size) || 0;
+      const held = await k.blobs.has(best.hash);
+      if (!size && held) {
+        const b = await k.blobs.get(best.hash).catch(() => null);
+        if (b) size = b.length;
+      }
+      files.push({ segs: fSegs, key: ek, hash: best.hash, size, meta, held });
+    }
+    return { entries, files };
+  }
+
+  async function measureClosure(k, files) {
+    let bytes = 0, got = 0, complete = files.length > 0;
+    const sources = { peer: 0, ipfs: 0, http: 0, local: 0 };
+    const missing = [];
+    for (const f of files) {
+      bytes += f.size;
+      if (f.held) {
+        got += f.size;
+        const src = await sourceOf(k, f.hash);
+        if (src && Object.prototype.hasOwnProperty.call(sources, src)) sources[src]++;
+        else sources.local++;
+      } else {
+        complete = false;
+        missing.push(f);
+        const p = await k.blobs.progress(f.hash).catch(() => null);
+        if (p && p.total) got += Math.floor(f.size * (p.have.length / p.total));
+        // Inspect advertised sources for pending files (carry entries + known peers)
+        const carry = Array.isArray(f.meta && f.meta.carry) ? f.meta.carry : [];
+        const seenKind = new Set();
+        for (const ce of carry) {
+          const lb = fromLabel(ce && ce.kind, ce && ce.ref);
+          if (lb && !seenKind.has(lb) && Object.prototype.hasOwnProperty.call(sources, lb)) { sources[lb]++; seenKind.add(lb); }
+        }
+        if (k.port && k.port._hashPeers && k.port._hashPeers.get(f.hash) && k.port._hashPeers.get(f.hash).size && !seenKind.has("peer")) {
+          sources.peer++;
+        }
+      }
+    }
+    return { bytes, got, complete, missing, sources };
+  }
+
+  async function verifyClosureHashes(k, files) {
+    const bad = [];
+    for (const f of files) {
+      const bytes = await k.blobs.get(f.hash).catch(() => null);
+      if (!bytes) { bad.push(f); continue; }
+      const digest = await shaHex(bytes);
+      if (digest !== f.hash) {
+        await k.blobs.del(f.hash).catch(() => null);
+        bad.push(f);
+      }
+    }
+    return bad;
+  }
+
+  function noteSeenVersion(k, pathKey, hash, meta) {
+    if (!pathKey || !hash) return;
+    const s = state(k);
+    let m = s.seenVers.get(pathKey);
+    if (!m) { m = new Map(); s.seenVers.set(pathKey, m); }
+    const prev = m.get(hash) || {};
+    const mo = obj(meta);
+    m.set(hash, {
+      base: String(mo.base || prev.base || ""),
+      version: String(mo.version || prev.version || ""),
+      ts: prev.ts || nowMs(k),
+    });
+    if (m.size > 256) m.delete(m.keys().next().value);
+  }
+
+  function countBehind(k, pathKey, byHash, fromHash, toHash) {
+    if (!toHash || fromHash === toHash) return 0;
+    const seen = state(k).seenVers.get(pathKey);
+    const getInfo = (h) => {
+      const a = byHash.get(h);
+      const b = seen && seen.get(h);
+      if (!a && !b) return null;
+      return {
+        base: (a && a.base) || (b && b.base) || "",
+        ts: (a && (a.signedTs || a.ts)) || (b && b.ts) || 0,
+        kind: (a && a.kind) || "",
+      };
+    };
+    // 1. Exact walk along signed meta.base lineage (across live & seen version history)
+    let hops = 0;
+    let cur = toHash;
+    const vis = new Set();
+    while (cur && cur !== fromHash && hops < 500 && !vis.has(cur)) {
+      vis.add(cur);
+      const row = getInfo(cur);
+      if (!row || !row.base) { hops = 0; break; }
+      cur = row.base;
+      hops++;
+    }
+    if (cur === fromHash && hops > 0) return hops;
+    // 2. Fallback: count distinct non-dir versions seen strictly after fromHash up to toHash
+    const fromInfo = getInfo(fromHash);
+    const toInfo = getInfo(toHash);
+    const fromTs = fromInfo ? fromInfo.ts : 0;
+    const toTs = toInfo ? toInfo.ts : Infinity;
+    const all = new Set([...byHash.keys(), ...(seen ? seen.keys() : [])]);
+    let n = 0;
+    for (const h of all) {
+      if (h === fromHash) continue;
+      const info = getInfo(h);
+      if (!info || info.kind === "dir") continue;
+      if (info.ts > fromTs && info.ts <= toTs) n++;
+    }
+    return Math.max(1, n);
+  }
+
+  async function effectivePolicy(k, segs) {
+    const ps = await policyStore(k);
+    const key = segs.join("\n");
+    return ps.byPath[key] || ps.default || "auto";
+  }
+
+  function getRunningInfo(k, segs) {
+    const s = state(k);
+    const key = segs.join("\n");
+    const mock = s.mockRun.get(key);
+    if (mock) return { running: true, hidden: !!mock.hidden, lastActive: Number(mock.lastActive) || 0, hashes: mock.hash ? [mock.hash] : [] };
+    if (window.LT && LT.Sandbox && typeof LT.Sandbox.runningInfo === "function") {
+      return LT.Sandbox.runningInfo(k, segs);
+    }
+    return { running: false, hidden: true, lastActive: 0, hashes: [] };
+  }
+
+  async function checkVeto(k, segs, info) {
+    const s = state(k);
+    const key = segs.join("\n");
+    const mock = s.mockRun.get(key);
+    if (mock && typeof mock.vetoFn === "function") {
+      const r = await mock.vetoFn(info);
+      if (r === true || r === false && r === false ? false : false) {}
+      if (r === true || (r && typeof r === "object" && r.veto)) return { veto: true, reason: (r && r.reason) || "unsaved work" };
+      return { veto: false };
+    }
+    if (window.LT && LT.Sandbox && typeof LT.Sandbox.checkUpdateVeto === "function") {
+      return LT.Sandbox.checkUpdateVeto(k, segs, info);
+    }
+    return { veto: false };
+  }
+
+  function emitUpdate(k, ev) {
+    if (k && typeof k.emit === "function") k.emit("pkg.update", ev);
+  }
+
+  function cancelCandidateNeeds(k, oldFiles) {
+    if (!k.port || !Array.isArray(oldFiles)) return;
+    for (const f of oldFiles) {
+      if (f && f.hash && k.port._dropNeedHash) k.port._dropNeedHash(f.hash);
+    }
+  }
+
+  async function queueDownload(k, missing, demandNow) {
+    if (!k.port || !missing.length) return;
+    if (demandNow) {
+      for (const f of missing) {
+        if (typeof k.port.demand === "function") k.port.demand(f.hash, f.segs);
+        else if (typeof k.port.need === "function") await k.port.need(f.segs).catch(() => null);
+      }
+      return;
+    }
+    // Background download below user activity (uses existing Port needHashes + Sched without class-1 demand)
+    if (typeof k.port._ensureNeeds === "function") await k.port._ensureNeeds().catch(() => null);
+    for (const f of missing) {
+      if (typeof k.port._registerNeedHash === "function") {
+        k.port._registerNeedHash(f.hash, f.key, { bg: true });
+      }
+    }
+    if (typeof k.port._kickNeedHolders === "function") k.port._kickNeedHolders();
+    if (typeof k.port._planNeed === "function") k.port._planNeed().catch(() => null);
+  }
+
+  async function commitSwitch(k, segs, targetVerdict, targetMeta, files, prevActive, remountIfRunning) {
+    const act = await activeMap(k);
+    const key = segs.join("\n");
+    const fileMap = {};
+    for (const f of files) fileMap[f.key] = f.hash;
+    const prevGood = prevActive && prevActive.hash
+      ? { hash: prevActive.hash, meta: prevActive.meta || "", version: prevActive.version || "", files: prevActive.files || {} }
+      : (act[key] && act[key].prevGood ? act[key].prevGood : null);
+    act[key] = {
+      hash: targetVerdict.hash,
+      meta: targetVerdict.meta || "",
+      version: String((targetMeta && targetMeta.version) || "").slice(0, 40),
+      at: nowMs(k),
+      files: fileMap,
+      prevGood,
+    };
+    await saveActive(k, act);
+    if (remountIfRunning && window.LT && LT.Sandbox && typeof LT.Sandbox.remountApp === "function") {
+      await LT.Sandbox.remountApp(k, segs).catch(() => null);
+    }
+    return act[key];
+  }
+
+  async function managedPaths(k) {
+    const map = new Map();
+    const add = (p) => {
+      const segs = toSegs(p);
+      if (segs.length < 2 || segs[0] !== "hub" || isSysPath(segs) || isShellPath(segs)) return;
+      map.set(segs.join("\n"), segs);
+    };
+    try {
+      for (const r of (k.config && k.config.install) || []) if (r && r.path) add(r.path);
+    } catch {}
+    const kept = obj(await k.local.get(KEPT).catch(() => null));
+    for (const key of Object.keys(kept)) add(key.split("\n"));
+    const act = await activeMap(k);
+    for (const key of Object.keys(act)) add(key.split("\n"));
+    const tr = await trackMap(k);
+    for (const key of Object.keys(tr)) add(key.split("\n"));
+    return [...map.values()];
+  }
+
+  async function resolveCommunityTarget(k, segs, trSpec) {
+    if (trSpec && trSpec.pub) {
+      const pub = String(trSpec.pub).toLowerCase();
+      const claims = await k.ledger.at(segs).catch(() => []);
+      const c = claims.filter((x) => x && x.hash && String(x.pub || "").toLowerCase() === pub).sort((a, b) => b.ts - a.ts)[0];
+      return c ? { hash: c.hash, meta: c.meta || "", votes: 1, pub: c.pub, ts: c.ts } : null;
+    }
+    const best = await k.trust.best(segs).catch(() => null);
+    if (!best || !best.hash) return null;
+    if (window.LT && LT.About && typeof LT.About.standing === "function") {
+      const st = await LT.About.standing(k, { path: segs }).catch(() => null);
+      if (st && st.settle && Array.isArray(st.versions)) {
+        const settled = st.versions.filter((x) => x.settled).sort((a, b) => (b.trustHeads || b.heads || 0) - (a.trustHeads || a.heads || 0));
+        if (settled.length && settled[0].hash !== best.hash) {
+          const c = await claimForHash(k, segs, settled[0].hash);
+          if (c) return c;
+        }
+      }
+    }
+    return best;
+  }
+
+  async function reconcilePath(k, pathIn, opts = {}) {
+    const segs = toSegs(pathIn);
+    const key = segs.join("\n");
+    if (segs.length < 2 || segs[0] !== "hub" || isSysPath(segs) || isShellPath(segs)) return null;
+
+    const s = state(k);
+    const now = nowMs(k);
+    const cfg = s.cfg;
+    const pol = await effectivePolicy(k, segs);
+    const tr = (await trackMap(k))[key] || null;
+    const actAll = await activeMap(k);
+    const act = actAll[key] || null;
+    const badAll = await badMap(k);
+    const badForPath = obj(badAll[key]);
+    const skips = await skipMap(k);
+    const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+
+    const target = await resolveCommunityTarget(k, segs, tr);
+    const fromHash = (act && act.hash) || (tr && tr.hash) || (target && target.hash) || "";
+    const fromMetaHash = (act && act.meta) || (fromHash === (target && target.hash) ? target.meta : "") || "";
+    const fromMeta = fromMetaHash ? obj(await k.blobs.getJSON(fromMetaHash).catch(() => null)) : {};
+    const fromVersion = (act && act.version) || String(fromMeta.version || "").slice(0, 40);
+
+    let rec = s.recs.get(key);
+    if (!rec) {
+      rec = {
+        path: segs, toHash: "", firstSeenAt: 0, lastClaimAt: 0, settleUntil: 0,
+        readyAt: 0, vetoStartAt: 0, demanded: false, approvedHash: "", deferred: false,
+        reloadOnReturn: false, state: "up-to-date", lastFiles: [],
+      };
+      s.recs.set(key, rec);
+    }
+
+    const baseOut = (stName, extra) => {
+      const prevState = rec.state;
+      rec.state = stName;
+      const out = Object.assign({
+        path: segs.slice(),
+        from: { version: fromVersion, hash: fromHash },
+        to: { version: fromVersion, hash: fromHash, votes: 0, notes: "" },
+        behind: 0,
+        bytes: 0,
+        got: 0,
+        state: stName,
+        sources: { peer: 0, ipfs: 0, http: 0, local: 0 },
+        needsAbi: null,
+        morePower: false,
+        policy: pol,
+        running: getRunningInfo(k, segs).running,
+        pinned: !!(tr && tr.hash),
+        bad: null,
+      }, extra || {});
+      if (prevState !== stName || opts.emitProgress) {
+        emitUpdate(k, Object.assign({ t: stName === "downloading" && prevState === "downloading" ? "progress" : stName }, out));
+      }
+      return out;
+    };
+
+    if (!target || !target.hash) return baseOut("up-to-date");
+    const { byHash } = await tallyClaims(k, segs, now - RISE_MS, me);
+    const toRow = byHash.get(target.hash) || {};
+    const toMeta = target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+    const toVersion = String(toMeta.version || toRow.version || "").slice(0, 40);
+    const toNotes = String(toMeta.notes || toRow.notes || "").slice(0, 400);
+    const toVotes = Number(toRow.votes != null ? toRow.votes : (target.votes || 0));
+    noteSeenVersion(k, key, fromHash, fromMeta);
+    noteSeenVersion(k, key, target.hash, toMeta);
+    const behind = countBehind(k, key, byHash, fromHash, target.hash);
+    const toObj = { version: toVersion, hash: target.hash, votes: toVotes, notes: toNotes };
+
+    // 1. Pinned by hash in pkg.track -> strictly respected!
+    if (tr && tr.hash && tr.hash !== target.hash) {
+      return baseOut("pinned", { to: toObj, behind });
+    }
+
+    // 2. Already on target version
+    if (fromHash === target.hash) {
+      rec.toHash = target.hash;
+      rec.firstSeenAt = 0; rec.settleUntil = 0; rec.readyAt = 0; rec.vetoStartAt = 0;
+      rec.demanded = false; rec.deferred = false; rec.lastFiles = [];
+      return baseOut("up-to-date", { to: toObj, behind: 0 });
+    }
+
+    // 3. Target hash previously crashed on this device -> remember as bad & refuse auto-switch!
+    if (badForPath[target.hash] && !opts.forceNow) {
+      return baseOut("rollback", {
+        to: toObj, behind,
+        bad: { hash: target.hash, reason: badForPath[target.hash].reason || "crashed" },
+      });
+    }
+
+    // 4. Needs newer core ABI -> block until core has it!
+    const curAbi = Number(window.LT && window.LT.BOOT_ABI) || 0;
+    const reqAbi = Number(toMeta.minAbi || toMeta.abi || 0);
+    if (reqAbi > 0 && curAbi > 0 && reqAbi > curAbi) {
+      return baseOut("blocked-abi", { to: toObj, behind, needsAbi: reqAbi });
+    }
+
+    // 5. Safety: check if new version asks for more power than running version!
+    const morePower = checkMorePower(fromMeta, toMeta);
+    if (opts.forceNow) {
+      rec.approvedHash = target.hash;
+      rec.demanded = true;
+      rec.deferred = false;
+      if (skips[key] === target.hash) { delete skips[key]; await saveSkip(k, skips); }
+    }
+
+    // 6. User skipped this hash
+    if (skips[key] === target.hash && !opts.forceNow) {
+      return baseOut("skipped", { to: toObj, behind, morePower });
+    }
+
+    // 7. Policy is "off" (unless user explicitly forces now)
+    if (pol === "off" && !opts.forceNow) {
+      return baseOut("paused", { to: toObj, behind, morePower });
+    }
+
+    // 8. Target meta blob itself missing -> fetch meta first!
+    if (target.meta && !(await k.blobs.has(target.meta))) {
+      if (k.port && typeof k.port._registerNeedHash === "function") {
+        k.port._registerNeedHash(target.meta, key, { meta: true });
+        if (typeof k.port._kickNeedHolders === "function") k.port._kickNeedHolders();
+        if (typeof k.port._planNeed === "function") k.port._planNeed().catch(() => null);
+      }
+      return baseOut("downloading", { to: toObj, behind, morePower });
+    }
+
+    // 9. Burst coalescing: when superseding claims arrive rapidly, wait for settle window unless user asks now
+    if (rec.toHash !== target.hash) {
+      if (rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+      rec.toHash = target.hash;
+      rec.lastClaimAt = now;
+      if (!rec.firstSeenAt) rec.firstSeenAt = now;
+      rec.settleUntil = Math.min(rec.firstSeenAt + cfg.maxCoalesceMs, now + cfg.settleMs);
+      rec.readyAt = 0;
+      rec.vetoStartAt = 0;
+      rec.lastFiles = [];
+    }
+    if (!opts.forceNow && !rec.demanded && now < rec.settleUntil) {
+      return baseOut("settling", { to: toObj, behind, morePower });
+    }
+
+    // 10. Compute full target closure (body + .icon + meta.need) and measure bytes/sources
+    const { files } = await closureFilesFor(k, segs, target, toMeta);
+    rec.lastFiles = files;
+    const meas = await measureClosure(k, files);
+    const common = { to: toObj, behind, bytes: meas.bytes, got: meas.got, sources: meas.sources, morePower };
+
+    // 11. Download missing closure files via existing Port (background vs demand)
+    if (!meas.complete) {
+      if (pol === "ask" && !opts.forceNow && !rec.demanded) {
+        return baseOut("needs-approval", common);
+      }
+      const demandNow = !!(opts.forceNow || rec.demanded);
+      if (!demandNow) {
+        const pref = await wifiPref(k);
+        const metered = k.port && typeof k.port._meteredDown === "function" && k.port._meteredDown();
+        if (metered || !wifiOk(meas.bytes, pref)) {
+          return baseOut("paused", common);
+        }
+      }
+      await queueDownload(k, meas.missing, demandNow);
+      return baseOut("downloading", common);
+    }
+
+    // 12. Complete: verify SHA-256 hash of EVERY file in the closure before switching!
+    const corrupt = await verifyClosureHashes(k, files);
+    if (corrupt.length) {
+      await queueDownload(k, corrupt, !!(opts.forceNow || rec.demanded));
+      return baseOut("downloading", Object.assign({}, common, { got: Math.max(0, meas.got - corrupt.reduce((a, f) => a + f.size, 0)) }));
+    }
+
+    if (!rec.readyAt) rec.readyAt = now;
+
+    // 13. Safety gate: never switch silently if morePower or policy === "ask" without explicit user approval!
+    if ((morePower && rec.approvedHash !== target.hash) || (pol === "ask" && !opts.forceNow && rec.approvedHash !== target.hash)) {
+      return baseOut("needs-approval", common);
+    }
+
+    if (rec.deferred && !opts.forceNow) {
+      return baseOut("deferred", common);
+    }
+
+    // 14. Swap policy: never disturb a running visible app; swap when closed, idle+hidden overnight, or user clicks now!
+    const runInfo = getRunningInfo(k, segs);
+    if (!runInfo.running) {
+      await commitSwitch(k, segs, target, toMeta, files, act, false);
+      rec.firstSeenAt = 0; rec.settleUntil = 0; rec.demanded = false; rec.deferred = false; rec.lastFiles = [];
+      return baseOut("applied", Object.assign({}, common, { from: { version: toVersion, hash: target.hash }, behind: 0 }));
+    }
+
+    if (opts.forceNow) {
+      await commitSwitch(k, segs, target, toMeta, files, act, true);
+      rec.firstSeenAt = 0; rec.settleUntil = 0; rec.demanded = false; rec.deferred = false; rec.lastFiles = [];
+      return baseOut("applied", Object.assign({}, common, { from: { version: toVersion, hash: target.hash }, behind: 0 }));
+    }
+
+    // Overnight / idle+hidden swap
+    if (runInfo.hidden && (now - runInfo.lastActive) >= cfg.idleSwapMs) {
+      const veto = await checkVeto(k, segs, { from: { version: fromVersion, hash: fromHash }, to: toObj });
+      if (veto.veto) {
+        if (!rec.vetoStartAt) rec.vetoStartAt = now;
+        if ((now - rec.vetoStartAt) < cfg.maxVetoMs) {
+          emitUpdate(k, { t: "vetoed", path: segs.slice(), reason: veto.reason || "unsaved work", until: rec.vetoStartAt + cfg.maxVetoMs });
+          return baseOut("ready", common);
+        }
+      }
+      const restorable = !!(toMeta.restorable || fromMeta.restorable || toMeta.reloadOnIdle);
+      if (restorable) {
+        await commitSwitch(k, segs, target, toMeta, files, act, true);
+        rec.firstSeenAt = 0; rec.settleUntil = 0; rec.demanded = false; rec.deferred = false; rec.lastFiles = [];
+        return baseOut("applied", Object.assign({}, common, { from: { version: toVersion, hash: target.hash }, behind: 0 }));
+      }
+      // Non-restorable app: commit active so next open / return runs new version without disturbing live state!
+      await commitSwitch(k, segs, target, toMeta, files, act, false);
+      rec.reloadOnReturn = true;
+      return baseOut("ready", common);
+    }
+
+    // Running & active/visible: stay staged in "ready" until closed or user chooses now!
+    return baseOut("ready", common);
+  }
+
+  async function updates(k, p) {
+    const o = obj(p);
+    if (o.path) {
+      const one = await reconcilePath(k, o.path, { emitProgress: false });
+      return one ? [one] : [];
+    }
+    const list = await managedPaths(k);
+    const out = [];
+    for (const segs of list) {
+      const r = await reconcilePath(k, segs, { emitProgress: false });
+      if (r) out.push(r);
+    }
+    return out;
+  }
+
+  async function updateAction(k, p) {
+    const o = obj(p);
+    const segs = toSegs(o.path);
+    if (segs.length < 2 || segs[0] !== "hub") throw new Error("pkg.update requires a /hub path");
+    const key = segs.join("\n");
+    const s = state(k);
+    let rec = s.recs.get(key);
+    if (!rec) {
+      await reconcilePath(k, segs, {});
+      rec = s.recs.get(key);
+    }
+    if (o.skip) {
+      if (rec && rec.toHash) {
+        const skips = await skipMap(k);
+        skips[key] = rec.toHash;
+        await saveSkip(k, skips);
+        if (rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+      }
+      return reconcilePath(k, segs, {});
+    }
+    if (o.later || o.useOld) {
+      if (rec) { rec.deferred = true; rec.demanded = false; }
+      const r = await reconcilePath(k, segs, {});
+      if (o.useOld && r) return Object.assign({}, r, { useOld: true, runHash: r.from.hash });
+      return r;
+    }
+    if (o.now) {
+      return reconcilePath(k, segs, { forceNow: true, emitProgress: true });
+    }
+    return reconcilePath(k, segs, {});
+  }
+
+  async function updatePolicy(k, p) {
+    const o = obj(p);
+    const ps = await policyStore(k);
+    let mode = o.mode || o.policy || (o.auto ? "auto" : o.ask ? "ask" : o.off ? "off" : "");
+    if (!mode && typeof p === "string" && ["auto", "ask", "off"].includes(p)) mode = p;
+    if (o.path) {
+      const segs = toSegs(o.path);
+      const key = segs.join("\n");
+      if (mode) {
+        if (!["auto", "ask", "off"].includes(mode)) throw new Error("policy must be auto, ask, or off");
+        ps.byPath[key] = mode;
+        await k.local.set(UP_POLICY, ps).catch(() => null);
+      } else if (o.clear || o.policy === null || o.mode === null) {
+        delete ps.byPath[key];
+        await k.local.set(UP_POLICY, ps).catch(() => null);
+      }
+      return { path: segs, policy: ps.byPath[key] || ps.default, override: ps.byPath[key] || null, default: ps.default };
+    }
+    if (mode) {
+      if (!["auto", "ask", "off"].includes(mode)) throw new Error("policy must be auto, ask, or off");
+      ps.default = mode;
+      await k.local.set(UP_POLICY, ps).catch(() => null);
+    }
+    return { default: ps.default, byPath: Object.assign({}, ps.byPath) };
+  }
+
+  /** Launcher check when opening an app: is it outdated, can it run old immediately, or wait for new with progress? */
+  async function launchCheck(k, p) {
+    const segs = toSegs(obj(p).path || p);
+    const rec = await reconcilePath(k, segs, {});
+    if (!rec) return { outdated: false, path: segs, canRunOld: true };
+    const outdated = rec.from.hash !== rec.to.hash && rec.state !== "up-to-date" && rec.state !== "applied" && rec.state !== "pinned" && rec.state !== "blocked-abi";
+    const canRunOld = !!(rec.from.hash && (await k.blobs.has(rec.from.hash)));
+    return Object.assign({}, rec, { outdated, canRunOld });
+  }
+
+  /** Record a boot failure or repeated early crash -> roll back to prevGood, remember bad hash, notify once. */
+  async function noteCrash(k, pathIn, hashIn, reason, fatal) {
+    const segs = toSegs(pathIn);
+    const key = segs.join("\n");
+    const hash = String(hashIn || "").toLowerCase();
+    if (!hash || isSysPath(segs) || isShellPath(segs)) return { rolledBack: false };
+
+    const s = state(k);
+    const now = nowMs(k);
+    const ck = key + "|" + hash;
+    let cr = s.crashes.get(ck);
+    if (!cr || (now - cr.firstAt) > s.cfg.crashWindowMs) cr = { count: 0, firstAt: now };
+    cr.count++;
+    s.crashes.set(ck, cr);
+
+    if (!fatal && cr.count < s.cfg.crashLimit) return { rolledBack: false, count: cr.count };
+
+    const syncNotified = s.notifiedBad.has(ck);
+    s.notifiedBad.add(ck);
+    const act = await activeMap(k);
+    const cur = act[key];
+    const prevGood = cur && cur.prevGood && cur.prevGood.hash && cur.prevGood.hash !== hash ? cur.prevGood : null;
+
+    const bad = await badMap(k);
+    if (!bad[key]) bad[key] = {};
+    const alreadyNotified = syncNotified || !!(bad[key][hash] && bad[key][hash].notified);
+    bad[key][hash] = {
+      at: now,
+      reason: String(reason || "crashed").slice(0, 160),
+      version: (cur && cur.version) || "",
+      notified: true,
+    };
+    await saveBad(k, bad);
+
+    if (prevGood && (await k.blobs.has(prevGood.hash))) {
+      act[key] = {
+        hash: prevGood.hash,
+        meta: prevGood.meta || "",
+        version: prevGood.version || "",
+        at: now,
+        files: prevGood.files || {},
+        prevGood: null,
+      };
+      await saveActive(k, act);
+      const ev = {
+        t: "rollback",
+        path: segs.slice(),
+        badHash: hash,
+        toHash: prevGood.hash,
+        toVersion: prevGood.version || "",
+        reason: bad[key][hash].reason,
+        notified: !alreadyNotified,
+      };
+      emitUpdate(k, ev);
+      if (!alreadyNotified) {
+        const msg = "/" + segs.join("/") + " failed to start (" + bad[key][hash].reason + "); returned to the last working version.";
+        if (window.LT && LT.ui && typeof LT.ui.alert === "function") {
+          LT.ui.alert(msg).catch(() => {});
+        }
+      }
+      return { rolledBack: true, toHash: prevGood.hash, notified: !alreadyNotified };
+    }
+    return { rolledBack: false, markedBad: true, notified: !alreadyNotified };
+  }
+
+  async function onGuestClosed(k, pathIn) {
+    const segs = toSegs(pathIn);
+    const key = segs.join("\n");
+    const rec = state(k).recs.get(key);
+    if (rec && (rec.state === "ready" || rec.state === "downloading" || rec.reloadOnReturn)) {
+      rec.reloadOnReturn = false;
+      await reconcilePath(k, segs, {}).catch(() => null);
+    }
+  }
+
+  function scheduleReconcile(k, segs) {
+    const s = state(k);
+    const key = segs.join("\n");
+    if (s.debounce.has(key)) clearTimeout(s.debounce.get(key));
+    s.debounce.set(key, unref(setTimeout(() => {
+      s.debounce.delete(key);
+      reconcilePath(k, segs, {}).catch(() => null);
+    }, 150)));
+  }
+
+  async function tickUpdates(k) {
+    const list = await managedPaths(k);
+    const out = [];
+    for (const segs of list) {
+      const r = await reconcilePath(k, segs, {});
+      if (r) out.push(r);
+    }
+    return out;
+  }
+
   function mount(k) {
     if (k.db) k.db.track = (segs, v) => lensTrack(k, segs, v);
     trackMap(k).catch(() => null);
+    activeMap(k).catch(() => null);
+    policyStore(k).catch(() => null);
+    badMap(k).catch(() => null);
+    const s = state(k);
+    if (k.db && typeof k.db.watch === "function") {
+      k.db.watch(["hub"], (path, _pub, rec) => {
+        const ps = String(path || "");
+        if (!ps || ps === "hub" || ps.startsWith("hub\nsys\n") || ps === "hub\nsys") return;
+        const segs = ps.split("\n").filter(Boolean);
+        if (segs.length < 2) return;
+        if (rec && rec.hash) {
+          if (rec.meta) {
+            k.blobs.getJSON(rec.meta).then((m) => noteSeenVersion(k, ps, rec.hash, m)).catch(() => noteSeenVersion(k, ps, rec.hash, null));
+          } else {
+            noteSeenVersion(k, ps, rec.hash, null);
+          }
+        }
+        // Map any sub-path claim (e.g. .pkg/... or .icon) back to its managed root if known
+        managedPaths(k).then((roots) => {
+          for (const r of roots) {
+            const rk = r.join("\n");
+            if (ps === rk || ps.startsWith(rk + "\n")) scheduleReconcile(k, r);
+          }
+        }).catch(() => null);
+      });
+    }
+    if (k.on) {
+      k.on("sync.progress", () => {
+        for (const rec of s.recs.values()) {
+          if (rec.state === "downloading") scheduleReconcile(k, rec.path);
+        }
+      });
+      k.on("identity", () => {
+        if (s.checkT) clearInterval(s.checkT);
+        for (const t of s.debounce.values()) clearTimeout(t);
+        s.debounce.clear();
+        S.delete(k);
+      });
+    }
+    s.checkT = unref(setInterval(() => { tickUpdates(k).catch(() => null); }, s.cfg.checkMs));
+
     k.svc("pkg", {
       info: (p) => info(k, obj(p).path || p),
       icon: (p) => icon(k, obj(p).path || p),
@@ -679,8 +1625,12 @@
       versions: (p) => versions(k, obj(p).path || p),
       rising: (p) => rising(k, p),
       publish: (p) => publish(k, p),
+      updates: (p) => updates(k, p),
+      update: (p) => updateAction(k, p),
+      updatePolicy: (p) => updatePolicy(k, p),
+      launchCheck: (p) => launchCheck(k, p),
     }, {
-      _hint: "Hub units: a node brings its closure (body + .icon + signed meta.need); children are their own units",
+      _hint: "Hub units: a node brings its closure (body + .icon + signed meta.need); children are their own units; automatic staged updates with crash rollback",
       info: { hint: "name, description, version, icon, child apps, my usage {path}", sig: "<json>", readOnly: true },
       icon: { hint: "icon as a data URL {path}", sig: "<json>", readOnly: true },
       children: { hint: "child apps under a program {path}", sig: "<json>", readOnly: true },
@@ -698,11 +1648,29 @@
       versions: { hint: "every version of one node: mainstream and rising exclude the ABI builtin, plus what I backed and ran {path}", sig: "<json>", readOnly: true },
       rising: { hint: "versions backed in the last {days:40} that are not the main one yet, by votes; pioneers {days?, limit?, under?, fresh?}", sig: "<json>", readOnly: true },
       publish: { hint: "sign a program from your workspace onto /hub {path, from|source, name, version, description?, notes?, shelf?, icon?, payload?, need?}; payload adds .pkg/** to need; you confirm unless Hub asks", sig: "<json>" },
+      updates: { hint: "per-app update status {path?} -> [{path, from, to, behind, bytes, got, state, sources, needsAbi, morePower}]", sig: "<json>", readOnly: true },
+      update: { hint: "act on an app update {path, now|later|useOld|skip}", sig: "<json>" },
+      updatePolicy: { hint: "read or set auto-update policy {path?, auto|ask|off}", sig: "<json>" },
+      launchCheck: { hint: "launcher status when opening an app {path} -> outdated, canRunOld, progress, state", sig: "<json>", readOnly: true },
     });
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Pkg: { mount, noteRun, isShellPath },
+    Pkg: {
+      mount, noteRun, isShellPath, noteCrash, onGuestClosed, checkMorePower,
+      updates, update: updateAction, updatePolicy, launchCheck,
+      _tick: tickUpdates,
+      _reconcile: reconcilePath,
+      _setClock: (k, fn) => { state(k).clock = fn; },
+      _setConfig: (k, patch) => { Object.assign(state(k).cfg, obj(patch)); },
+      _setMockRunning: (k, path, info) => {
+        const key = toSegs(path).join("\n");
+        if (info == null) state(k).mockRun.delete(key);
+        else state(k).mockRun.set(key, info);
+      },
+      _badMap: badMap,
+      _activeMap: activeMap,
+    },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/pkg.js", __lt_core_pkg);
 })();

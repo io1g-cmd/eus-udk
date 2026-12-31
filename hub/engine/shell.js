@@ -526,6 +526,10 @@ container.innerHTML = `
   .sh-stage{position:absolute;inset:0;background:var(--lt-surface)}
   .sh-pane{position:absolute;inset:0;display:none;overflow:auto;background:var(--lt-surface)}
   .sh-pane.on{display:block}
+  .sh-up{position:absolute;z-index:5;top:calc(10px + var(--lt-sat,0px));left:50%;transform:translateX(-50%);display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:4px 10px;width:min(360px,calc(100% - 24px));min-height:52px;padding:6px 6px 6px 12px;border-radius:18px;background:var(--lt-surface);color:var(--lt-text);border:1px solid var(--lt-border);box-shadow:0 8px 28px rgba(0,0,0,.22);animation:shUp .28s ease-out}
+  .sh-up b,.sh-up small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sh-up b{font-size:15px;font-variant-numeric:tabular-nums}.sh-up small{font-size:12.5px;color:var(--lt-muted)}.sh-up small:empty{display:none}
+  .sh-up button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:14px;background:none;color:inherit;cursor:pointer}.sh-up [data-u=go]{background:var(--lt-text);color:var(--lt-surface)}.sh-up [data-u=go]:disabled{opacity:.45}.sh-pane.float .sh-up{top:48px}
+  @keyframes shUp{from{opacity:0;translate:0 -14px}}@media (prefers-reduced-motion:reduce){.sh-up{animation:none}}
   .sh-scrim{display:none;position:absolute;inset:0;z-index:39;background:transparent;-webkit-tap-highlight-color:transparent;transition:background .15s}
   .sh-scrim.on{display:block}
   .sh-grab{display:none}
@@ -1941,6 +1945,40 @@ function paintPanes() {
   chrome();
 }
 
+/**
+ * A newer version is on its way: the old one is already running, and this small line over it says so —
+ * how far the new one is, from which to which, get it now, or not now. It never holds the app back.
+ */
+async function updateLine(sess) {
+  const path = (sess.path || []).slice(), pane = sess.pane;
+  if (path[0] !== "hub" || sess._upOff === path.join("/")) return;
+  const r0 = await kernel.call("pkg.launchCheck", { path }).catch(() => null);
+  if (!r0 || !r0.outdated || !pane.isConnected || pane.querySelector(".sh-up")) return;
+  const bar = document.createElement("div"), C = 2 * Math.PI * 13; bar.className = "sh-up"; bar.setAttribute("role", "status");
+  const tr3 = (a, b, c) => (LT.Lang && LT.Lang.t ? LT.Lang.t(a, b, c) : a), I = { get: "M12 4v11M7 11l5 5 5-5M5 20h14", go: "M19 12a7 7 0 1 1-2.2-5.100M19 4v4h-4", ask: "M12 4l8 15H4zM12 10v4M12 16.500v.500", x: "M7 7l10 10M17 7L7 17" };
+  const svg = (d) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+  const say = (v, h) => String(v || String(h || "").slice(0, 6) || "?").slice(0, 14);
+  let r = r0, off = null, t = 0, asked = false;
+  const end = () => { if (off) off(); off = null; clearTimeout(t); bar.remove(); };
+  const draw = () => {
+    if (!pane.isConnected || !bar.isConnected) return end();
+    if (!r || !r.outdated && r.from && r.to && r.from.hash === r.to.hash || !r || r.state === "applied" || r.state === "up-to-date") return end();
+    const ready = r.state === "ready", ask = r.state === "needs-approval" || (r.morePower && r.morePower.length), p = ready ? 1 : r.bytes ? Math.min(1, (r.got || 0) / r.bytes) : 0;
+    const act = ask ? tr3("What it asks for", "它多要了什麼", "它多要了什么") : ready ? tr3("Open the new version", "開啟新版", "打开新版") : tr3("Get it now", "優先下載", "优先下载");
+    bar.innerHTML = `<svg class="ring" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="var(--lt-border)" stroke-width="3"/><circle cx="16" cy="16" r="13" fill="none" stroke="${ask ? "#e6a23c" : "#0fa597"}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C * p} ${C}" transform="rotate(-90 16 16)"/><text x="16" y="16" text-anchor="middle" dominant-baseline="central" font-size="10" font-weight="700" fill="currentColor">${r.behind > 99 ? "99+" : r.behind > 0 ? r.behind : ""}</text></svg><span><b></b><small></small></span><button type="button" data-u="go" aria-label="${act}" title="${act}">${svg(ask ? I.ask : ready ? I.go : I.get)}</button><button type="button" data-u="x" aria-label="${tr3("Not now", "稍後", "稍后")}">${svg(I.x)}</button>`;
+    bar.querySelector("b").textContent = say(r.from && r.from.version, r.from && r.from.hash) + " → " + say(r.to && r.to.version, r.to && r.to.hash);
+    bar.querySelector("small").textContent = String((r.to && r.to.notes) || "").replace(/\s+/g, " ").slice(0, 80) || (r.bytes && !ready ? (Math.round((r.got || 0) / 1048576 * 10) / 10) + " / " + (Math.round(r.bytes / 1048576 * 10) / 10) + " MB" : "");
+    bar.querySelector("[data-u=x]").onclick = () => { sess._upOff = path.join("/"); kernel.call("pkg.update", { path, later: true }).catch(() => {}); end(); };
+    const go = bar.querySelector("[data-u=go]"); if (asked && !ready) go.disabled = true;
+    go.onclick = async () => {
+      if (ask) { const list = [].concat(r.morePower || []).map((x) => (typeof x === "string" ? x : x.cap || x.what || JSON.stringify(x))).join(" · "); const ok = LT.ui && LT.ui.choice ? await LT.ui.choice(say(r.from.version, r.from.hash) + " → " + say(r.to.version, r.to.hash) + "\n+ " + list, [{ id: "y", label: tr3("Allow and open", "同意並開啟", "同意并打开") }, { id: "n", label: tr3("Keep the old one", "留在舊版", "留在旧版") }]) : "n"; if (ok !== "y") return; }
+      asked = true; go.disabled = true; try { r = Object.assign({}, r, await kernel.call("pkg.update", { path, now: true })); } catch (x) { asked = false; bar.querySelector("small").textContent = String((x && x.message) || x).slice(0, 80); return; } draw();
+    };
+  };
+  pane.appendChild(bar); draw();
+  off = kernel.on("pkg.update", (ev) => { if (!ev || pathKey(ev.path || []) !== pathKey(path)) return; clearTimeout(t); t = setTimeout(async () => { const l = await kernel.call("pkg.updates", { path }).catch(() => null), n = Array.isArray(l) ? l[0] : l && l.items ? l.items[0] : l; if (n) { r = Object.assign({}, n, { outdated: n.from && n.to && n.from.hash !== n.to.hash }); draw(); } else end(); }, 200); });
+}
+
 async function mountApp(sess, mode) {
   clearSessionTimers(sess);
   kernel.unmount(sess.pane);
@@ -1953,6 +1991,7 @@ async function mountApp(sess, mode) {
       await kernel.run(sess.path, sess.pane, sess.target);
     else
       await kernel.run(sess.path, sess.pane, sess.launch || sess.path);
+    updateLine(sess).catch(() => {});
   } catch (e) {
     // Hub path looked runnable but source isn't a program → open with opener.
     if ((mode || sess.mode || "run") === "run" && !sess._fellBackOpen) {
@@ -2004,6 +2043,8 @@ function setActive(id) {
   const s = id ? sessions.find((x) => x.id === id) : null;
   activeId = s ? s.id : null;
   if (s) {
+    // Back after a while (left running overnight): the same quiet line, at most once in ten minutes.
+    if (!s.suspended && U.now() - (s._upAt || 0) > 600000) { s._upAt = U.now(); if (s.pane.firstChild) updateLine(s).catch(() => {}); }
     s.lastFocus = U.now();
     if (s.minimized) s.minimized = false;
     if (!s.floated) stageId = s.id;

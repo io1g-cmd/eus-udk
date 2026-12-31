@@ -100,6 +100,9 @@ async function main() {
   r = await run(game, "db.writeJSON", [["hub", "game", "save"], { x: 1 }]);
   ok(r.ok && !r.asked, "ordinary data is untouched");
 
+  for (const [n, op, args] of [["my card", "db.writeJSON", [["profile", a.id.traceid, a.id.pubHex, "social"], { name: "x" }]], ["a letter", "post", [["profile", a.id.traceid, a.id.pubHex, "to", "b@x", "b".repeat(64), "1"], "hi"]], ["my name by call", "call", ["social.setProfile", { name: "x" }]]]) { r = await run(prog(["hub", "chatty" + n.length]), op, args); ok(!r.ok && r.asked === 1, "words in my name are asked once: " + n); }
+  r = await run(prog(["hub", "worldtalk"]), "db.writeJSON", [["profile", a.id.traceid, a.id.pubHex, "social.json"], { name: "Me" }]); ok(r.ok && !r.asked, "the system's own talk is not asked");
+  for (const [n, op, args] of [["the list of accepted programs", "db.writeJSON", [[...city, ".programs"], {}]], ["a list of voters", "db.writeJSON", [[...city, ".roster", "x"], {}]]]) { r = await run(game, op, args); ok(!r.ok && !r.asked, "raw write refused: " + n); }
   const tool = prog(["hub", "citytool"]);
   r = await run(tool, "call", ["round.open", { at: city, title: "Lamps", agenda: [m.path] }], "here");
   ok(r.ok && r.asked === 1, "a tool is given a realm once");
