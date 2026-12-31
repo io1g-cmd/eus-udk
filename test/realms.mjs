@@ -96,6 +96,7 @@ async function main() {
     ["a vote by post", "post", [vote, "{}"]], ["my vote taken away", "db.remove", [vote]], ["a table elsewhere", "db.writeJSON", [[...city, ".round", "x"], {}]],
     ["a tree moved onto a vote", "moveTree", [["hub", "game", "x"], vote]],
   ]) { r = await run(game, op, args); ok(!r.ok && !r.asked, "raw write refused: " + n); }
+  for (const [n, op, args] of [["inspect", "db.inspect", [vote]], ["list", "db.list", [vote.slice(0, -1)]], ["read by call", "call", ["db.resolveJSON", [vote]]], ["claims", "ledger.at", [vote]], ["fetch", "call", ["net.need", [vote]]]]) { r = await run(game, op, args); ok(r.ok && !r.asked, "votes can be looked at: " + n + (r.ok ? "" : " " + r.e)); }
   r = await run(game, "db.writeJSON", [["hub", "game", "save"], { x: 1 }]);
   ok(r.ok && !r.asked, "ordinary data is untouched");
 

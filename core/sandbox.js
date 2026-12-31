@@ -9,16 +9,31 @@
     "core/pathdb.js", "core/node.js", "core/wire.js", "core/ui.js", "core/qr.js", "core/sign.js", "core/mapkit.js", "core/place.js",
   ];
   const SANDBOX = "allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock";
+  const COMPARTMENT_SANDBOX = "allow-scripts";
   const ALLOW = "camera 'none'; microphone 'none'; geolocation 'none'; fullscreen 'none'";
   const BOOT_TIMEOUT_MS = 20000;
+  const MAX_VIEW_DEPTH = 4;
+  const COMPARTMENT_SRC_MAX = 512 * 1024;
 
   const guests = new Set();
   const owners = new Map(); // svc namespace → guest that published it
+  const byPath = new WeakMap(); // kernel → Map<pathKey, guest>
   const moduleCache = new WeakMap();
   const hooked = new WeakSet();
   let listening = false;
+  let viewSeq = 0;
 
-  const toSegs = (p) => (Array.isArray(p) ? p : String(p || "").split("\n")).map(String).filter(Boolean);
+  const toSegs = (p) => (Array.isArray(p) ? p : String(p || "").split(/[\n/]/)).map(String).filter(Boolean);
+  function pathMap(k) {
+    let m = byPath.get(k);
+    if (!m) { m = new Map(); byPath.set(k, m); }
+    return m;
+  }
+  function guestByPath(k, path) {
+    const key = toSegs(path).join("/");
+    const g = pathMap(k).get(key);
+    return g && !g.destroyed ? g : null;
+  }
 
   function guestModules(k) {
     if (!moduleCache.has(k)) {
@@ -173,36 +188,337 @@
     return data;
   }
 
-  function invoke(g, m, args) {
+  function invoke(g, m, args, ctx) {
     if (g.destroyed) return Promise.reject(new Error(g.app.name + " closed"));
     const id = ++g.seq;
     return new Promise((resolve, reject) => {
       g.invokes.set(id, { resolve, reject });
-      if (!send(g, { t: "invoke", id, m, args })) {
+      if (!send(g, { t: "invoke", id, m, args, ctx: ctx || null })) {
         g.invokes.delete(id);
         reject(new Error("arguments could not be sent to " + g.app.name));
       }
     });
   }
+  function invokeByPath(k, path, m, args, ctx) {
+    const g = guestByPath(k, path);
+    if (!g) return Promise.reject(new Error("provider not running: /" + toSegs(path).join("/")));
+    return invoke(g, String(m), Array.isArray(args) ? args : (args === undefined ? [] : [args]), ctx);
+  }
 
-  async function sandboxOp(g, op, args) {
+  function updateViewGeometry(parent, rec, geom) {
+    if (!rec || rec.closed || !parent || parent.destroyed) return;
+    rec.lastGeom = geom;
+    const cw = rec.clipWrap;
+    const fr = rec.child && rec.child.frame;
+    if (!cw || !fr) return;
+    const fw = parent.frame.clientWidth || 0;
+    const fh = parent.frame.clientHeight || 0;
+    const ox = parent.frame.offsetLeft || 0;
+    const oy = parent.frame.offsetTop || 0;
+    if (!geom || !geom.visible || fw <= 0 || fh <= 0) {
+      cw.style.display = "none";
+      return;
+    }
+    const r = geom.rect || {};
+    const c = geom.clip || { left: 0, top: 0, right: fw, bottom: fh };
+    const cL = Math.max(0, Math.min(fw, Number(c.left) || 0));
+    const cT = Math.max(0, Math.min(fh, Number(c.top) || 0));
+    const cR = Math.max(cL, Math.min(fw, Number(c.right) || 0));
+    const cB = Math.max(cT, Math.min(fh, Number(c.bottom) || 0));
+    const rL = Number(r.left) || 0;
+    const rT = Number(r.top) || 0;
+    const rW = Math.max(0, Number(r.width) || 0);
+    const rH = Math.max(0, Number(r.height) || 0);
+    const vL = Math.max(cL, rL);
+    const vT = Math.max(cT, rT);
+    const vR = Math.min(cR, rL + rW);
+    const vB = Math.min(cB, rT + rH);
+    const vW = Math.max(0, vR - vL);
+    const vH = Math.max(0, vB - vT);
+    if (vW < 1 || vH < 1) {
+      cw.style.display = "none";
+      return;
+    }
+    cw.style.display = "block";
+    cw.style.left = (ox + vL) + "px";
+    cw.style.top = (oy + vT) + "px";
+    cw.style.width = vW + "px";
+    cw.style.height = vH + "px";
+    fr.style.position = "absolute";
+    fr.style.left = (rL - vL) + "px";
+    fr.style.top = (rT - vT) + "px";
+    fr.style.width = rW + "px";
+    fr.style.height = rH + "px";
+  }
+
+  function destroyView(parent, vid) {
+    if (!parent || !parent.views) return false;
+    const rec = parent.views.get(vid);
+    if (!rec || rec.closed) return false;
+    rec.closed = true;
+    parent.views.delete(vid);
+    if (rec.child) destroy(rec.child);
+    try { if (rec.clipWrap) rec.clipWrap.remove(); } catch {}
+    return true;
+  }
+
+  async function mountChildView(parent, vid, spec) {
+    const k = parent.k;
+    const o = spec && typeof spec === "object" ? spec : {};
+    if (parent.zeroPower) throw Object.assign(new Error("permission denied: Zero-power compartment"), { name: "PermissionDenied", kind: "compartment" });
+    if ((parent.viewDepth || 0) >= MAX_VIEW_DEPTH) throw new Error("view nesting limit exceeded");
+    const parentLim = await LT.Gate.limitsFor(k, parent.app);
+    if (parentLim.zero || parentLim.deny.has("view") || (parent.dropped && parent.dropped.has("view"))) {
+      throw Object.assign(new Error("permission denied: Embedded view"), { name: "PermissionDenied", kind: "view" });
+    }
+    const isCompartment = !!o.compartment;
+    let roleKey = null;
+    let roleName = null;
+    let roleV = null;
+    let providerPath = null;
+    let providerLabel = "";
+    let fallback = false;
+    let src = "";
+    let hash = "";
+
+    if (isCompartment) {
+      const raw = typeof o.html === "string" ? o.html : (typeof o.src === "string" ? o.src : "");
+      if (!raw || raw.length > COMPARTMENT_SRC_MAX) throw new Error("compartment needs html/src <= 512 KB");
+      src = raw;
+      providerLabel = "compartment";
+    } else if (o.role) {
+      if (!window.LT.Parts) throw new Error("core/parts.js missing");
+      const sp = LT.Parts.parseRoleSpec(o.role, { v: o.v, needView: true, timeoutMs: o.timeoutMs });
+      roleKey = sp.key;
+      roleName = sp.role;
+      roleV = sp.v;
+      const res = await LT.Parts.resolveProvider(k, sp);
+      if (!res.fallback && res.path) {
+        const v = await k.db.verdict(res.path).catch(() => null);
+        const text = await k.db.resolveText(res.path).catch(() => undefined);
+        if (text) {
+          providerPath = res.path.slice();
+          providerLabel = "/" + providerPath.join("/");
+          src = text;
+          hash = (v && v.hash) || "";
+        }
+      }
+      if (!src) {
+        const fbSrc = LT.Parts.fallbackViewSrc(sp.role, sp.v);
+        if (!fbSrc) throw new Error("no view provider or fallback for " + sp.key);
+        fallback = true;
+        providerPath = ["hub", "builtin", sp.role + "-v" + sp.v];
+        providerLabel = "builtin:" + sp.key;
+        src = fbSrc;
+      }
+    } else if (o.path) {
+      const segs = toSegs(o.path);
+      if (!(await k.canRun(segs))) throw new Error("view path must be a runnable /hub program");
+      const v = await k.db.verdict(segs).catch(() => null);
+      const text = await k.db.resolveText(segs).catch(() => undefined);
+      if (!text) throw new Error("/" + segs.join("/") + " has no signed source");
+      providerPath = segs;
+      providerLabel = "/" + segs.join("/");
+      src = text;
+      hash = (v && v.hash) || "";
+    } else {
+      throw new Error("view requires role, path, or compartment");
+    }
+
+    if (parent.container && parent.container.style) {
+      try {
+        if (typeof getComputedStyle === "function" && getComputedStyle(parent.container).position === "static") {
+          parent.container.style.position = "relative";
+        }
+      } catch {
+        if (!parent.container.style.position) parent.container.style.position = "relative";
+      }
+      parent.container.style.overflow = "hidden";
+    }
+    const clipWrap = document.createElement("div");
+    clipWrap.setAttribute("data-lt-view-box", "1");
+    clipWrap.setAttribute("data-lt-view-id", vid);
+    clipWrap.setAttribute("data-lt-view-app", providerLabel);
+    clipWrap.style.cssText = "position:absolute;z-index:1;left:0;top:0;width:0;height:0;overflow:hidden;contain:strict;isolation:isolate;clip-path:inset(0);display:none;pointer-events:auto";
+    parent.container.appendChild(clipWrap);
+
+    const rec = {
+      id: vid, parent, clipWrap, child: null, closed: false, lastGeom: o.geom || null,
+      role: roleKey, roleName, roleV, path: providerPath, provider: providerLabel,
+      fallback, compartment: isCompartment, props: o.props || {}, spec: o,
+    };
+    parent.views.set(vid, rec);
+
+    const hostChain = [...(parent.hostChain || []), parent.app];
+    const startChild = async (useSrc, usePath, useHash, isFb) => {
+      const timeoutMs = Math.max(100, Math.min(20000, Number(o.timeoutMs) || (roleKey && !isFb ? 3000 : BOOT_TIMEOUT_MS)));
+      const mounted = await mount(k, {
+        path: usePath || ["hub", "compartment", vid],
+        hash: useHash || "",
+        src: useSrc,
+        container: clipWrap,
+        target: { view: true, props: rec.props },
+        zeroPower: isCompartment,
+        viewDepth: (parent.viewDepth || 0) + 1,
+        hostChain: isCompartment ? null : hostChain,
+        viewRole: roleKey,
+        viewRec: rec,
+        viewInfo: {
+          id: vid,
+          role: roleKey,
+          props: rec.props,
+          caller: { path: parent.app.path.slice(), name: parent.app.name, key: parent.app.key },
+          compartment: isCompartment,
+        },
+        bootTimeoutMs: timeoutMs,
+      });
+      rec.child = mounted._guest;
+      if (rec.lastGeom) updateViewGeometry(parent, rec, rec.lastGeom);
+      return mounted;
+    };
+
+    try {
+      await startChild(src, providerPath, hash, fallback);
+    } catch (e) {
+      // If a role view provider was slow or failed to start, automatically fall back to built-in view!
+      if (roleKey && !fallback && window.LT.Parts) {
+        const fbSrc = LT.Parts.fallbackViewSrc(roleName, roleV);
+        if (fbSrc) {
+          rec.fallback = true;
+          rec.provider = "builtin:" + roleKey;
+          rec.path = ["hub", "builtin", roleName + "-v" + roleV];
+          clipWrap.setAttribute("data-lt-view-app", rec.provider);
+          clipWrap.innerHTML = "";
+          await startChild(fbSrc, rec.path, "", true);
+          return { id: vid, role: roleName, v: roleV, provider: rec.provider, fallback: true, compartment: false };
+        }
+      }
+      destroyView(parent, vid);
+      throw e;
+    }
+    return { id: vid, role: roleName, v: roleV, provider: rec.provider, fallback: rec.fallback, compartment: isCompartment };
+  }
+
+  async function remountChildView(parent, vid) {
+    const rec = parent.views && parent.views.get(vid);
+    if (!rec || rec.closed) throw new Error("view closed");
+    const geom = rec.lastGeom;
+    const spec = Object.assign({}, rec.spec, { geom });
+    destroyView(parent, vid);
+    return mountChildView(parent, vid, spec);
+  }
+
+  async function sandboxOp(g, op, args, forCall) {
     const k = g.k;
+    if (g.zeroPower) {
+      if (op === "viewEmit") {
+        const rec = g.viewRec;
+        if (!rec || rec.closed || !rec.parent || rec.parent.destroyed) return false;
+        const [type, data] = args;
+        const sender = { from: ["compartment"], key: "compartment", role: null, viewId: rec.id, untrusted: true };
+        return send(rec.parent, { t: "viewOut", vid: rec.id, type: String(type || "msg"), data, sender });
+      }
+      throw Object.assign(new Error("permission denied: Zero-power compartment"), { name: "PermissionDenied", kind: "compartment" });
+    }
     if (op === "svc") {
       const [ns, methods, docs] = args;
       const name = String(ns || "").trim();
       if (name !== g.app.name) throw new Error("an app publishes only its own namespace: " + g.app.name);
       if (LT.Gate.isOsNamespace(name)) throw new Error("namespace reserved by the OS: " + name);
       if (methods == null) {
-        if (owners.get(name) === g) { owners.delete(name); k.svc(name, null); }
+        if (pathMap(k).get(g.app.key) === g) pathMap(k).delete(g.app.key);
+        if (owners.get(name) === g) {
+          owners.delete(name);
+          k.svc(name, null);
+          if (LT.Gate.unregisterSvcOwner) LT.Gate.unregisterSvcOwner(k, name, g.app.path);
+        }
         g.ns = null;
         return null;
       }
-      const api = {};
-      for (const m of methods) api[String(m)] = (...a) => invoke(g, String(m), a);
-      k.svc(name, api, docs || undefined);
-      owners.set(name, g);
+      pathMap(k).set(g.app.key, g);
       g.ns = name;
+      // Do not let a second program with the same leaf name hijack an active owner's leaf namespace;
+      // full-path dispatch via Parts/invokeByPath still reaches both cleanly.
+      const prevOwner = owners.get(name);
+      const hijacked = prevOwner && prevOwner !== g && !prevOwner.destroyed && prevOwner.k === k && prevOwner.app.key !== g.app.key;
+      if (!hijacked) {
+        const api = { _ltSandbox: true };
+        for (const m of methods) api[String(m)] = (...a) => invoke(g, String(m), a, k._currentCallCtx || null);
+        k.svc(name, api, docs || undefined);
+        owners.set(name, g);
+        if (LT.Gate.registerSvcOwner) LT.Gate.registerSvcOwner(k, name, g.app);
+      }
       return true;
+    }
+    if (op === "drop") {
+      const spec = args[0];
+      const res = LT.Gate.setGuestDrop(k, g.app.path, spec);
+      g.dropped = new Set(res.dropped);
+      g.droppedReaches = res.reaches.slice();
+      return { dropped: res.dropped, hasReach: res.reaches.length > 0 };
+    }
+    if (op === "use") {
+      const lim = await LT.Gate.limitsFor(k, g.app);
+      if (lim.zero || lim.deny.has("parts") || (g.dropped && g.dropped.has("parts"))) {
+        throw Object.assign(new Error("permission denied: Shared parts"), { name: "PermissionDenied", kind: "parts" });
+      }
+      const [role, opts] = args;
+      const info = await LT.Parts.useRole(k, role, opts, g.app.path);
+      g.leases.add(info.leaseId);
+      return info;
+    }
+    if (op === "useCall") {
+      const lim = await LT.Gate.limitsFor(k, g.app);
+      if (lim.zero || lim.deny.has("parts") || (g.dropped && g.dropped.has("parts"))) {
+        throw Object.assign(new Error("permission denied: Shared parts"), { name: "PermissionDenied", kind: "parts" });
+      }
+      const spec = args[0] || {};
+      const serving = LT.Gate.resolveServing(k, g.app, { forCall, hostChain: g.hostChain, viewRole: g.viewRole });
+      const parentChain = [];
+      for (const cf of serving) for (const x of cf.chain || []) parentChain.push(x);
+      return LT.Parts.callRole(k, spec, g.app, parentChain);
+    }
+    if (op === "useRelease") {
+      const lid = String(args[0] || "");
+      g.leases.delete(lid);
+      return LT.Parts.releaseLease(k, lid);
+    }
+    if (op === "viewMount") {
+      const vid = "v" + (++viewSeq);
+      return mountChildView(g, vid, args[0]);
+    }
+    if (op === "viewMsg") {
+      const [vid, type, data] = args;
+      const rec = g.views.get(String(vid || ""));
+      if (!rec || rec.closed || !rec.child || rec.child.destroyed) throw new Error("view closed");
+      const t = String(type || "");
+      if (rec.role && window.LT.Parts && !(await LT.Parts.viewMsgAllowed(k, rec.role, "in", t))) {
+        throw new Error("view message not in contract " + rec.role + ": " + t);
+      }
+      const sender = { from: g.app.path.slice(), key: g.app.key, role: rec.role || null, viewId: rec.id };
+      return send(rec.child, { t: "viewIn", type: t, data, sender });
+    }
+    if (op === "viewEmit") {
+      const rec = g.viewRec;
+      if (!rec || rec.closed || !rec.parent || rec.parent.destroyed) return false;
+      const [type, data] = args;
+      const t = String(type || "");
+      if (rec.role && window.LT.Parts && !(await LT.Parts.viewMsgAllowed(k, rec.role, "out", t))) {
+        throw new Error("view message not in contract " + rec.role + ": " + t);
+      }
+      const sender = { from: g.app.path.slice(), key: g.app.key, role: rec.role || null, viewId: rec.id, untrusted: false };
+      return send(rec.parent, { t: "viewOut", vid: rec.id, type: t, data, sender });
+    }
+    if (op === "viewFocus") {
+      const rec = g.views.get(String(args[0] || ""));
+      if (!rec || rec.closed || !rec.child || !rec.child.frame) return false;
+      try { rec.child.frame.focus(); return true; } catch { return false; }
+    }
+    if (op === "viewClose") {
+      return destroyView(g, String(args[0] || ""));
+    }
+    if (op === "viewRemount") {
+      return remountChildView(g, String(args[0] || ""));
     }
     if (op === "reload") {
       setTimeout(() => remount(g).catch((e) => console.error("reload", g.app.name, e)), 0);
@@ -215,14 +531,25 @@
     }
     return undefined;
   }
-  const SANDBOX_OPS = new Set(["svc", "reload", "targetFn"]);
+  const SANDBOX_OPS = new Set(["svc", "drop", "use", "useCall", "useRelease", "viewMount", "viewMsg", "viewEmit", "viewFocus", "viewClose", "viewRemount", "reload", "targetFn"]);
 
   async function onRpc(g, m) {
     let ok = true;
     let value;
     try {
       const op = String(m.op || "");
-      value = SANDBOX_OPS.has(op) ? await sandboxOp(g, op, m.args || []) : await LT.Gate.exec(g.k, g.app, op, m.args);
+      const forCall = m.forCall ? String(m.forCall) : null;
+      const meta = {
+        forCall,
+        dropped: g.dropped,
+        droppedReaches: g.droppedReaches,
+        zeroPower: !!g.zeroPower,
+        hostChain: g.hostChain || null,
+        viewRole: g.viewRole || null,
+      };
+      value = SANDBOX_OPS.has(op)
+        ? await sandboxOp(g, op, m.args || [], forCall)
+        : await LT.Gate.exec(g.k, g.app, op, m.args, meta);
     } catch (e) {
       ok = false;
       value = errOut(e);
@@ -232,6 +559,7 @@
   }
 
   function onSub(g, m) {
+    if (g.zeroPower) return;
     const k = g.k;
     const sid = m.sid;
     const emit = (args) => send(g, { t: "ev", sid, args });
@@ -301,6 +629,11 @@
         if (m.ok) p.resolve(m.value); else p.reject(errIn(m.error));
         return;
       }
+      case "viewRect": {
+        const rec = g.views && g.views.get(String(m.vid || ""));
+        if (rec) updateViewGeometry(g, rec, m);
+        return;
+      }
     }
   }
 
@@ -314,6 +647,9 @@
       for (const g of guests) {
         const box = g.frame.isConnected ? g.frame : g.container;
         post(g, { t: "env", env: { vars: hostVars(box), kb: keyboardOver(box, kb), ui } });
+        if (g.views && g.views.size) {
+          for (const rec of g.views.values()) if (rec.lastGeom) updateViewGeometry(g, rec, rec.lastGeom);
+        }
       }
     }, 30);
   }
@@ -363,8 +699,30 @@
     k.on("identity", () => broadcast(k, { t: "id", id: { pubHex: k.id.pubHex, traceid: k.id.traceid } }));
   }
 
-  function guestHtml(pol) {
-    const net = pol.net !== "deny";
+  function guestHtml(pol, limits, zeroPower) {
+    if (zeroPower) {
+      const csp = [
+        "default-src 'none'",
+        "script-src 'unsafe-inline' 'unsafe-eval'",
+        "style-src 'unsafe-inline'",
+        "img-src data: blob:",
+        "media-src data: blob:",
+        "font-src data:",
+        "connect-src 'none'",
+        "worker-src 'none'",
+        "frame-src 'none'",
+        "object-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+      ].join("; ");
+      return "<!doctype html><html><head><meta charset=\"utf-8\">"
+        + "<meta http-equiv=\"Content-Security-Policy\" content=\"" + csp + "\">"
+        + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">"
+        + "<style id=\"lt-theme\"></style><style id=\"lt-env\"></style>"
+        + "<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}#lt-app{height:100%;overflow:auto;-webkit-overflow-scrolling:touch}</style>"
+        + "</head><body><div id=\"lt-app\"></div><script>(" + guestMain.toString() + ")();</" + "script></body></html>";
+    }
+    const net = pol.net !== "deny" && !(limits && (limits.zero || limits.deny.has("net")));
     const csp = [
       "default-src 'none'",
       "script-src 'unsafe-inline' 'unsafe-eval'",
@@ -392,52 +750,70 @@
     listen();
     hook(k);
     const path = toSegs(spec.path);
-    const app = { path, name: path[path.length - 1] || "app", key: path.join("/"), hash: spec.hash || "" };
-    const pol = await LT.Gate.policy(k, path);
+    const zeroPower = !!spec.zeroPower;
+    const app = { path, name: path[path.length - 1] || "app", key: path.join("/"), hash: spec.hash || "", zeroPower };
+    const pol = zeroPower ? { net: "deny" } : await LT.Gate.policy(k, path);
+    const limits = zeroPower ? { zero: true, deny: new Set(), reach: { read: [], write: [] } } : await LT.Gate.limitsFor(k, app);
     await probeGpu();
-    const modules = await guestModules(k);
+    const modules = zeroPower ? [] : await guestModules(k);
     const frame = document.createElement("iframe");
-    frame.setAttribute("sandbox", SANDBOX);
+    frame.setAttribute("sandbox", zeroPower ? COMPARTMENT_SANDBOX : SANDBOX);
     frame.setAttribute("allow", ALLOW);
-    frame.title = app.name;
+    frame.title = zeroPower ? "compartment" : app.name;
     frame.style.cssText = "display:block;width:100%;height:100%;border:0;background:transparent";
     const g = {
       k, app, frame, container: spec.container, spec,
       subs: new Map(), invokes: new Map(), fns: [], seq: 0,
       ns: null, booted: false, destroyed: false, onReady: null, onFail: null,
+      dropped: new Set(), droppedReaches: [], leases: new Set(), views: new Map(),
+      zeroPower, viewDepth: spec.viewDepth || 0,
+      hostChain: spec.hostChain || null, viewRole: spec.viewRole || null, viewRec: spec.viewRec || null,
     };
     g.boot = {
-      t: "boot", modules, src: spec.src,
-      app: { path: path.slice(), name: app.name, hash: app.hash },
-      target: packTarget(g, spec.target),
-      id: { pubHex: k.id.pubHex, traceid: k.id.traceid },
-      config: k.config, env: env(spec.container), ops: LT.Gate.opNames(),
+      t: "boot", modules, src: spec.src, zeroPower,
+      viewInfo: spec.viewInfo || null,
+      app: zeroPower ? { path: [], name: "compartment", hash: "", compartment: true } : { path: path.slice(), name: app.name, hash: app.hash },
+      target: zeroPower ? { view: true, props: (spec.viewInfo && spec.viewInfo.props) || {} } : packTarget(g, spec.target),
+      id: zeroPower ? null : { pubHex: k.id.pubHex, traceid: k.id.traceid },
+      config: zeroPower ? {} : k.config, env: env(spec.container), ops: zeroPower ? [] : LT.Gate.opNames(),
       lang: LT.Lang && LT.Lang.snapshot ? LT.Lang.snapshot() : null,
     };
     const ready = new Promise((resolve, reject) => { g.onReady = resolve; g.onFail = reject; });
-    const timer = setTimeout(() => g.onFail(new Error(app.name + " did not start")), BOOT_TIMEOUT_MS);
+    const timer = setTimeout(() => g.onFail(new Error(app.name + " did not start")), spec.bootTimeoutMs || BOOT_TIMEOUT_MS);
     guests.add(g);
     if (spec.container.style) spec.container.style.overflow = "hidden";
-    frame.srcdoc = guestHtml(pol);
+    frame.srcdoc = guestHtml(pol, limits, zeroPower);
     spec.container.appendChild(frame);
     try { await ready; }
     catch (e) { destroy(g); throw e; }
     finally { clearTimeout(timer); }
-    return { app: Object.assign({}, app), destroy: () => destroy(g), reload: () => remount(g) };
+    return { app: Object.assign({}, app), destroy: () => destroy(g), reload: () => remount(g), _guest: g };
   }
 
   function destroy(g) {
     if (g.destroyed) return;
     g.destroyed = true;
     guests.delete(g);
+    if (g.views && g.views.size) {
+      for (const vid of [...g.views.keys()]) destroyView(g, vid);
+    }
+    if (g.leases && g.leases.size && window.LT.Parts) {
+      LT.Parts.releaseAllForCaller(g.k, [...g.leases]);
+      g.leases.clear();
+    }
     for (const off of g.subs.values()) { try { off(); } catch {} }
     g.subs.clear();
     for (const p of g.invokes.values()) p.reject(new Error(g.app.name + " closed"));
     g.invokes.clear();
     const same = (x) => x.k === g.k && x.app.path.join("/") === g.app.path.join("/");
-    if (window.LT.Gate && LT.Gate.release && ![...guests].some(same)) LT.Gate.release(g.k, g.app.path).catch(() => {});
+    if (![...guests].some(same)) {
+      if (window.LT.Gate && LT.Gate.release) LT.Gate.release(g.k, g.app.path).catch(() => {});
+      if (window.LT.Gate && LT.Gate.clearGuestDrop) LT.Gate.clearGuestDrop(g.k, g.app.path);
+    }
+    if (pathMap(g.k).get(g.app.key) === g) pathMap(g.k).delete(g.app.key);
     if (g.ns && owners.get(g.ns) === g) {
       owners.delete(g.ns);
+      if (window.LT.Gate && LT.Gate.unregisterSvcOwner) LT.Gate.unregisterSvcOwner(g.k, g.ns, g.app.path);
       try { g.k.svc(g.ns, null); } catch {}
     }
     try { g.frame.remove(); } catch {}
@@ -462,9 +838,14 @@
     const pending = new Map();
     const subs = new Map();
     const kb = new Set();
+    const childViews = new Map(); // vid -> { listeners: Map<type, Set<cb>>, any: Set<cb>, closeLocal }
+    const viewInListeners = new Map(); // type -> Set<cb> (when this frame IS an embedded view)
+    const viewInAny = new Set();
     let seq = 0;
     let api = null;
     let K = null;
+    let currentCaller = null;
+    let bootOps = [];
 
     function errIn(e) {
       const err = new Error((e && e.message) || "failed");
@@ -475,12 +856,15 @@
     function errOut(e) {
       return { message: String((e && e.message) || e || "failed"), name: (e && e.name) || "Error", kind: (e && e.kind) || "" };
     }
-    function rpc(op, args) {
+    function rpc(op, args, forCall) {
       const id = ++seq;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        try { send({ t: "rpc", id, op, args: args || [] }); }
-        catch (e) { pending.delete(id); reject(e); }
+        try {
+          const msg = { t: "rpc", id, op, args: args || [] };
+          if (forCall) msg.forCall = forCall;
+          send(msg);
+        } catch (e) { pending.delete(id); reject(e); }
       });
     }
     function sub(kind, key, cb) {
@@ -536,7 +920,201 @@
       return o;
     }
 
+    function measureBox(el) {
+      if (!el || !el.isConnected) return { visible: false, rect: { left: 0, top: 0, width: 0, height: 0 }, clip: { left: 0, top: 0, right: 0, bottom: 0 } };
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") {
+        return { visible: false, rect: { left: 0, top: 0, width: 0, height: 0 }, clip: { left: 0, top: 0, right: 0, bottom: 0 } };
+      }
+      const r = el.getBoundingClientRect();
+      let cL = 0, cT = 0, cR = window.innerWidth, cB = window.innerHeight;
+      let p = el.parentElement;
+      while (p && p !== document.documentElement) {
+        const ps = getComputedStyle(p);
+        const ov = (ps.overflow || "") + " " + (ps.overflowX || "") + " " + (ps.overflowY || "");
+        if (/(hidden|scroll|auto|clip)/.test(ov)) {
+          const pr = p.getBoundingClientRect();
+          if (pr.left > cL) cL = pr.left;
+          if (pr.top > cT) cT = pr.top;
+          if (pr.right < cR) cR = pr.right;
+          if (pr.bottom < cB) cB = pr.bottom;
+        }
+        p = p.parentElement;
+      }
+      return {
+        visible: r.width >= 1 && r.height >= 1 && cR > cL && cB > cT,
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+        clip: { left: cL, top: cT, right: cR, bottom: cB },
+      };
+    }
+
+    function makeViewHost(info) {
+      const listeners = viewInListeners;
+      return {
+        id: info ? info.id : null,
+        role: info ? info.role : null,
+        props: info ? info.props || {} : {},
+        caller: info ? info.caller || null : null,
+        compartment: !!(info && info.compartment),
+        send: (type, data) => rpc("viewEmit", [String(type || "msg"), data]),
+        on(type, cb) {
+          if (typeof type === "function") { viewInAny.add(type); return () => viewInAny.delete(type); }
+          const t = String(type || "");
+          let set = listeners.get(t);
+          if (!set) { set = new Set(); listeners.set(t, set); }
+          set.add(cb);
+          return () => { set.delete(cb); if (!set.size) listeners.delete(t); };
+        },
+      };
+    }
+
+    function makeScopedKernel(base, forCall) {
+      const sk = {
+        id: base.id,
+        app: base.app,
+        config: base.config,
+        env: base.env,
+        call: (ref, params) => rpc("call", [ref, params === undefined ? null : params], forCall),
+        use: (role, opts) => makeUseHandle(role, opts, forCall),
+        cameraOpen: (opts) => rpc("call", ["camera.open", opts || {}], forCall),
+        peer: {
+          send: (pub, frame, bytes, opts) => rpc("peer.send", [pub, frame, bytes == null ? null : bytes, opts || null], forCall),
+          online: (pub) => rpc("peer.online", [pub], forCall),
+        },
+      };
+      for (const op of bootOps) setIn(sk, op, (...a) => rpc(op, a, forCall));
+      return sk;
+    }
+
+    async function makeUseHandle(role, opts, forCall) {
+      const info = await rpc("use", [role, opts || {}], forCall);
+      const handle = {
+        leaseId: info.leaseId,
+        role: info.role,
+        v: info.v,
+        provider: info.provider,
+        path: info.path,
+        fallback: !!info.fallback,
+        fallbackReason: info.fallbackReason || null,
+        methods: Array.isArray(info.methods) ? info.methods.slice() : [],
+        events: Array.isArray(info.events) ? info.events.slice() : [],
+        view: info.view || { in: [], out: [] },
+        call: (method, params) => rpc("useCall", [{ leaseId: info.leaseId, method, params }], forCall),
+        release: () => rpc("useRelease", [info.leaseId], forCall),
+      };
+      for (const m of handle.methods) {
+        if (handle[m] === undefined) handle[m] = (params) => handle.call(m, params);
+      }
+      return handle;
+    }
+
+    async function mountEmbeddedView(el, opts) {
+      if (!el || typeof el.getBoundingClientRect !== "function") throw new TypeError("view needs a DOM element");
+      const o = opts && typeof opts === "object" ? opts : {};
+      const geom = measureBox(el);
+      const spec = Object.assign({}, o, { geom });
+      const info = await rpc("viewMount", [spec]);
+      const vid = info.id;
+      const listeners = new Map();
+      const any = new Set();
+      let closed = false;
+      let raf = 0;
+
+      const pushRectNow = () => {
+        raf = 0;
+        if (closed) return;
+        if (!el.isConnected) { handle.close(); return; }
+        const g = measureBox(el);
+        send({ t: "viewRect", vid, visible: g.visible, rect: g.rect, clip: g.clip });
+      };
+      const scheduleRect = () => {
+        if (closed || raf) return;
+        raf = requestAnimationFrame(pushRectNow);
+      };
+      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(scheduleRect) : null;
+      if (ro) {
+        try { ro.observe(el); ro.observe(document.body); } catch {}
+      }
+      const mo = typeof MutationObserver === "function" ? new MutationObserver(() => {
+        if (!el.isConnected) handle.close();
+        else scheduleRect();
+      }) : null;
+      if (mo) {
+        try { mo.observe(document.body, { childList: true, subtree: true }); } catch {}
+      }
+      window.addEventListener("scroll", scheduleRect, true);
+      window.addEventListener("resize", scheduleRect);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", scheduleRect);
+        window.visualViewport.addEventListener("scroll", scheduleRect);
+      }
+
+      const cleanupLocal = () => {
+        if (closed) return;
+        closed = true;
+        if (raf) cancelAnimationFrame(raf);
+        if (ro) try { ro.disconnect(); } catch {}
+        if (mo) try { mo.disconnect(); } catch {}
+        window.removeEventListener("scroll", scheduleRect, true);
+        window.removeEventListener("resize", scheduleRect);
+        if (window.visualViewport) {
+          window.visualViewport.removeEventListener("resize", scheduleRect);
+          window.visualViewport.removeEventListener("scroll", scheduleRect);
+        }
+        childViews.delete(vid);
+      };
+      childViews.set(vid, { listeners, any, cleanupLocal });
+      pushRectNow();
+
+      const handle = {
+        id: vid,
+        role: info.role || null,
+        v: info.v || null,
+        provider: info.provider || "",
+        fallback: !!info.fallback,
+        compartment: !!info.compartment,
+        send: (type, data) => rpc("viewMsg", [vid, String(type || "msg"), data]),
+        on(type, cb) {
+          if (typeof type === "function") { any.add(type); return () => any.delete(type); }
+          const t = String(type || "");
+          let set = listeners.get(t);
+          if (!set) { set = new Set(); listeners.set(t, set); }
+          set.add(cb);
+          return () => { set.delete(cb); if (!set.size) listeners.delete(t); };
+        },
+        sync: () => pushRectNow(),
+        focus: () => rpc("viewFocus", [vid]),
+        remount: async () => {
+          const next = await rpc("viewRemount", [vid]);
+          pushRectNow();
+          return next;
+        },
+        close: () => {
+          if (closed) return Promise.resolve(false);
+          cleanupLocal();
+          return rpc("viewClose", [vid]).catch(() => false);
+        },
+      };
+      return handle;
+    }
+
     function makeKernel(m) {
+      if (m.zeroPower) {
+        const vh = makeViewHost(m.viewInfo);
+        return {
+          id: null,
+          app: Object.freeze({ path: [], name: "compartment", hash: "", compartment: true }),
+          config: {},
+          env: {
+            kb: (m.env && m.env.kb) || 0,
+            native: false,
+            phone: !!(m.env && m.env.phone),
+            gpu: { webgl2: false, webgpu: false },
+          },
+          viewHost: vh,
+        };
+      }
+      bootOps = (m.ops || []).slice();
       const id = Object.assign({}, m.id);
       const k = {
         id,
@@ -549,6 +1127,10 @@
           gpu: { webgl2: !!(m.env && m.env.gpu && m.env.gpu.webgl2), webgpu: !!(m.env && m.env.gpu && m.env.gpu.webgpu) },
         },
         call: (ref, params) => rpc("call", [ref, params === undefined ? null : params]),
+        use: (role, opts) => makeUseHandle(role, opts, null),
+        view: (el, opts) => mountEmbeddedView(el, opts),
+        compartment: (el, opts) => mountEmbeddedView(el, Object.assign({}, opts || {}, { compartment: true })),
+        drop: (capsOrSpec) => rpc("drop", [capsOrSpec]),
         on(ev, cb) {
           const name = String(ev || "");
           if (name === "keyboard") {
@@ -572,6 +1154,8 @@
           on: (cb) => sub("frames", "", cb),
         },
       };
+      Object.defineProperty(k, "caller", { get: () => currentCaller, enumerable: true });
+      if (m.viewInfo) k.viewHost = makeViewHost(m.viewInfo);
       for (const op of m.ops || []) setIn(k, op, (...a) => rpc(op, a));
       k.db.watch = (path, cb) => sub("watch", path, cb);
       k.setConfig = async (patch) => { const c = await rpc("setConfig", [patch]); if (c && typeof c === "object") k.config = c; return c; };
@@ -622,10 +1206,12 @@
       if (window.LT.QR) delete window.LT.QR.svg;
       K = makeKernel(m);
       const container = document.getElementById("lt-app");
+      const tgt = revive(m.target);
+      if (m.viewInfo && tgt && typeof tgt === "object" && !Array.isArray(tgt)) tgt.view = K.viewHost;
       let ret;
       try {
         ret = /^\s*</.test(m.src) ? runHtml(m.src, container)
-          : new Function("kernel", "container", "LT", "target", m.src)(K, container, window.LT, revive(m.target));
+          : new Function("kernel", "container", "LT", "target", m.src)(K, container, window.LT, tgt);
       } catch (e) {
         container.textContent = String((e && e.message) || e);
         send({ t: "fail", error: errOut(e) });
@@ -657,10 +1243,32 @@
         }
         case "invoke": {
           let out;
+          let prevCaller = currentCaller;
           try {
             const fn = api && api[m.m];
             if (typeof fn !== "function") throw new Error("unknown: " + m.m);
-            out = { t: "invokeRes", id: m.id, ok: true, value: await fn.apply(api, m.args || []) };
+            const rawArgs = Array.isArray(m.args) ? m.args : [];
+            let ctx = null;
+            if (m.ctx && typeof m.ctx === "object") {
+              ctx = Object.freeze({
+                caller: Array.isArray(m.ctx.caller) ? Object.freeze(m.ctx.caller.slice()) : [],
+                key: String(m.ctx.key || ""),
+                chain: Array.isArray(m.ctx.chain) ? Object.freeze(m.ctx.chain.map((x) => Object.freeze(x.slice()))) : [],
+                callId: String(m.ctx.callId || ""),
+                role: m.ctx.role || null,
+                kernel: makeScopedKernel(K, String(m.ctx.callId || "")),
+              });
+            }
+            currentCaller = ctx;
+            let p;
+            try {
+              p = ctx
+                ? (rawArgs.length <= 1 ? fn.call(api, rawArgs[0], ctx) : fn.apply(api, rawArgs.concat(ctx)))
+                : fn.apply(api, rawArgs);
+            } finally {
+              currentCaller = prevCaller;
+            }
+            out = { t: "invokeRes", id: m.id, ok: true, value: await p };
           } catch (err) {
             out = { t: "invokeRes", id: m.id, ok: false, error: errOut(err) };
           }
@@ -668,9 +1276,25 @@
           catch { send({ t: "invokeRes", id: m.id, ok: false, error: { message: "result could not be returned" } }); }
           return;
         }
+        case "viewIn": {
+          const t = String(m.type || "");
+          const set = viewInListeners.get(t);
+          if (set) for (const cb of [...set]) { try { cb(m.data, m.sender); } catch (err) { console.error(err); } }
+          for (const cb of [...viewInAny]) { try { cb({ type: t, data: m.data, sender: m.sender }); } catch (err) { console.error(err); } }
+          return;
+        }
+        case "viewOut": {
+          const cv = childViews.get(String(m.vid || ""));
+          if (!cv) return;
+          const t = String(m.type || "");
+          const set = cv.listeners.get(t);
+          if (set) for (const cb of [...set]) { try { cb(m.data, m.sender); } catch (err) { console.error(err); } }
+          for (const cb of [...cv.any]) { try { cb({ type: t, data: m.data, sender: m.sender }); } catch (err) { console.error(err); } }
+          return;
+        }
         case "env": applyEnv(m.env); return;
         case "config": if (K) K.config = m.config || {}; return;
-        case "id": if (K) Object.assign(K.id, m.id || {}); return;
+        case "id": if (K && K.id) Object.assign(K.id, m.id || {}); return;
         case "pad": onPad(m); return;
         case "input": onInput(m.input); return;
       }
@@ -845,7 +1469,7 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Sandbox: { mount, unmount, pad, input, gpu: probeGpu, env, GUEST_MODULES: GUEST_MODULES.slice() },
+    Sandbox: { mount, unmount, pad, input, gpu: probeGpu, env, guestByPath, invokeByPath, GUEST_MODULES: GUEST_MODULES.slice() },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/sandbox.js", __lt_core_sandbox);
 })();

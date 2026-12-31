@@ -62,7 +62,12 @@ Everything that touches data, peers or devices is **async**. Results are plain d
 | `relation.circle` · `relation.preview` · `relation.apply` · `relation.undo` | The same acts without a screen (ops, MI, any helper). An app that is not part of the system asks for *People & circles* once |
 | `kernel.db.*` | `resolve*`, `write*`, `remove`, `list`, `meta`, `inspect`, … · `db.watch(path, cb)` → `off()` |
 | `kernel.on(ev, cb)` → `off()` | `post` (`{ claim, msg, notify, from }`), `identity`, `install`, `bg`, `svc`, `config`, `geo.pos`, `keyboard` (`{ kb }`) |
-| `kernel.svc(name, api, docs)` | Publish **one** namespace = your app name (`hub/foo` → `foo`). Others reach it with `kernel.call("foo.x")` |
+| `kernel.svc(name, api, docs)` | Publish **one** namespace = your app name (`hub/foo` → `foo`). Others reach it with `kernel.call("foo.x")`. Handlers receive `(params, ctx)` with host-stamped `ctx = { caller, key, chain, callId, role, kernel }` |
+| `kernel.use(role, { v?, timeoutMs?, idleMs? })` | Bind a versioned capability role (e.g. `kernel.use("map", { v: 1 })`). Starts the user's default provider on demand, stops when idle, falls back to built-in (`LT.MapKit` for `map@1`) when absent, incompatible or slow. Call `handle.release()` when done |
+| `kernel.view(el, { role?, v?, path?, props?, timeoutMs? })` | Mount another app's live view inside `el` (OS-owned, isolated both ways, clipped to `el`, cannot cover system sheets). Returns `{ id, provider, fallback, send, on, sync, focus, remount, close }` |
+| `kernel.compartment(el, { html \| src, props? })` | Zero-power isolated frame for untrusted content: no network, no kernel RPCs, stamped `{ untrusted: true }` view messages only |
+| `kernel.drop(caps \| { caps?, reach? })` | Monotonically drop capabilities or narrow reach for this frame; cannot be regained until restart |
+| `kernel.caller` | Active frozen caller context during synchronous `svc` dispatch (`null` outside a served call) |
 | `kernel.local.get/set/del/keys` | Device-local KV **private to your app** (secrets, layout). Never signed, never synced |
 | `kernel.peer.send(pub, frame, bytes?, { tid, live })` | Live frame to a peer (`live: true` = only an open session, never dial). `frame.t` must start with `"<name>."` · `peer.on(cb(from, frame, bytes))` · `peer.online(pub)` |
 | `kernel.post(path, text, to)` · `kernel.pushClaim(path, to)` | Signed post (+ live push); re-push my claim. `to` = `pub` or `{ pub, tid }` |
@@ -93,6 +98,14 @@ Default is **monitor**: allowed and recorded. Camera, location and microphone **
 | Read reach · Write reach | Path roots the app may touch (`*` everything, `@workspace` its own folder). Outside = `PermissionDenied`. A limited write reach also refuses path-less writes (config, trust links) |
 
 Records = writes, network, device and denials (who · what · path · ok). Reads are counted per session. Denied calls reject with `err.name === "PermissionDenied"` and the OS shows a notice — apps need no extra code.
+
+### Shared parts (caller identity, pass-through, roles, views, self-restraint)
+
+- **Caller identity**: the gate stamps unforgeable `ctx = { caller, key, chain, callId, role, kernel }` on every app-to-app call and strips any caller-supplied `_caller`/`_ctx`. Call cycles and depth ≥ 16 are rejected.
+- **No added power by passing through**: while B serves A (or renders inside A via `kernel.view`), sensitive capabilities (`camera`, `geo`, `mic`, `key`, `bond`, `outer`, `hw`, `clip`, `ties`, `write`, `net`, reach-limited reads/writes, civic speak/voice) require both A and B to allow them, or a user-approved revocable expiring edge (`A` via `B` for capability, 14 days by default, stored in `pol.edges` and shown in **Access**). Use `ctx.kernel` inside async `svc` handlers for exact per-call attribution; unattributed sensitive calls while B is actively serving default safely to checking all active callers. B's own background work when idle is unaffected.
+- **Roles & contracts**: contracts live as signed JSON at `/hub/contract/<role>/v<major>` (`v: "eus.contract/1"`, `methods`, `events`, `view: { in, out }`). Providers declare `meta.provides: [{ role, v, minor?, view?, methods? }]` (or `"map@1"`). User defaults live in `desk.roles` (`parts.contract` · `parts.providers` · `parts.defaults` · `parts.setDefault` · `parts.resolve`). Role calls dispatch by full signed path, not leaf name.
+- **Embedded views**: `kernel.view(el, { role | path, props })` mounts an OS-owned opaque iframe clipped inside `el` (`overflow: hidden; contain: strict`), below all OS sheets. Only contract-checked, host-stamped messages cross via `handle.send`/`on` and `kernel.viewHost.send`/`on` (`target.view`).
+- **Self-restraint**: signed `meta.limits` (`"none"` or `{ deny: [...], reach?: { read, write } }`) is an immutable ceiling no policy or edge can exceed. `kernel.drop([...])` drops power until restart. `kernel.compartment(el, { html | src })` runs untrusted content with zero kernel power and `connect-src 'none'`.
 
 ### Identity file
 

@@ -13,21 +13,31 @@
   const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", bond: "ask", outer: "ask", hw: "ask", clip: "ask", ties: "ask", reach: null, record: true };
   const ASK = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"]);
   const SWITCH = new Set(["write", "net"]);
-  const LABEL = { civic: "Speak outside its own place", write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach" };
+  const PASS_SENSITIVE = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "write", "net"]);
+  const ALL_LIMIT_CAPS = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "civic", "parts", "view", "read"]);
+  const DROPPABLE = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "civic", "read", "parts", "view", "local"]);
+  const EDGE_DAYS = 14;
+  const EDGE_MAX = 64;
+  const MAX_CALL_DEPTH = 16;
+  const LABEL = { civic: "Speak outside its own place", write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach", parts: "Shared parts", view: "Embedded view", compartment: "Zero-power compartment", read: "Read data", local: "Local storage" };
   const NEED = { camera: "use the camera", ties: "change who is in your circles and what they may exchange with you", clip: "read what you copied", geo: "use your location", mic: "use the microphone",
     key: "sign keys and holdings as you — machines that trust you will act on them",
     bond: "use your bonds to send TP or sign lines as you",
     outer: "make outer keys and sign plain text with them",
     hw: "use devices you lent to apps in Port (Bluetooth, radio, serial)",
+    write: "write signed data with your key",
+    net: "reach the network and peers",
+    civic: "speak outside its own place",
+    reach: "touch data outside its reach",
     kiosk: "hide the multitask button. Kiosk stays on either way — you can turn it off in Services" };
   /** Shell-only calls: an app must never grant itself a stance. */
   const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
-  const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system"]);
+  const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
   /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
   const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
@@ -70,7 +80,7 @@
     let s = S.get(k);
     if (!s) {
       s = { pol: new Map(), rec: new Map(), reads: new Map(), dirty: new Set(), flushT: 0, asking: new Map(), noticed: new Map(),
-        geo: new Set(), mic: "" };
+        geo: new Set(), mic: "", activeCalls: new Map(), callSeq: 0, svcOwners: new Map(), limitsCache: new Map(), edgeNo: new Map(), guestDrops: new Map() };
       S.set(k, s);
     }
     return s;
@@ -171,6 +181,7 @@
       if (c === "record") p.record = !!v;
       else if (c === "reach") p.reach = normReach(v);
       else if (c === "realms") p.realms = normRealms(v);
+      else if (c === "edges") p.edges = normEdges(v);
       else if (SWITCH.has(c) && (v === "allow" || v === "deny")) p[c] = v;
       else if (ASK.has(c) && (v === "ask" || v === "allow" || v === "deny")) p[c] = v;
     }
@@ -311,6 +322,364 @@
     s.asking.set(busy, p); return p;
   }
 
+  // ---- self-restraint (signed meta.limits & runtime drop) -----------------------------------
+  function normReachStrict(v) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    const list = (x) => (Array.isArray(x) ? x.map((e) => String(e || "").trim().replace(/^\/+/, "")).filter(Boolean) : null);
+    const read = Array.isArray(v.read) ? list(v.read) : null;
+    const write = Array.isArray(v.write) ? list(v.write) : null;
+    return read !== null || write !== null ? { read, write } : null;
+  }
+  function normLimits(raw) {
+    if (raw === "none" || (raw && typeof raw === "object" && raw.zero === true)) {
+      return { zero: true, deny: new Set(ALL_LIMIT_CAPS), reach: { read: [], write: [] } };
+    }
+    const deny = new Set();
+    let reach = null;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      if (Array.isArray(raw.deny)) {
+        for (const c of raw.deny) { const x = String(c || "").trim(); if (ALL_LIMIT_CAPS.has(x)) deny.add(x); }
+      }
+      for (const [c, v] of Object.entries(raw)) {
+        if (ALL_LIMIT_CAPS.has(c) && (v === false || v === "deny")) deny.add(c);
+      }
+      if (raw.reach && typeof raw.reach === "object") reach = normReachStrict(raw.reach);
+    }
+    return { zero: false, deny, reach };
+  }
+  async function limitsFor(k, app) {
+    const segs = toSegs(app && app.path ? app.path : app);
+    const key = keyOf(segs);
+    const s = st(k);
+    let meta = null;
+    try {
+      if (k && k.db && typeof k.db.meta === "function") meta = await k.db.meta(segs).catch(() => null);
+    } catch {}
+    const tag = key + "|" + ((app && app.hash) || "") + "|" + (meta && meta.limits ? JSON.stringify(meta.limits) : "");
+    const hit = s.limitsCache.get(key);
+    if (hit && hit.tag === tag) return hit.val;
+    const val = normLimits(meta && meta.limits);
+    s.limitsCache.set(key, { tag, val });
+    return val;
+  }
+  function setGuestDrop(k, appPath, spec) {
+    const key = keyOf(appPath);
+    const s = st(k);
+    let rec = s.guestDrops.get(key);
+    if (!rec) { rec = { dropped: new Set(), reaches: [] }; s.guestDrops.set(key, rec); }
+    const list = Array.isArray(spec) ? spec : (typeof spec === "string" ? [spec] : (spec && Array.isArray(spec.caps) ? spec.caps : []));
+    for (const raw of list) {
+      const c = String(raw || "").trim();
+      if (c === "*" || c === "all") { for (const x of DROPPABLE) rec.dropped.add(x); }
+      else if (DROPPABLE.has(c)) rec.dropped.add(c);
+    }
+    if (spec && typeof spec === "object" && !Array.isArray(spec) && spec.reach) {
+      const r = normReachStrict(spec.reach);
+      if (r) rec.reaches.push(r);
+    }
+    for (const c of ["geo", "mic"]) if (rec.dropped.has(c)) release(k, toSegs(appPath), c).catch(() => {});
+    return { dropped: [...rec.dropped], reaches: rec.reaches.slice() };
+  }
+  function clearGuestDrop(k, appPath) { st(k).guestDrops.delete(keyOf(appPath)); }
+  function guestDropped(k, appPath) { return st(k).guestDrops.get(keyOf(appPath)) || null; }
+
+  // ---- pass-through edges ("A uses B for X", revocable & expiring, stored in pol.edges) -----
+  function normEdges(v) {
+    const now = Date.now();
+    const out = [];
+    const seen = new Set();
+    for (const r of Array.isArray(v) ? v : []) {
+      const to = keyOf(r && r.to);
+      const cap = String((r && r.cap) || "").trim();
+      const until = Number(r && r.until) || 0;
+      if (!to || !cap || until <= now) continue;
+      if (!PASS_SENSITIVE.has(cap) && cap !== "civic" && cap !== "reach" && cap !== "read") continue;
+      const k = to + "\n" + cap;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ to, cap, until });
+    }
+    return out.slice(-EDGE_MAX);
+  }
+  function hasEdge(pol, toKey, cap) {
+    const now = Date.now();
+    for (const e of Array.isArray(pol && pol.edges) ? pol.edges : []) {
+      if (e && e.to === toKey && e.cap === cap && Number(e.until) > now) return true;
+    }
+    return false;
+  }
+  async function grantEdge(k, fromPath, toPath, cap, ttlMs) {
+    const from = toSegs(fromPath);
+    const toKey = keyOf(toPath);
+    const c = String(cap || "").trim();
+    if (!from.length || !toKey || (!PASS_SENSITIVE.has(c) && c !== "civic" && c !== "reach" && c !== "read")) {
+      throw new Error("invalid edge grant");
+    }
+    const ms = Math.max(1000, Math.min(90 * 864e5, Number(ttlMs) || EDGE_DAYS * 864e5));
+    const pol = await policy(k, from);
+    const list = normEdges(pol.edges).filter((e) => !(e.to === toKey && e.cap === c));
+    list.push({ to: toKey, cap: c, until: Date.now() + ms });
+    await setPolicy(k, from, { edges: list });
+    return { from: keyOf(from), to: toKey, cap: c, until: list[list.length - 1].until };
+  }
+  async function revokeEdge(k, fromPath, toPath, cap) {
+    const from = toSegs(fromPath);
+    const toKey = toPath ? keyOf(toPath) : "";
+    const c = cap ? String(cap).trim() : "";
+    const pol = await policy(k, from);
+    const next = normEdges(pol.edges).filter((e) => {
+      if (toKey && e.to !== toKey) return true;
+      if (c && e.cap !== c) return true;
+      return false;
+    });
+    await setPolicy(k, from, { edges: next });
+    return next;
+  }
+  async function edges(k, fromPath) {
+    const pol = await policy(k, fromPath);
+    return normEdges(pol.edges);
+  }
+
+  // ---- caller identity & active served-call attribution -------------------------------------
+  function makeAppInfo(p) {
+    if (p && typeof p === "object" && Array.isArray(p.path)) {
+      const segs = toSegs(p.path);
+      return { path: segs, name: p.name || nameOf(segs), key: keyOf(segs), hash: p.hash || "" };
+    }
+    const segs = toSegs(p);
+    return { path: segs, name: nameOf(segs), key: keyOf(segs), hash: "" };
+  }
+  function registerSvcOwner(k, ns, appPath) {
+    const name = String(ns || "").trim();
+    if (!name || OS_NS.has(name)) return;
+    st(k).svcOwners.set(name, makeAppInfo(appPath));
+  }
+  function unregisterSvcOwner(k, ns, appPath) {
+    const name = String(ns || "").trim();
+    const s = st(k);
+    const cur = s.svcOwners.get(name);
+    if (!cur) return;
+    if (!appPath || cur.key === keyOf(appPath)) s.svcOwners.delete(name);
+  }
+  function svcOwner(k, ns) { return st(k).svcOwners.get(String(ns || "").trim()) || null; }
+
+  function beginServe(k, callee, caller, parentChain, role) {
+    const s = st(k);
+    const calleeApp = makeAppInfo(callee);
+    const callerApp = makeAppInfo(caller);
+    const chain = [];
+    const seen = new Set();
+    for (const x of Array.isArray(parentChain) ? parentChain : []) {
+      const info = makeAppInfo(x);
+      if (info.key && !seen.has(info.key)) { seen.add(info.key); chain.push(info); }
+    }
+    if (callerApp.key && !seen.has(callerApp.key)) { seen.add(callerApp.key); chain.push(callerApp); }
+    if (chain.length >= MAX_CALL_DEPTH) throw new Error("call depth limit exceeded");
+    if (chain.some((x) => x.key === calleeApp.key)) throw new Error("call cycle: /" + calleeApp.key);
+    const callId = "c" + (++s.callSeq);
+    let m = s.activeCalls.get(calleeApp.key);
+    if (!m) { m = new Map(); s.activeCalls.set(calleeApp.key, m); }
+    const frame = { callId, caller: callerApp, callee: calleeApp, chain, role: role ? String(role) : null, startedAt: Date.now() };
+    m.set(callId, frame);
+    const ctx = Object.freeze({
+      caller: callerApp.path.slice(),
+      key: callerApp.key,
+      chain: chain.map((x) => x.path.slice()),
+      callId,
+      role: frame.role,
+    });
+    return { callId, ctx, frame };
+  }
+  function endServe(k, callee, callId) {
+    const s = st(k);
+    const key = typeof callee === "string" && !callee.includes("\n") && callee.includes("/") ? callee : keyOf(callee && callee.path ? callee.path : callee);
+    const m = s.activeCalls.get(key);
+    if (!m) return;
+    m.delete(callId);
+    if (!m.size) s.activeCalls.delete(key);
+  }
+  function activeCallsFor(k, callee) {
+    const key = keyOf(callee && callee.path ? callee.path : callee);
+    const m = st(k).activeCalls.get(key);
+    return m ? [...m.values()] : [];
+  }
+  /** Resolve which upstream caller frames an execution by `app` belongs to.
+   *  - If `meta.forCall` matches a valid active call on `app`, exact attribution to that call.
+   *  - Else if `app` has ANY active served call(s), fail-safe attribution to ALL active calls
+   *    (an async callee cannot escape pass-through checks by dropping `ctx.kernel` or using setTimeout).
+   *  - Embedded view frames also carry `meta.hostChain` (the embedding app chain). */
+  function resolveServing(k, app, meta) {
+    const out = [];
+    const m = st(k).activeCalls.get(app.key);
+    if (meta && meta.forCall && m && m.has(meta.forCall)) {
+      out.push(m.get(meta.forCall));
+    } else if (m && m.size) {
+      for (const cf of m.values()) out.push(cf);
+    }
+    if (meta && Array.isArray(meta.hostChain) && meta.hostChain.length) {
+      const hc = meta.hostChain.map(makeAppInfo);
+      out.push({ callId: "view", caller: hc[hc.length - 1], callee: app, chain: hc, role: meta.viewRole || null });
+    }
+    return out;
+  }
+  function uniqueCallers(serving, selfKey) {
+    const map = new Map();
+    for (const cf of serving) {
+      for (const x of cf.chain || []) {
+        if (x && x.key && x.key !== selfKey && !map.has(x.key)) map.set(x.key, x);
+      }
+    }
+    return [...map.values()];
+  }
+  function stripSpoofedCaller(params) {
+    if (!params || typeof params !== "object" || Array.isArray(params) || ArrayBuffer.isView(params)) return params;
+    if (!("_caller" in params) && !("_ctx" in params)) return params;
+    const out = Object.assign({}, params);
+    delete out._caller;
+    delete out._ctx;
+    return out;
+  }
+
+  async function edgeConsent(k, callerApp, calleeApp, cap) {
+    const s = st(k);
+    const noKey = callerApp.key + "\n" + calleeApp.key + "\n" + cap;
+    if ((s.edgeNo.get(noKey) || 0) > Date.now()) return false;
+    const askKey = "edge:" + noKey;
+    if (s.asking.has(askKey)) return s.asking.get(askKey);
+    if (!s.pendingAsks) s.pendingAsks = new Map();
+    const id = callerApp.key.replace(/\//g, "-") + "--" + calleeApp.key.replace(/\//g, "-") + "-" + cap;
+    let extResolve = null;
+    const extPromise = new Promise((res) => { extResolve = res; });
+    const need = NEED[cap] || LABEL[cap] || cap;
+    const promptText = "“" + callerApp.name + "” (via “" + calleeApp.name + "”) wants to " + need + ".";
+    s.pendingAsks.set(id, {
+      id, app: callerApp.path.slice(), via: calleeApp.path.slice(), name: callerApp.name, viaName: calleeApp.name,
+      cap, kind: "edge", label: LABEL[cap] || cap, need: promptText, ts: Date.now(), resolve: extResolve,
+    });
+    if (k.emit) k.emit("gate.ask", { id, app: callerApp.path.slice(), via: calleeApp.path.slice(), cap, kind: "edge", open: true });
+    const p = (async () => {
+      const ui = window.LT && LT.ui;
+      const uiPromise = ui && typeof ui.choice === "function"
+        ? ui.choice(promptText, [
+          { id: "edge", label: say3("Allow (" + EDGE_DAYS + " days)", "允許（" + EDGE_DAYS + " 天）", "允许（" + EDGE_DAYS + " 天）") },
+          { id: "once", label: say3("This once", "這一次", "这一次") },
+          { id: "deny", label: say3("Don't allow", "不要", "不要") },
+        ])
+        : Promise.resolve(false);
+      const pick = await Promise.race([uiPromise, extPromise]);
+      if (pick == null) return null;
+      if (pick === "edge" || pick === "allow" || pick === true || pick === 0) {
+        await grantEdge(k, callerApp.path, calleeApp.path, cap);
+        return true;
+      }
+      if (pick === "once" || pick === 1) return true;
+      s.edgeNo.set(noKey, Date.now() + NO_MS);
+      return false;
+    })().finally(() => {
+      s.asking.delete(askKey);
+      if (s.pendingAsks) s.pendingAsks.delete(id);
+      if (k.emit) k.emit("gate.ask", { id, app: callerApp.path.slice(), via: calleeApp.path.slice(), cap, kind: "edge", open: false });
+    });
+    s.asking.set(askKey, p);
+    return p;
+  }
+
+  function reachSetCheck(k, appPath, reachList, segs, mode) {
+    for (const r of reachList) {
+      if (!r) continue;
+      const roots = reachRoots(k, appPath, r[mode]);
+      if (roots && !inRoots(segs, roots)) return false;
+    }
+    return true;
+  }
+  function reachSetBlocksPathlessWrite(k, appPath, reachList) {
+    for (const r of reachList) {
+      if (!r) continue;
+      const roots = reachRoots(k, appPath, r.write);
+      if (roots) return true;
+    }
+    return false;
+  }
+
+  async function checkPassThrough(k, calleeApp, serving, cap, mode, at, op, args, civic, label) {
+    const callers = uniqueCallers(serving, calleeApp.key);
+    if (!callers.length) return;
+    for (const X of callers) {
+      const xPol = await policy(k, X.path);
+      await loadRecords(k, X.path);
+      const xLimits = await limitsFor(k, X);
+      const xDrop = guestDropped(k, X.path);
+
+      // 1. Caller's self-restraint (meta.limits & runtime drop) can NEVER be exceeded via another app!
+      if (xLimits.zero || xLimits.deny.has(cap) || (xDrop && xDrop.dropped.has(cap))) {
+        record(k, X, xPol, { op: label, cap, via: calleeApp.key, at, ok: false, err: "self-limited via " + calleeApp.name });
+        throw denied(cap);
+      }
+
+      // 2. Reach-limited reads/writes on caller
+      if (mode) {
+        const xReaches = [xPol.reach, xLimits.reach, ...(xDrop ? xDrop.reaches : [])].filter(Boolean);
+        if (xReaches.length) {
+          const out = at ? !reachSetCheck(k, X.path, xReaches, toSegs(at), mode)
+            : mode === "write" && reachSetBlocksPathlessWrite(k, X.path, xReaches) && !reachExempt(k, op, args);
+          if (out) {
+            // Limits/drop reach cannot be bypassed by an edge; user policy reach can be allowed by edge.
+            const limitBlocked = (xLimits.reach && (at ? !reachSetCheck(k, X.path, [xLimits.reach], toSegs(at), mode) : mode === "write" && reachSetBlocksPathlessWrite(k, X.path, [xLimits.reach])))
+              || (xDrop && xDrop.reaches.length && (at ? !reachSetCheck(k, X.path, xDrop.reaches, toSegs(at), mode) : mode === "write" && reachSetBlocksPathlessWrite(k, X.path, xDrop.reaches)));
+            if (limitBlocked || (!hasEdge(xPol, calleeApp.key, "reach") && !hasEdge(xPol, calleeApp.key, mode))) {
+              record(k, X, xPol, { op: label, cap: "reach", via: calleeApp.key, at, ok: false, err: "outside caller " + mode + " reach" });
+              throw denied("reach");
+            }
+          }
+        }
+      }
+
+      // 3. Civic speak / voice on caller
+      if (civic) {
+        if (xLimits.deny.has("civic") || (xDrop && xDrop.dropped.has("civic"))) {
+          record(k, X, xPol, { op: label, cap: "civic", via: calleeApp.key, at, ok: false, err: "self-limited" });
+          throw denied("civic");
+        }
+        if (civic.kind === "raw") {
+          record(k, X, xPol, { op: label, cap: "civic", via: calleeApp.key, at, ok: false, err: "raw civic via " + calleeApp.name });
+          throw denied("civic");
+        }
+        if (civic.kind === "voice") {
+          // Never allow silent voting through another app! Always ask for X (via B).
+          const xNamed = Object.assign({}, X, { name: X.name + " (via " + calleeApp.name + ")" });
+          const yes = await civicOk(k, xNamed, xPol, civic).catch((e) => (e && e.kind === "civic" ? false : Promise.reject(e)));
+          if (!yes) {
+            record(k, X, xPol, { op: label, cap: "civic", via: calleeApp.key, at, ok: false, err: "voice via " + calleeApp.name });
+            throw denied("civic");
+          }
+        } else if (!hasEdge(xPol, calleeApp.key, "civic")) {
+          const xNamed = Object.assign({}, X, { name: X.name + " (via " + calleeApp.name + ")" });
+          const yes = await civicOk(k, xNamed, xPol, civic).catch((e) => (e && e.kind === "civic" ? false : Promise.reject(e)));
+          if (!yes) {
+            record(k, X, xPol, { op: label, cap: "civic", via: calleeApp.key, at, ok: false, err: "speak via " + calleeApp.name });
+            throw denied("civic");
+          }
+        }
+      }
+
+      // 4. Sensitive capability intersection (both A and B must have it, or an active edge "A uses B for cap")
+      if (PASS_SENSITIVE.has(cap)) {
+        const callerHas = SWITCH.has(cap) ? xPol[cap] !== "deny" : xPol[cap] === "allow";
+        if (callerHas || hasEdge(xPol, calleeApp.key, cap)) continue;
+        if (xPol[cap] === "deny") {
+          record(k, X, xPol, { op: label, cap, via: calleeApp.key, at, ok: false, err: "denied on caller" });
+          throw denied(cap);
+        }
+        // Caller policy is "ask": ask user for an explicit edge "X (via B) wants cap" (or refuse if no UI/dismissed)
+        const ok = await edgeConsent(k, X, calleeApp, cap);
+        if (!ok) {
+          record(k, X, xPol, { op: label, cap, via: calleeApp.key, at, ok: false, err: ok === null ? "dismissed" : "edge denied" });
+          throw denied(cap);
+        }
+      }
+    }
+  }
+
   // ---- reach ---------------------------------------------------------------------------------
   function normReach(v) {
     if (!v || typeof v !== "object") return null;
@@ -442,7 +811,7 @@
     if (keyOf(path) !== app.key) throw new Error(op + " is limited to the app's own path /" + app.key);
   }
 
-  function resolveOp(k, app, pol, op, args) {
+  function resolveOp(k, app, pol, op, args, serving) {
     if (op === "call") {
       const ref = String(args[0] || "").trim();
       if (ref === "app.ask") {
@@ -454,9 +823,18 @@
       const nsName = nsDot < 0 ? "" : ref.slice(0, nsDot);
       if (nsName && nsName !== "svc" && serviceNamespaces(k).has(nsName)) {
         if (!ownNodeApp(k, app.path)) throw new Error(nsName + " is limited to this node's apps and agents");
-        const params = args[1] == null ? undefined : args[1];
+        const params = stripSpoofedCaller(args[1] == null ? undefined : args[1]);
         const method = ref.slice(nsName.length + 1);
         const cap = k._methodReadOnly(nsName, method) ? "read" : "write";
+        const owner = svcOwner(k, nsName);
+        if (owner) {
+          const parentChain = serving && serving.length ? uniqueCallers(serving, app.key) : [];
+          return { cap, isAppCall: true, run: async () => {
+            const { callId, ctx } = beginServe(k, owner, app, parentChain, null);
+            try { return await k.call(ref, params, { _ctx: ctx }); }
+            finally { endServe(k, owner.key, callId); }
+          } };
+        }
         return { cap, run: () => k.call(ref, params) };
       }
       if (ref.startsWith("svc.")) {
@@ -494,6 +872,9 @@
         if (cam) {
           return { cap: "mic", run: async () => {
             if (cam(p)) {
+              if (serving && serving.length) {
+                await checkPassThrough(k, app, serving, "camera", "", "", ref, args, null, ref);
+              }
               const ok = await allowed(k, app, pol, "camera");
               record(k, app, pol, { op: ref, cap: "camera", ok: !!ok, err: ok ? undefined : "denied" });
               if (!ok) { if (ok === false) notice(k, app, "camera"); throw denied("camera"); }
@@ -514,6 +895,13 @@
       if (ref.startsWith("mi.")) {
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o == null ? {} : { id: o }), { by: app.path.slice() });
+      }
+      if (ref.startsWith("parts.")) {
+        const o = Array.isArray(params) ? params[0] : params;
+        const clean = o && typeof o === "object" && !Array.isArray(o) ? Object.assign({}, o) : {};
+        clean._by = app.path.slice();
+        clean._chain = serving && serving.length ? uniqueCallers(serving, app.key).map((x) => x.path.slice()) : [];
+        params = clean;
       }
       if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
@@ -548,6 +936,24 @@
           }
           return k.call(ref, params);
         } };
+      }
+      // App-to-app call to a guest-published namespace: stamp unforgeable caller & chain,
+      // overwrite any spoofed _caller/_ctx, and bracket active served-call attribution.
+      if (nsName && !OS_NS.has(nsName)) {
+        const owner = svcOwner(k, nsName);
+        if (owner) {
+          const cleanParams = stripSpoofedCaller(params);
+          const parentChain = serving && serving.length ? uniqueCallers(serving, app.key) : [];
+          return {
+            cap: callCap(k, ref, args[1]),
+            isAppCall: true,
+            run: async () => {
+              const { callId, ctx } = beginServe(k, owner, app, parentChain, null);
+              try { return await k.call(ref, cleanParams, { _ctx: ctx }); }
+              finally { endServe(k, owner.key, callId); }
+            },
+          };
+        }
       }
       return { cap: callCap(k, ref, args[1]), run: () => k.call(ref, params) };
     }
@@ -649,13 +1055,16 @@
   function pendingAsks(k) {
     const s = st(k);
     if (!s.pendingAsks) return [];
-    return [...s.pendingAsks.values()].map(({ id, app, name, cap, label, need, ts }) => ({ id, app: app.slice(), name, cap, label, need, ts }));
+    return [...s.pendingAsks.values()].map(({ id, app, via, name, viaName, cap, kind, label, need, ts }) => ({
+      id, app: app.slice(), via: via ? via.slice() : undefined, name, viaName, cap, kind, label, need, ts,
+    }));
   }
   async function resolveAsk(k, id, allow) {
     const s = st(k);
     const rec = s.pendingAsks && s.pendingAsks.get(String(id || ""));
     if (!rec) return false;
-    rec.resolve(allow === "here" ? "here" : allow ? "allow" : "deny");
+    const v = (allow === "here" || allow === "edge" || allow === "once") ? allow : (allow ? "allow" : "deny");
+    rec.resolve(v);
     return true;
   }
   async function hideFabAllowed(k, app) {
@@ -688,40 +1097,82 @@
   }
 
   /** One guest request. app = { path, name, key } from the frame that sent it. */
-  async function exec(k, app, op, args) {
+  async function exec(k, app, op, args, meta) {
+    if ((app && app.zeroPower) || (meta && meta.zeroPower)) {
+      throw denied("compartment");
+    }
     await refreshSvc(k);
     const a = Array.isArray(args) ? args : [];
     const pol = await policy(k, app.path);
     await loadRecords(k, app.path);
-    const resolved = resolveOp(k, app, pol, String(op || ""), a);
+    const limits = await limitsFor(k, app);
+    const gDrop = guestDropped(k, app.path);
+    const mDrop = meta && meta.dropped instanceof Set ? meta.dropped : null;
+    const isDropped = (c) => !!(limits.zero || limits.deny.has(c) || (mDrop && mDrop.has(c)) || (gDrop && gDrop.dropped.has(c)));
+
+    const serving = resolveServing(k, app, meta);
+    const resolved = resolveOp(k, app, pol, String(op || ""), a, serving);
     const run = resolved.run;
     let cap = resolved.cap;
     if (!run) throw new Error("not available to apps: " + op);
     if (typeof resolved.capAsync === "function") cap = await resolved.capAsync();
     if (tiesPath(k, String(op || ""), a)) cap = "ties";
     const label = op === "call" ? String(a[0] || "") : String(op);
+    const at = pathHint(op, a);
+
+    // Self-restraint hard ceilings (signed meta.limits & runtime kernel.drop): never overridable.
+    if (isDropped(cap) || (resolved.isAppCall && isDropped("parts"))) {
+      const blockedCap = (resolved.isAppCall && isDropped("parts")) ? "parts" : cap;
+      record(k, app, pol, { op: label, cap: blockedCap, at, ok: false, err: "self-limited" });
+      throw denied(blockedCap);
+    }
     const mode = cap === "read" ? "read" : cap === "write" || cap === "ties" ? "write" : "";
-    if (mode && pol.reach) {
-      const at = pathHint(op, a);
-      const out = at ? !reachCheck(k, app.path, pol, toSegs(at), mode)
-        : mode === "write" && !!reachRoots(k, app.path, pol.reach.write) && !reachExempt(k, op, a);
+    const reaches = [
+      pol.reach,
+      limits.reach,
+      ...(meta && Array.isArray(meta.droppedReaches) ? meta.droppedReaches : []),
+      ...(gDrop ? gDrop.reaches : []),
+    ].filter(Boolean);
+    if (mode && reaches.length) {
+      const out = at ? !reachSetCheck(k, app.path, reaches, toSegs(at), mode)
+        : mode === "write" && reachSetBlocksPathlessWrite(k, app.path, reaches) && !reachExempt(k, op, a);
       if (out) {
         notice(k, app, "reach");
         record(k, app, pol, { op: label, cap: "reach", at, ok: false, err: "outside " + mode + " reach" });
         throw denied("reach");
       }
     }
-    const civic = civicOf(k, String(op || ""), a);
+    // Looking at votes and fetching them is open; only speaking and writing are guarded.
+    const looks = cap === "read" || (op === "call" && /^net\.(need|clearNeed)$/.test(String(a[0] || "")));
+    const civic = looks ? null : civicOf(k, String(op || ""), a);
     if (civic) {
-      let yes = false, why = "denied";
-      try { yes = await civicOk(k, app, pol, civic); if (yes === null) why = "dismissed"; } catch (e) { if (e.kind !== "civic") throw e; }
-      if (!yes) { record(k, app, pol, { op: label, cap: "civic", at: civic.at[0] ? "/" + civic.at[0].join("/") : "", ok: false, err: why }); throw denied("civic"); }
+      if (isDropped("civic")) {
+        record(k, app, pol, { op: label, cap: "civic", at: civic.at[0] ? "/" + civic.at[0].join("/") : "", ok: false, err: "self-limited" });
+        throw denied("civic");
+      }
+      if (serving.length) {
+        // When serving another app, check & prompt the calling app(s) first so the prompt names who asked!
+        await checkPassThrough(k, app, serving, cap, mode, at, op, a, civic, label);
+      } else {
+        let yes = false, why = "denied";
+        try { yes = await civicOk(k, app, pol, civic); if (yes === null) why = "dismissed"; } catch (e) { if (e.kind !== "civic") throw e; }
+        if (!yes) { record(k, app, pol, { op: label, cap: "civic", at: civic.at[0] ? "/" + civic.at[0].join("/") : "", ok: false, err: why }); throw denied("civic"); }
+      }
+    }
+    // Check callee's own hard denial before prompting caller; then check pass-through intersection!
+    if ((SWITCH.has(cap) && pol[cap] === "deny") || (ASK.has(cap) && pol[cap] === "deny")) {
+      notice(k, app, cap);
+      record(k, app, pol, { op: label, cap, at, ok: false, err: "denied" });
+      throw denied(cap);
+    }
+    if (serving.length && !civic) {
+      await checkPassThrough(k, app, serving, cap, mode, at, op, a, null, label);
     }
     const ok = await allowed(k, app, pol, cap);
     if (!ok) {
       // null = the user closed the sheet: policy stays Ask, so no "is off" notice.
       if (ok === false) notice(k, app, cap);
-      record(k, app, pol, { op: label, cap, at: pathHint(op, a), ok: false, err: ok === null ? "dismissed" : "denied" });
+      record(k, app, pol, { op: label, cap, at, ok: false, err: ok === null ? "dismissed" : "denied" });
       throw denied(cap);
     }
     if (!RECORDED.has(cap)) {
@@ -731,10 +1182,10 @@
     }
     try {
       const v = await run();
-      record(k, app, pol, { op: label, cap, at: pathHint(op, a), ok: true });
+      record(k, app, pol, { op: label, cap, at, ok: true });
       return v;
     } catch (e) {
-      record(k, app, pol, { op: label, cap, at: pathHint(op, a), ok: false, err: String((e && e.message) || e).slice(0, 160) });
+      record(k, app, pol, { op: label, cap, at, ok: false, err: String((e && e.message) || e).slice(0, 160) });
       throw e;
     }
   }
@@ -1175,6 +1626,7 @@
     const key = keyOf(segs);
     const name = nameOf(segs);
     const pol = await policy(k, segs);
+    const lim = await limitsFor(k, segs);
     await loadRecords(k, segs);
     return new Promise((resolve) => {
       const el = document.createElement("div");
@@ -1197,16 +1649,20 @@
       const paintCaps = () => {
         const p = cached(k, segs);
         capsEl.innerHTML = ["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"].map((c) => {
-          const why = c === "net" ? "<i>Internet and peers · applies next time the app opens</i>"
+          const locked = lim.zero || lim.deny.has(c);
+          const why = locked ? "<i>Self-limited in signed package</i>"
+            : c === "net" ? "<i>Internet and peers · applies next time the app opens</i>"
             : c === "write" ? "<i>Signed writes with your key</i>"
             : c === "key" ? "<i>Grants and holdings others' machines act on, with nobody there to ask</i>"
             : c === "bond" ? "<i>Send TP across your bonds or sign lines as you</i>"
             : c === "outer" ? "<i>Make outer keys and sign plain text with them</i>"
             : c === "hw" ? "<i>Only devices you lent to apps in Port</i>" : "";
-          const ctl = SWITCH.has(c)
-            ? `<input type="checkbox" data-cap="${c}"${p[c] !== "deny" ? " checked" : ""}>`
-            : `<select data-cap="${c}">${["ask", "allow", "deny"].map((v) =>
-                `<option value="${v}"${p[c] === v ? " selected" : ""}>${v === "ask" ? "Ask" : v === "allow" ? "Allow" : "Deny"}</option>`).join("")}</select>`;
+          const ctl = locked
+            ? `<span style="font-size:11px;color:var(--lt-muted,#5c6570)">Off</span>`
+            : SWITCH.has(c)
+              ? `<input type="checkbox" data-cap="${c}"${p[c] !== "deny" ? " checked" : ""}>`
+              : `<select data-cap="${c}">${["ask", "allow", "deny"].map((v) =>
+                  `<option value="${v}"${p[c] === v ? " selected" : ""}>${v === "ask" ? "Ask" : v === "allow" ? "Allow" : "Deny"}</option>`).join("")}</select>`;
           return `<div class="lt-gate-row"><div class="nm">${esc(LABEL[c])}${why}</div>${ctl}</div>`;
         }).join("") + ["read", "write"].map((m) => {
           const list = p.reach && Array.isArray(p.reach[m]) ? p.reach[m] : null;
@@ -1216,6 +1672,9 @@
         const own = normRealms(p.realms);
         if (own.length) capsEl.insertAdjacentHTML("beforeend", own.map((r, i) => `<div class="lt-gate-row"><div class="nm">/${esc(r.at.join("/"))}<i>${esc(LABEL.civic)} · ${Math.ceil((r.until - Date.now()) / 864e5)}d</i></div><button type="button" data-realm="${i}">×</button></div>`).join(""));
         for (const b of capsEl.querySelectorAll("[data-realm]")) b.onclick = async () => { own.splice(+b.dataset.realm, 1); await setPolicy(k, segs, { realms: own }); paintCaps(); };
+        const ed = normEdges(p.edges);
+        if (ed.length) capsEl.insertAdjacentHTML("beforeend", ed.map((e, i) => `<div class="lt-gate-row" data-edge-row="${i}"><div class="nm">Via /${esc(e.to)}<i>${esc(LABEL[e.cap] || e.cap)} · ${Math.max(1, Math.ceil((e.until - Date.now()) / 864e5))}d</i></div><button type="button" data-edge="${i}">×</button></div>`).join(""));
+        for (const b of capsEl.querySelectorAll("[data-edge]")) b.onclick = async () => { ed.splice(+b.dataset.edge, 1); await setPolicy(k, segs, { edges: ed }); paintCaps(); };
         for (const inp of capsEl.querySelectorAll("[data-cap]")) {
           inp.onchange = async () => {
             const c = inp.dataset.cap;
@@ -1279,6 +1738,10 @@
     Gate: {
       mount, exec, eventOk, policy, setPolicy, panel, clearRecords, records, forget, reachOk, release,
       pendingAsks, resolveAsk,
+      grantEdge, revokeEdge, edges, hasEdge, normEdges,
+      limitsFor, normLimits, setGuestDrop, clearGuestDrop, guestDropped,
+      registerSvcOwner, unregisterSvcOwner, svcOwner,
+      beginServe, endServe, activeCallsFor, resolveServing, checkPassThrough, stripSpoofedCaller,
       opNames: () => Object.keys(OPS),
       isOsNamespace: (ns) => OS_NS.has(String(ns || "")),
       isServiceProgram,
@@ -1290,6 +1753,7 @@
         return !!(btn && HOST_ONLY.has(String(btn.getAttribute("data-call") || "")));
       },
       DEFAULTS: Object.assign({}, DEFAULTS),
+      EDGE_DAYS,
     },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/gate.js", __lt_core_gate);

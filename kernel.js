@@ -94,6 +94,7 @@
       k._mountIdentity();
       if (!window.LT.Gate) throw new Error("core/gate.js missing — reload sys");
       window.LT.Gate.mount(k);
+      if (window.LT.Parts) window.LT.Parts.mount(k);
       if (!window.LT.Mi) throw new Error("core/mi.js missing — reload sys");
       await window.LT.Mi.mount(k);
       if (!window.LT.Topic) throw new Error("core/topic.js missing — reload sys");
@@ -241,10 +242,27 @@
         throw new Error("not available");
       const fn = api[method];
       if (typeof fn !== "function") throw new Error("unknown: " + ns + "." + method);
-      if (params == null) return fn.call(api);
-      if (typeof params !== "object") return fn.call(api, params);
-      if (Array.isArray(params)) return params.length ? fn.apply(api, params) : fn.call(api);
-      return fn.call(api, params);
+      const prevCtx = this._currentCallCtx;
+      if (opts && opts._ctx) this._currentCallCtx = opts._ctx;
+      const passCtx = !!(opts && opts._ctx && !window.LT.Gate.isOsNamespace(ns) && !api._ltSandbox);
+      try {
+        if (params == null) return passCtx ? fn.call(api, undefined, opts._ctx) : fn.call(api);
+        if (typeof params !== "object") return passCtx ? fn.call(api, params, opts._ctx) : fn.call(api, params);
+        if (Array.isArray(params)) {
+          if (passCtx) {
+            return params.length <= 1 ? fn.call(api, params[0], opts._ctx) : fn.apply(api, params.concat(opts._ctx));
+          }
+          return params.length ? fn.apply(api, params) : fn.call(api);
+        }
+        return passCtx ? fn.call(api, params, opts._ctx) : fn.call(api, params);
+      } finally {
+        this._currentCallCtx = prevCtx;
+      }
+    }
+    /** Use a versioned capability role (e.g. kernel.use("map", { v: 1 })). */
+    use(role, opts) {
+      if (!window.LT.Parts) throw new Error("core/parts.js missing — reload sys");
+      return window.LT.Parts.makeHandle(this, role, opts, null, []);
     }
     _mountDbSvc() {
       const db = this.db;

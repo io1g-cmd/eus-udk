@@ -15,7 +15,7 @@
   };
 
   const USER_ROOTS = [PATHS.HUB, PATHS.CONTACT, PATHS.PROFILE, PATHS.ACTIVITY, PATHS.STORE, PATHS.TOPIC, PATHS.KEY];
-  const DESK_PARTS = ["openwith", "install", "menuFolders"];
+  const DESK_PARTS = ["openwith", "install", "menuFolders", "roles"];
   const NET_PART_NAMES = ["selfMesh", "signal", "port", "caps", "greet", "carry"];
   const PROFILE_PART_NAMES = [...DESK_PARTS, "prefs"];
   const CONFIG_PART_NAMES = [...NET_PART_NAMES, ...PROFILE_PART_NAMES];
@@ -316,6 +316,7 @@
         ],
       },
       prefs: { pushProvider: null },
+      roles: {},
       openwith: {
         txt: opener("engine/editor"), md: opener("engine/editor"), json: opener("engine/editor"), js: opener("engine/editor"),
         css: opener("engine/editor"), html: opener("engine/editor"), py: opener("engine/editor"), sh: opener("engine/editor"), yml: opener("engine/editor"), yaml: opener("engine/editor"), ts: opener("engine/editor"),
@@ -383,7 +384,7 @@
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 214;
+  const BOOT_ABI = 215;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 

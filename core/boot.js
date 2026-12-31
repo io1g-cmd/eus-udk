@@ -5,7 +5,7 @@
   const RUNTIME_MODULES = [
     "sys/paths.js", "sys/theme.js", "sys/lang.js",
     "core/local.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/ui.js", "core/cli.js", "core/camera.js", "core/sign.js", "core/qr.js",
-    "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
+    "core/gate.js", "core/sandbox.js", "core/parts.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
     "net/native.js", "net/p2p.js", "net/greet.js", "net/pace.js", "net/live.js", "net/port.js", "kernel.js",
   ];
 
@@ -13,7 +13,7 @@
     "linetree.js", "vendor/leaflet.js", "sys/paths.js", "sys/theme.js", "sys/lang.js", "core/util.js", "core/ed25519.js", "core/identity.js",
     "core/store.js", "core/local.js", "core/ledger.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/boot.js", "core/vault.js", "core/restore.js",
     "core/wire.js", "core/ui.js", "core/cli.js", "core/camera.js", "core/sign.js", "core/qr.js",
-    "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
+    "core/gate.js", "core/sandbox.js", "core/parts.js", "core/mi.js", "core/topic.js", "core/media.js", "core/remote.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/outer-net.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/action.js", "core/sense.js", "core/about.js", "core/like.js", "core/devices.js", "core/mine.js", "core/mapkit.js", "core/place.js",
     "net/native.js", "net/p2p.js", "net/greet.js", "net/pace.js", "net/live.js", "net/port.js", "kernel.js",
   ];
   // Apps land on Start; modules are child program nodes (e.g. ConSense's Home/Setting) that are
@@ -97,6 +97,11 @@
     }
     if (window.LT.Rule && LT.Rule.SHIPPED_RULE && LT.Rule.SHIPPED_PATH) {
       await db.writeJSON(LT.Rule.SHIPPED_PATH, LT.Rule.SHIPPED_RULE, { kind: "rule", name: LT.Rule.SHIPPED_RULE.name, builtin: pageAbi }, seedOpts);
+    }
+    if (window.LT.Parts && LT.Parts.BUILT_IN_CONTRACTS && LT.Parts.contractPath) {
+      for (const c of Object.values(LT.Parts.BUILT_IN_CONTRACTS)) {
+        await db.writeJSON(LT.Parts.contractPath(c.role, c.major), c, { kind: "contract", name: c.role + "@" + c.major, builtin: pageAbi }, seedOpts);
+      }
     }
     const cat = await catalog();
     await db.writeText(abiPath, String(pageAbi), { kind: "sys-abi" }, seedOpts);
