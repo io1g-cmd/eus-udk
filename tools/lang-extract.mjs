@@ -224,12 +224,13 @@ const payload = { core, rest, pieces, unescaped, englishOnly, chineseOnly };
 if (outPath) writeFileSync(outPath, JSON.stringify({ core, rest }, null, 2));
 
 function packKeys(code) {
-  const p = join(root, "sys/lang", code + ".js");
+  const p = join(root, "sys/lang", code + ".json");
   if (!existsSync(p)) return new Set();
-  const src = readFileSync(p, "utf8");
-  const set = new Set();
-  for (const m of src.matchAll(/['"]((?:\\.|[^'"\\])+)['"]\s*:/g)) set.add(m[1]);
-  return set;
+  try {
+    const j = JSON.parse(readFileSync(p, "utf8"));
+    const map = (j && typeof j === "object" && j.strings && typeof j.strings === "object") ? j.strings : j;
+    return new Set(Object.keys(map || {}));
+  } catch { return new Set(); }
 }
 
 const allKeys = [...keys.keys()];

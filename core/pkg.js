@@ -26,7 +26,7 @@
     const sys = (window.LT && LT.PATHS && LT.PATHS.SYS_CODE) || ["hub", "sys"];
     return segs.length >= sys.length && sys.every((s, i) => segs[i] === s);
   };
-  const SKIP_TREE_DOT = new Set([".talk", ".rate", ".ask", ".round", ".settle"]);
+  const SKIP_TREE_DOT = new Set([".talk", ".rate", ".ask", ".round", ".settle", ".lang"]);
   const N = () => window.LT.Node;
   const nodeOf = (k, p) => N().nodeOf(k, p);
   const hubNames = (k, p) => N().hubNames(k, p);
@@ -180,41 +180,29 @@
     if (was && was.tree && !tree) {
       await k.port.clearNeed(base).catch(() => null);
       const keep = new Set((await filesOf(k, base, false)).files.map((f) => f.hash));
-      for (const f of (await filesOf(k, base, true)).files) if (!keep.has(f.hash)) await k.blobs.del(f.hash).catch(() => null);
+      const owners = await blobRefOwners(k, base.join("\n"));
+      for (const f of (await filesOf(k, base, true)).files) {
+        if (!keep.has(f.hash) && !owners.has(f.hash)) await k.blobs.del(f.hash).catch(() => null);
+      }
     }
-    const cur = await progress(k, base, { tree });
-    const pref = await wifiPref(k);
-    const force = spec.wifi === false || spec.wifiOnly === false;
-    await markKept(k, base, tree);
-    if (!force && !cur.complete && !wifiOk(cur.total, pref)) {
-      return Object.assign(cur, { blocked: "wifi" });
-    }
-    for (const e of cur.entries) await k.port.need(e.path, e.tree ? { subtree: true } : {});
-    return progress(k, base, { tree });
+    const r = await performAction(k, base, spec._action || "resume", { tree, wifi: spec.wifi, wifiOnly: spec.wifiOnly, by: spec.by });
+    const out = await progress(k, base, { tree });
+    if (r && r.blocked) return Object.assign(out, { blocked: r.blocked });
+    return out;
   }
-  async function pause(k, path) {
+  async function pause(k, path, opts) {
     const base = toSegs(path);
-    const cur = await progress(k, base);
-    if (k.port) for (const e of cur.entries) await k.port.clearNeed(e.path).catch(() => null);
+    await performAction(k, base, "pause", obj(opts));
     return progress(k, base);
   }
-  async function cancel(k, path) {
+  async function cancel(k, path, opts) {
     const base = toSegs(path);
-    await pause(k, base);
-    const tree = !!(await keptOf(k, base) || {}).tree;
-    for (const f of (await filesOf(k, base, tree)).files) {
-      if (!(await k.blobs.has(f.hash))) await k.blobs.clearPartial(f.hash).catch(() => null);
-    }
+    await performAction(k, base, "cancel", obj(opts));
     return progress(k, base);
   }
-  async function remove(k, path) {
+  async function remove(k, path, opts) {
     const base = toSegs(path);
-    await pause(k, base);
-    const tree = !!(await keptOf(k, base) || {}).tree;
-    for (const f of (await filesOf(k, base, tree)).files) await k.blobs.del(f.hash).catch(() => null);
-    const kept = obj(await k.local.get(KEPT).catch(() => null));
-    delete kept[base.join("\n")];
-    await k.local.set(KEPT, kept).catch(() => null);
+    await performAction(k, base, "remove", Object.assign({ keepStart: true }, obj(opts)));
     return progress(k, base);
   }
   async function storage(k) {
@@ -230,14 +218,14 @@
     return { items, wifiOnly: pref.on, wifiMin: pref.min, link: linkKind(), capacity: k.port && k.port.capacity ? k.port.capacity() : null };
   }
   async function setWifi(k, o) {
-    const cur = await wifiPref(k);
     const spec = obj(o);
-    const next = {
-      on: spec.on != null ? !!spec.on : cur.on,
-      min: Number(spec.min) > 0 ? Number(spec.min) : cur.min,
-    };
-    await k.local.set(WIFI, next);
-    return next;
+    const cur = await loadSettings(k);
+    const next = await pkgSettings(k, {
+      metered: spec.on != null ? (spec.on ? "wifi-only" : "allow") : cur.metered,
+      wifiMinBytes: Number(spec.min) > 0 ? Number(spec.min) : cur.wifiMinBytes,
+      by: spec.by,
+    });
+    return { on: next.metered !== "allow", min: next.wifiMinBytes };
   }
   async function usage(k) { return obj(await k.local.get(USAGE).catch(() => null)); }
   async function history(k) { return obj(await k.local.get(HISTORY).catch(() => null)); }
@@ -438,6 +426,25 @@
   const UP_POLICY = ["pkg", "updatePolicy"];
   const BAD = ["pkg", "bad"];
   const SKIP = ["pkg", "skip"];
+  const SETTINGS_KEY = ["pkg", "settings"];
+  const ACTIVITY_KEY = ["pkg", "activity"];
+  const INFLIGHT_KEY = ["pkg", "inflight"];
+  const PAUSED_KEY = ["pkg", "paused"];
+  const ACTIVITY_MAX = 200;
+  const STATUS_THROTTLE_MS = 120;
+  const DEFAULT_SETTINGS = Object.freeze({
+    downCapBps: 0,
+    upCapBps: 0,
+    maxConcurrent: 3,
+    sources: { peer: true, ipfs: true, http: true, native: true },
+    sourceOrder: ["peer", "http", "ipfs", "native"],
+    allowedHours: null,
+    metered: "wifi-only",
+    wifiMinBytes: WIFI_MIN,
+    diskBudgetBytes: 0,
+    keepOld: 2,
+  });
+  const EXTRA_SOURCES = new Map(); // sourceId -> { list, status?, plan?, act? }
   const unref = (t) => { if (t && typeof t.unref === "function") t.unref(); return t; };
   const SENSITIVE_META_CAPS = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "write", "net", "civic"]);
   const DEFAULT_UP_CFG = {
@@ -459,6 +466,13 @@
         upPolicy: null, upPolicyLoading: null,
         bad: null, badLoading: null,
         skip: null, skipLoading: null,
+        settings: null, settingsLoading: null,
+        activity: null, activityLoading: null,
+        paused: null, pausedLoading: null,
+        locks: new Map(),     // pathKey -> Promise tail (per-path mutex)
+        statusDirty: new Map(), // pathKey -> segs
+        statusT: 0,
+        speedHist: new Map(), // pathKey -> { got, at, bps }
         clock: () => Date.now(),
         cfg: Object.assign({}, DEFAULT_UP_CFG),
         recs: new Map(),      // pathKey ("\n") -> update record
@@ -843,6 +857,36 @@
   }
 
   /** Detect whether toMeta asks for more power than fromMeta (loosened limits, new provides, new sensitive caps). */
+  /** Structured authoritative capability/escalation codes (screens turn these into words). */
+  function powerCodes(more) {
+    const out = [], seen = new Set();
+    for (const m of (Array.isArray(more) ? more : [])) {
+      const s = String((m && (m.cap || m.what)) || m || "").trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      const i = s.indexOf(":");
+      out.push({ code: s, kind: i < 0 ? "" : s.slice(0, i), value: i < 0 ? s : s.slice(i + 1) });
+    }
+    return out;
+  }
+
+  /** What a new version asks for beyond the old one, in system words only (never app .lang/). */
+  function powerWords(more) {
+    const t = (a, b, c) => (window.LT && LT.Lang && (LT.Lang.sysT || LT.Lang.t) ? (LT.Lang.sysT || LT.Lang.t)(a, b, c) : a);
+    const W = {
+      camera: ["Camera", "相機", "相机"], mic: ["Microphone", "麥克風", "麦克风"], geo: ["Location", "定位", "定位"], net: ["Network", "網絡", "网络"],
+      write: ["Change data outside its own place", "改動自己以外的資料", "改动自己以外的数据"], key: ["Sign keys", "簽發鑰匙", "签发钥匙"], bond: ["Bonds", "羈絆", "羁绊"], outer: ["Outer keys", "對外鑰匙", "对外钥匙"],
+      social: ["Speak as you", "以你的名義說話", "以你的名义说话"], civic: ["Votes and tables", "投票與圓桌", "投票与圆桌"], hw: ["Connected devices", "外接裝置", "外接设备"], clip: ["Clipboard", "剪貼簿", "剪贴板"],
+      ties: ["Your people", "你的人際", "你的人际"], device: ["Device functions", "裝置功能", "设备功能"], system: ["System", "系統", "系统"], view: ["Show other apps inside", "內嵌其他程式", "内嵌其他程序"], parts: ["Use other apps", "使用其他程式", "使用其他程序"],
+      "zero-removed": ["Leave its sealed box", "離開零權限隔間", "离开零权限隔间"], read: ["Read more places", "讀取更多地方", "读取更多地方"], reachwrite: ["Change more places", "改動更多地方", "改动更多地方"],
+    };
+    return [...new Set((Array.isArray(more) ? more : []).map((m) => {
+      const s = String((m && (m.cap || m.what)) || m || ""), i = s.indexOf(":"), kind = i < 0 ? "" : s.slice(0, i), v = s.slice(i + 1);
+      if (kind === "provides") return t("Offer to other apps: ", "供其他程式使用：", "供其他程序使用：") + v.split("@")[0];
+      const w = W[kind === "reach" && v === "write" ? "reachwrite" : v];
+      return w ? t(...w) : v;
+    }).filter(Boolean))];
+  }
   function checkMorePower(fromMeta, toMeta) {
     const fm = obj(fromMeta);
     const tm = obj(toMeta);
@@ -1101,11 +1145,23 @@
   async function commitSwitch(k, segs, targetVerdict, targetMeta, files, prevActive, remountIfRunning) {
     const act = await activeMap(k);
     const key = segs.join("\n");
+    const cfg = await loadSettings(k);
+    const keepOld = Math.max(0, Math.min(10, Number(cfg.keepOld != null ? cfg.keepOld : DEFAULT_SETTINGS.keepOld)));
     const fileMap = {};
     for (const f of files) fileMap[f.key] = f.hash;
-    const prevGood = prevActive && prevActive.hash
+    const prevEntry = prevActive && prevActive.hash && prevActive.hash !== targetVerdict.hash
       ? { hash: prevActive.hash, meta: prevActive.meta || "", version: prevActive.version || "", files: prevActive.files || {} }
-      : (act[key] && act[key].prevGood ? act[key].prevGood : null);
+      : null;
+    const oldStack = Array.isArray(act[key] && act[key].prevStack)
+      ? act[key].prevStack.slice()
+      : (act[key] && act[key].prevGood ? [act[key].prevGood] : []);
+    if (prevEntry) {
+      const dedup = oldStack.filter((x) => x && x.hash && x.hash !== prevEntry.hash && x.hash !== targetVerdict.hash);
+      dedup.unshift(prevEntry);
+      oldStack.length = 0;
+      oldStack.push(...dedup.slice(0, keepOld));
+    }
+    const prevGood = oldStack[0] || null;
     act[key] = {
       hash: targetVerdict.hash,
       meta: targetVerdict.meta || "",
@@ -1113,11 +1169,13 @@
       at: nowMs(k),
       files: fileMap,
       prevGood,
+      prevStack: oldStack,
     };
     await saveActive(k, act);
     if (remountIfRunning && window.LT && LT.Sandbox && typeof LT.Sandbox.remountApp === "function") {
       await LT.Sandbox.remountApp(k, segs).catch(() => null);
     }
+    emitStatus(k, segs);
     return act[key];
   }
 
@@ -1214,6 +1272,8 @@
         pinned: !!(tr && tr.hash),
         bad: null,
       }, extra || {});
+      out.askCodes = powerCodes(out.morePower);
+      out.asks = powerWords(out.morePower);
       if (prevState !== stName || opts.emitProgress) {
         emitUpdate(k, Object.assign({ t: stName === "downloading" && prevState === "downloading" ? "progress" : stName }, out));
       }
@@ -1411,6 +1471,8 @@
       await reconcilePath(k, segs, {});
       rec = s.recs.get(key);
     }
+    // Switching now also accepts whatever more the new version asks for, so no app may do it on its own word.
+    if ((o.now || o.skip) && !(await confirmFor(o.by, (o.now ? "wants to switch /" : "wants to skip the new version of /") + segs.join("/") + (o.now ? " to its new version now, with whatever more it asks for." : ".")))) throw new Error("cancelled");
     if (o.skip) {
       if (rec && rec.toHash) {
         const skips = await skipMap(k);
@@ -1437,6 +1499,7 @@
     const ps = await policyStore(k);
     let mode = o.mode || o.policy || (o.auto ? "auto" : o.ask ? "ask" : o.off ? "off" : "");
     if (!mode && typeof p === "string" && ["auto", "ask", "off"].includes(p)) mode = p;
+    if ((mode || o.clear || o.policy === null || o.mode === null) && !(await confirmFor(o.by, "wants to change how " + (o.path ? "/" + toSegs(o.path).join("/") + " updates" : "every program updates") + (mode ? ": " + mode : "") + "."))) throw new Error("cancelled");
     if (o.path) {
       const segs = toSegs(o.path);
       const key = segs.join("\n");
@@ -1563,12 +1626,1324 @@
     return out;
   }
 
+  // ============================================================================================
+  // Coherent Hub Engine: single status, plan, batch act, activity/undo, settings & LRU eviction
+  // ============================================================================================
+  const isHostOrHub = (by) => !Array.isArray(by) || !by.length || samePath(by, hubPath()) || samePath(by, shellPath());
+  function deniedErr(msg) { const e = new Error(msg || "Permission denied"); e.name = "PermissionDenied"; return e; }
+
+  function withPathLock(k, segs, fn) {
+    const s = state(k);
+    const key = toSegs(segs).join("\n");
+    const prev = s.locks.get(key) || Promise.resolve();
+    const run = prev.then(() => fn());
+    const tail = run.catch(() => {});
+    s.locks.set(key, tail);
+    tail.finally(() => { if (s.locks.get(key) === tail) s.locks.delete(key); });
+    return run;
+  }
+
+  // ---- Expert Settings (device-local, synced into existing Port/carry pacing) ---------------
+  function normSettings(raw) {
+    const o = obj(raw);
+    const srcIn = obj(o.sources);
+    const sources = {
+      peer: srcIn.peer !== false,
+      ipfs: srcIn.ipfs !== false,
+      http: srcIn.http !== false,
+      native: srcIn.native !== false,
+    };
+    const validKinds = ["peer", "http", "ipfs", "native"];
+    const orderIn = Array.isArray(o.sourceOrder) ? o.sourceOrder.map((x) => String(x || "").toLowerCase()).filter((x) => validKinds.includes(x)) : [];
+    const sourceOrder = [...new Set(orderIn.concat(DEFAULT_SETTINGS.sourceOrder))];
+    let allowedHours = null;
+    if (o.allowedHours && typeof o.allowedHours === "object") {
+      const stH = Math.floor(Number(o.allowedHours.start)), enH = Math.floor(Number(o.allowedHours.end));
+      if (Number.isInteger(stH) && Number.isInteger(enH) && stH >= 0 && stH <= 23 && enH >= 0 && enH <= 23) {
+        allowedHours = { start: stH, end: enH };
+      }
+    }
+    return {
+      downCapBps: Math.max(0, Math.floor(Number(o.downCapBps) || 0)),
+      upCapBps: Math.max(0, Math.floor(Number(o.upCapBps) || 0)),
+      maxConcurrent: Math.max(1, Math.min(8, Math.floor(Number(o.maxConcurrent != null ? o.maxConcurrent : DEFAULT_SETTINGS.maxConcurrent)) || 3)),
+      sources,
+      sourceOrder,
+      allowedHours,
+      metered: ["allow", "wifi-only", "pause"].includes(o.metered) ? o.metered : DEFAULT_SETTINGS.metered,
+      wifiMinBytes: Number(o.wifiMinBytes) > 0 ? Math.floor(Number(o.wifiMinBytes)) : DEFAULT_SETTINGS.wifiMinBytes,
+      diskBudgetBytes: Math.max(0, Math.floor(Number(o.diskBudgetBytes) || 0)),
+      keepOld: Math.max(0, Math.min(10, o.keepOld != null ? Math.floor(Number(o.keepOld)) : DEFAULT_SETTINGS.keepOld)),
+    };
+  }
+
+  async function loadSettings(k) {
+    const s = state(k);
+    if (s.settings) return s.settings;
+    if (!s.settingsLoading) {
+      s.settingsLoading = (async () => {
+        const raw = await k.local.get(SETTINGS_KEY).catch(() => null);
+        const w = await k.local.get(WIFI).catch(() => null);
+        const base = raw ? normSettings(raw) : normSettings(w ? { metered: w.on === false ? "allow" : "wifi-only", wifiMinBytes: w.min } : {});
+        s.settings = base;
+        applySettingsToPort(k, base);
+        return base;
+      })();
+    }
+    return s.settingsLoading;
+  }
+
+  function applySettingsToPort(k, cfg) {
+    if (!k || !k.config) return;
+    if (!k.config.carry || typeof k.config.carry !== "object") k.config.carry = {};
+    k.config.carry.maxConcurrent = cfg.maxConcurrent;
+    k.config.carry.downCapBps = cfg.downCapBps;
+    k.config.carry.upCapBps = cfg.upCapBps;
+    k.config.carry.peerOff = !(cfg.sources && cfg.sources.peer !== false);
+    if (k.port && typeof k.port.setLimits === "function") {
+      k.port.setLimits({
+        downCapBps: cfg.downCapBps,
+        upCapBps: cfg.upCapBps,
+        peerOff: !(cfg.sources && cfg.sources.peer !== false),
+      });
+    }
+    if (Array.isArray(k.config.carry.lanes)) {
+      const rankOf = (kind) => {
+        const lk = String(kind || "").toLowerCase();
+        const cls = lk === "rtc" || lk === "station" ? "peer" : (lk === "ipfs" || lk === "s3ipfs" ? "ipfs" : (lk === "http" ? "http" : "native"));
+        const idx = cfg.sourceOrder.indexOf(cls);
+        return idx < 0 ? 99 : idx;
+      };
+      for (const lane of k.config.carry.lanes) {
+        if (!lane || typeof lane !== "object") continue;
+        const lk = String(lane.kind || "").toLowerCase();
+        const cls = lk === "rtc" || lk === "station" ? "peer" : (lk === "ipfs" || lk === "s3ipfs" ? "ipfs" : (lk === "http" ? "http" : "native"));
+        if (Object.prototype.hasOwnProperty.call(cfg.sources, cls)) lane.on = !!cfg.sources[cls];
+      }
+      k.config.carry.lanes.sort((a, b) => rankOf(a && a.kind) - rankOf(b && b.kind));
+    }
+  }
+
+  function inAllowedHours(cfg, ts) {
+    if (!cfg || !cfg.allowedHours) return true;
+    const h = new Date(ts || Date.now()).getHours();
+    const { start, end } = cfg.allowedHours;
+    if (start === end) return true;
+    return start < end ? (h >= start && h < end) : (h >= start || h < end);
+  }
+
+  function backgroundBlockedReason(k, cfg, sizeBytes) {
+    if (!inAllowedHours(cfg, nowMs(k))) return "hours";
+    const metered = !!(k.port && typeof k.port._meteredDown === "function" && k.port._meteredDown());
+    if (cfg.metered === "pause" && metered) return "metered";
+    if (cfg.metered === "wifi-only" && (metered || !wifiOk(sizeBytes || 0, { on: true, min: cfg.wifiMinBytes }))) return "metered";
+    return "";
+  }
+
+  async function pkgSettings(k, p) {
+    const o = obj(p);
+    const cur = await loadSettings(k);
+    const keys = Object.keys(o).filter((x) => x !== "by" && x !== "_by");
+    if (!keys.length) return Object.assign({}, cur, { sources: Object.assign({}, cur.sources), sourceOrder: cur.sourceOrder.slice() });
+    if (!(await confirmFor(o.by, "wants to change device-local Hub download and storage settings."))) throw new Error("cancelled");
+    const merged = normSettings(Object.assign({}, cur, o, {
+      sources: o.sources ? Object.assign({}, cur.sources, o.sources) : cur.sources,
+    }));
+    state(k).settings = merged;
+    await k.local.set(SETTINGS_KEY, merged).catch(() => null);
+    await k.local.set(WIFI, { on: merged.metered !== "allow", min: merged.wifiMinBytes }).catch(() => null);
+    applySettingsToPort(k, merged);
+    if (merged.diskBudgetBytes > 0) await enforceDiskBudget(k).catch(() => null);
+    applySettingsToPort(k, merged);
+    return Object.assign({}, merged, { sources: Object.assign({}, merged.sources), sourceOrder: merged.sourceOrder.slice() });
+  }
+
+  // ---- Activity Journal, Live Summary & Single Throttled pkg.status Event -------------------
+  async function loadActivity(k) {
+    const s = state(k);
+    if (s.activity) return s.activity;
+    if (!s.activityLoading) {
+      s.activityLoading = k.local.get(ACTIVITY_KEY).catch(() => null).then((v) => {
+        s.activity = Array.isArray(v) ? v.slice(-ACTIVITY_MAX) : [];
+        return s.activity;
+      });
+    }
+    return s.activityLoading;
+  }
+
+  async function logActivity(k, entry) {
+    const list = await loadActivity(k);
+    const row = Object.assign({
+      id: String(nowMs(k)) + "-" + Math.random().toString(36).slice(2, 7),
+      at: nowMs(k),
+      path: toSegs(entry.path),
+      action: String(entry.action || ""),
+      by: entry.by === "auto" ? "auto" : "me",
+      reason: String(entry.reason || ""),
+      undo: entry.undo || null,
+    }, entry.extra || {});
+    if (entry.fromHash) row.fromHash = entry.fromHash;
+    if (entry.toHash) row.toHash = entry.toHash;
+    if (entry.bytes != null) row.bytes = Number(entry.bytes) || 0;
+    list.push(row);
+    if (list.length > ACTIVITY_MAX) list.splice(0, list.length - ACTIVITY_MAX);
+    state(k).activity = list;
+    await k.local.set(ACTIVITY_KEY, list).catch(() => null);
+    return row;
+  }
+
+  async function loadPaused(k) {
+    const s = state(k);
+    if (s.paused) return s.paused;
+    if (!s.pausedLoading) s.pausedLoading = k.local.get(PAUSED_KEY).catch(() => null).then((v) => { s.paused = obj(v); return s.paused; });
+    return s.pausedLoading;
+  }
+
+  async function savePaused(k, map) {
+    state(k).paused = map;
+    await k.local.set(PAUSED_KEY, map).catch(() => null);
+  }
+
+  function liveSummary(k) {
+    const s = state(k);
+    let active = 0, queued = 0, speed = 0, remaining = 0, paused = 0, why = "";
+    for (const [key, rec] of s.recs.entries()) {
+      if (rec.state === "downloading") {
+        active++;
+        const sp = s.speedHist.get(key);
+        if (sp && sp.bps > 0) speed += sp.bps;
+      } else if (rec.state === "settling") {
+        queued++;
+      } else if (rec.state === "paused") {
+        paused++;
+        if (!why) why = "paused";
+      }
+    }
+    if (s.paused) {
+      for (const v of Object.values(s.paused)) if (v) { paused++; if (!why) why = String(v.why || "user"); }
+    }
+    if (s.settings && !inAllowedHours(s.settings, nowMs(k)) && !why) why = "hours";
+    const tStats = k.port && typeof k.port.transferStats === "function" ? k.port.transferStats() : null;
+    if (tStats && tStats.downBps > speed) speed = tStats.downBps;
+    const eta = speed > 0 && remaining > 0 ? Math.ceil(remaining / speed) : 0;
+    return { active, queued, speed: Math.round(speed), upSpeed: tStats ? Math.round(tStats.upBps) : 0, eta, paused, why };
+  }
+
+  function emitStatus(k, segs) {
+    if (!k || typeof k.emit !== "function") return;
+    const s = state(k);
+    const arr = toSegs(segs);
+    if (arr.length) s.statusDirty.set(arr.join("\n"), arr);
+    if (s.statusT) return;
+    s.statusT = unref(setTimeout(() => {
+      s.statusT = 0;
+      const paths = [...s.statusDirty.values()];
+      s.statusDirty.clear();
+      if (!paths.length) return;
+      k.emit("pkg.status", { paths, summary: liveSummary(k) });
+    }, STATUS_THROTTLE_MS));
+  }
+
+  async function pkgActivity(k, p) {
+    const o = obj(p);
+    const list = await loadActivity(k);
+    const since = Number(o.since) || 0;
+    const limit = Math.max(1, Math.min(ACTIVITY_MAX, Number(o.limit) || 50));
+    let filtered = since ? list.filter((e) => e.at >= since) : list.slice();
+    if (o.path) {
+      const pk = toSegs(o.path).join("/");
+      filtered = filtered.filter((e) => e.path.join("/") === pk);
+    }
+    if (!isHostOrHub(o.by)) {
+      const ownKey = toSegs(o.by).join("/");
+      filtered = filtered.filter((e) => e.path.join("/") === ownKey);
+    }
+    filtered.sort((a, b) => b.at - a.at);
+    return { entries: filtered.slice(0, limit), summary: liveSummary(k) };
+  }
+
+  // ---- Shared-blob reference counting, saved data sizing & safe LRU disk eviction -----------
+  async function installedSet(k) {
+    const out = new Map(); // pathKey ("\n") -> segs
+    for (const r of (k.config && k.config.install) || []) {
+      if (r && Array.isArray(r.path) && r.path.length) out.set(r.path.join("\n"), toSegs(r.path));
+    }
+    const kept = obj(await k.local.get(KEPT).catch(() => null));
+    for (const key of Object.keys(kept)) {
+      const segs = key.split("\n").filter(Boolean);
+      if (segs.length >= 2) out.set(key, segs);
+    }
+    return out;
+  }
+
+  async function blobRefOwners(k, excludePathKey) {
+    const owners = new Map(); // blobHash -> Set(pathKey)
+    const inst = await installedSet(k);
+    const act = await activeMap(k);
+    const tr = await trackMap(k);
+    for (const key of [...new Set([...inst.keys(), ...Object.keys(act), ...Object.keys(tr)])]) {
+      if (key === excludePathKey) continue;
+      const segs = key.split("\n").filter(Boolean);
+      if (segs.length < 2) continue;
+      const { files } = await filesOf(k, segs, false).catch(() => ({ files: [] }));
+      for (const f of files) {
+        if (!f || !f.hash) continue;
+        let set = owners.get(f.hash);
+        if (!set) { set = new Set(); owners.set(f.hash, set); }
+        set.add(key);
+      }
+      const ae = act[key];
+      if (ae) {
+        const hs = [ae.hash, ...Object.values(obj(ae.files))];
+        for (const pv of (Array.isArray(ae.prevStack) ? ae.prevStack : (ae.prevGood ? [ae.prevGood] : []))) {
+          if (pv && pv.hash) hs.push(pv.hash, ...Object.values(obj(pv.files)));
+        }
+        for (const h of hs) {
+          if (!h) continue;
+          let set = owners.get(h);
+          if (!set) { set = new Set(); owners.set(h, set); }
+          set.add(key);
+        }
+      }
+    }
+    return owners;
+  }
+
+  async function savedDataSizeOf(k, segs) {
+    if (!k || !k.appStatePath || !k.ledger) return 0;
+    const leaf = segs[segs.length - 1];
+    if (!leaf) return 0;
+    const sp = k.appStatePath(leaf);
+    const best = await k.trust.best(sp).catch(() => null);
+    if (!best || !best.hash) return 0;
+    const b = await k.blobs.get(best.hash).catch(() => null);
+    return b ? b.length : 0;
+  }
+
+  async function isRecoverableElsewhere(k, segs) {
+    const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+    const claims = await k.ledger.at(segs).catch(() => []);
+    for (const c of claims) {
+      if (!c || !c.hash) continue;
+      // Signed by someone other than me -> recoverable from network/peers
+      if (String(c.pub || "").toLowerCase() !== me) return true;
+      // Or carries external carry entries (http/ipfs/native)
+      if (c.meta) {
+        const m = obj(await k.blobs.getJSON(c.meta).catch(() => null));
+        if (Array.isArray(m.carry) && m.carry.length) return true;
+      }
+    }
+    return false;
+  }
+
+  async function enforceDiskBudget(k) {
+    const cfg = await loadSettings(k);
+    if (!cfg.diskBudgetBytes || cfg.diskBudgetBytes <= 0) return { evicted: [] };
+    const inst = await installedSet(k);
+    const tr = await trackMap(k);
+    const u = await usage(k);
+    const kept = obj(await k.local.get(KEPT).catch(() => null));
+    const candidates = [];
+    let totalHeld = 0;
+
+    for (const [key, segs] of inst.entries()) {
+      if (isSysPath(segs) || isShellPath(segs)) continue;
+      const { files } = await filesOf(k, segs, false).catch(() => ({ files: [] }));
+      let bytes = 0;
+      for (const f of files) {
+        if (await k.blobs.has(f.hash)) {
+          const b = await k.blobs.get(f.hash).catch(() => null);
+          bytes += (b && b.length) || f.size || 0;
+        }
+      }
+      totalHeld += bytes;
+      const isPinned = !!(tr[key] && (tr[key].hash || tr[key].pub));
+      const isRunning = getRunningInfo(k, segs).running;
+      const recoverable = await isRecoverableElsewhere(k, segs);
+      if (isPinned || isRunning || !recoverable || bytes <= 0) continue;
+      const lastUsed = Number((u[segs.join("/")] && u[segs.join("/")].last) || (kept[key] && kept[key].at) || 0);
+      candidates.push({ key, segs, bytes, lastUsed });
+    }
+
+    if (totalHeld <= cfg.diskBudgetBytes) return { evicted: [] };
+    candidates.sort((a, b) => (a.lastUsed - b.lastUsed) || a.key.localeCompare(b.key));
+    const evicted = [];
+    for (const cand of candidates) {
+      if (totalHeld <= cfg.diskBudgetBytes) break;
+      const res = await performAction(k, cand.segs, "remove", { byAuto: true, reason: "disk-budget", isEvict: true });
+      if (res && res.ok) {
+        totalHeld = Math.max(0, totalHeld - (res.bytesFreed || cand.bytes));
+        evicted.push(cand.segs);
+      }
+    }
+    return { evicted };
+  }
+
+  // ---- Unified Single Status Row (CODES ONLY, NO LOCALIZED WORDS!) --------------------------
+  async function measureStartAndFull(k, segs, target, toMeta) {
+    const startEntries = N().startClosureOf ? N().startClosureOf(segs, toMeta) : [{ path: segs, tree: false }];
+    const fullEntries = N().closureOf(segs, toMeta);
+    const expand = async (entries) => {
+      const seen = new Map();
+      for (const e of entries) {
+        seen.set(e.path.join("\n"), e.path);
+        if (!e.tree) continue;
+        await k.ledger.each(e.path.join("\n"), (c) => {
+          if (!c.path.startsWith(e.path.join("\n") + "\n")) return;
+          const rel = c.path.slice(e.path.join("\n").length + 1).split("\n");
+          if (rel.some((s) => SKIP_TREE_DOT.has(s))) return;
+          seen.set(c.path, c.path.split("\n"));
+        });
+      }
+      const list = [];
+      for (const [key, p] of seen.entries()) {
+        const best = key === segs.join("\n") && target ? target : await k.trust.best(p).catch(() => null);
+        if (!best || !best.hash) continue;
+        const meta = best.meta ? obj(await k.blobs.getJSON(best.meta).catch(() => null)) : {};
+        if (meta.kind === "dir") continue;
+        list.push({ key, segs: p, hash: best.hash, size: Number(meta.size) || 0, meta });
+      }
+      return list;
+    };
+    const [startFiles, allFiles] = await Promise.all([expand(startEntries), expand(fullEntries)]);
+    const startKeys = new Set(startFiles.map((f) => f.key));
+    const restFiles = allFiles.filter((f) => !startKeys.has(f.key));
+
+    let bytes = 0, got = 0, startBytes = 0, startGot = 0, startHaveAll = startFiles.length > 0;
+    const sources = { peer: 0, ipfs: 0, http: 0, local: 0 };
+    const missingStart = [], missingRest = [];
+
+    for (const f of allFiles) {
+      const isStart = startKeys.has(f.key);
+      const held = await k.blobs.has(f.hash);
+      let sz = f.size;
+      let have = 0;
+      if (held) {
+        if (!sz) { const b = await k.blobs.get(f.hash).catch(() => null); sz = b ? b.length : 0; }
+        have = sz;
+        const from = await sourceOf(k, f.hash);
+        if (from && Object.prototype.hasOwnProperty.call(sources, from)) sources[from]++;
+        else sources.local++;
+      } else {
+        if (isStart) { startHaveAll = false; missingStart.push(f); }
+        else missingRest.push(f);
+        const pr = await k.blobs.progress(f.hash).catch(() => null);
+        if (pr && pr.total) have = Math.floor(sz * (pr.have.length / pr.total));
+      }
+      bytes += sz;
+      got += have;
+      if (isStart) { startBytes += sz; startGot += have; }
+    }
+    return { allFiles, startFiles, restFiles, bytes, got, startBytes, startGot, openable: startHaveAll, complete: allFiles.length > 0 && !missingStart.length && !missingRest.length, sources, missingStart, missingRest };
+  }
+
+  async function buildStatusRow(k, pathIn, opts = {}) {
+    const segs = toSegs(pathIn);
+    const key = segs.join("\n");
+    const id = segs.join("/");
+    const s = state(k);
+    const now = nowMs(k);
+    const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+
+    const instList = (k.config && k.config.install) || [];
+    const onStart = instList.some((e) => e && Array.isArray(e.path) && e.path.join("\n") === key);
+    const kept = await keptOf(k, segs);
+    const act = (await activeMap(k))[key] || null;
+    const tr = (await trackMap(k))[key] || null;
+    const pol = await effectivePolicy(k, segs);
+    const pausedMap = await loadPaused(k);
+    const pauseRec = pausedMap[key] || null;
+    const badForPath = obj((await badMap(k))[key]);
+    const rec = s.recs.get(key) || null;
+
+    const { byHash } = await tallyClaims(k, segs, now - RISE_MS, me);
+    const communityBest = await resolveCommunityTarget(k, segs, null);
+    const target = await resolveCommunityTarget(k, segs, tr);
+    const targetMeta = target && target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+    const newestRow = communityBest ? (byHash.get(communityBest.hash) || {}) : {};
+    const newestMeta = communityBest && communityBest.meta ? obj(await k.blobs.getJSON(communityBest.meta).catch(() => null)) : {};
+
+    // Determine what runs here & why
+    let runsWhy = "community";
+    let runsHash = (act && act.hash) || (target && target.hash) || "";
+    let runsVersion = (act && act.version) || String(targetMeta.version || "").slice(0, 40);
+    if (tr && tr.hash) {
+      runsWhy = "pinned";
+      runsHash = tr.hash;
+      const pm = tr.meta ? obj(await k.blobs.getJSON(tr.meta).catch(() => null)) : {};
+      runsVersion = String(pm.version || (byHash.get(tr.hash) && byHash.get(tr.hash).version) || runsVersion).slice(0, 40);
+    } else if (tr && tr.pub) {
+      runsWhy = "following";
+      if (target && target.hash) { runsHash = target.hash; runsVersion = String(targetMeta.version || runsVersion).slice(0, 40); }
+    } else if (runsHash && (!communityBest || !communityBest.hash) && (await k.blobs.has(runsHash))) {
+      runsWhy = "local";
+    }
+
+    const fromMetaHash = (act && act.meta) || (runsHash === (target && target.hash) ? (target && target.meta) : "") || "";
+    const fromMeta = fromMetaHash ? obj(await k.blobs.getJSON(fromMetaHash).catch(() => null)) : {};
+    const newestHash = (communityBest && communityBest.hash) || "";
+    const newestVersion = String(newestMeta.version || newestRow.version || "").slice(0, 40);
+    const newestVotes = Number(newestRow.votes != null ? newestRow.votes : ((communityBest && communityBest.votes) || 0));
+    const behind = runsHash && newestHash && runsHash !== newestHash ? countBehind(k, key, byHash, runsHash, newestHash) : 0;
+    const curAbi = Number(window.LT && window.LT.BOOT_ABI) || 0;
+    const reqAbi = Number(newestMeta.minAbi || newestMeta.abi || 0);
+    const needsAbi = reqAbi > 0 && curAbi > 0 && reqAbi > curAbi ? reqAbi : null;
+    const morePower = runsHash && newestHash && runsHash !== newestHash ? checkMorePower(fromMeta, newestMeta) : false;
+
+    // My public vote (backed)
+    let backedMine = false, backedHash = "", backedVotes = newestVotes;
+    for (const v of byHash.values()) {
+      if (v.mine) { backedMine = true; backedHash = v.hash; backedVotes = v.votes; break; }
+    }
+
+    // Measure start-set + full closure
+    const meas = target ? await measureStartAndFull(k, segs, target, targetMeta) : { allFiles: [], bytes: 0, got: 0, startBytes: 0, startGot: 0, openable: false, complete: false, sources: { peer: 0, ipfs: 0, http: 0, local: 0 }, missingStart: [], missingRest: [] };
+    // Decision #1: Start list syncs across own devices; files stay per-device.
+    // On another device where Start lists it but files are not kept/here yet -> listed: true, installed: false, can includes "install"!
+    const listed = onStart;
+    const installed = !!kept || (onStart && (meas.openable || meas.got > 0));
+
+    // Speed & ETA estimation
+    let speed = 0, eta = 0;
+    const prevSp = s.speedHist.get(key);
+    if (prevSp && meas.got > prevSp.got && now > prevSp.at) {
+      speed = Math.round(((meas.got - prevSp.got) * 1000) / Math.max(1, now - prevSp.at));
+      s.speedHist.set(key, { got: meas.got, at: now, bps: speed });
+    } else if (!prevSp) {
+      s.speedHist.set(key, { got: meas.got, at: now, bps: 0 });
+    } else {
+      speed = prevSp.bps || 0;
+    }
+    if (speed > 0 && meas.bytes > meas.got) eta = Math.ceil((meas.bytes - meas.got) / speed);
+
+    // Disk breakdown (skip expensive cross-app scan in fast catalog mode unless requested or single row)
+    let disk = { program: meas.got, shared: 0, saved: 0 };
+    if (!opts.fast) {
+      const owners = await blobRefOwners(k, key);
+      let ownBytes = 0, sharedBytes = 0;
+      for (const f of meas.allFiles) {
+        if (!(await k.blobs.has(f.hash))) continue;
+        const b = await k.blobs.get(f.hash).catch(() => null);
+        const sz = (b && b.length) || f.size || 0;
+        if (owners.has(f.hash)) sharedBytes += sz;
+        else ownBytes += sz;
+      }
+      const saved = await savedDataSizeOf(k, segs);
+      disk = { program: ownBytes, shared: sharedBytes, saved };
+    }
+
+    // Phase & phaseReason (strictly codes!)
+    const runInfo = getRunningInfo(k, segs);
+    const activeNeeds = k.port && k.port._needs ? [...k.port._needs.keys()] : [];
+    const portActive = activeNeeds.some((x) => x === key || x.startsWith(key + "\n")) || (rec && rec.state === "downloading");
+    let phase = "none", phaseReason = "";
+    if (!installed && meas.got === 0) {
+      phase = "none";
+    } else if (runInfo.running) {
+      phase = "running";
+    } else if (pauseRec) {
+      phase = "paused";
+      phaseReason = String(pauseRec.why || "user");
+    } else if (badForPath[newestHash] && runsHash !== newestHash) {
+      phase = "failed";
+      phaseReason = "crashed";
+    } else if (portActive && !meas.complete) {
+      phase = "downloading";
+    } else if (rec && rec.state === "settling") {
+      phase = "waiting";
+      phaseReason = "settling";
+    } else if (rec && rec.state === "needs-approval") {
+      phase = "waiting";
+      phaseReason = morePower ? "more-power" : "policy-ask";
+    } else if (rec && rec.state === "blocked-abi") {
+      phase = "failed";
+      phaseReason = "abi";
+    } else if (installed && meas.complete) {
+      phase = "ready";
+    } else if (installed && meas.openable) {
+      phase = "downloading";
+    } else if (installed) {
+      phase = "waiting";
+    }
+
+    // Last activity for this program
+    const actList = await loadActivity(k);
+    let last = null;
+    for (let i = actList.length - 1; i >= 0; i--) {
+      if (actList[i].path.join("/") === id) {
+        last = { what: actList[i].action, at: actList[i].at, by: actList[i].by };
+        break;
+      }
+    }
+
+    // Exact valid action codes right now (`can`)
+    const can = [];
+    if (!installed) can.push("install");
+    if (installed && meas.openable) can.push("open");
+    if (installed && !meas.complete && phase !== "paused") can.push("get-now", "pause", "cancel");
+    if (phase === "paused") can.push("resume", "cancel");
+    if (installed && newestHash && runsHash !== newestHash && !needsAbi) can.push("switch");
+    if (backedMine) can.push("unback");
+    else if (newestHash || runsHash) can.push("back");
+    if (tr && (tr.hash || tr.pub)) can.push("unpin");
+    else if (runsHash || newestHash) can.push("pin");
+    const hasRollback = !!(act && ((Array.isArray(act.prevStack) && act.prevStack.length) || (act.prevGood && act.prevGood.hash)));
+    if (hasRollback) can.push("rollback");
+    if (installed) can.push("remove");
+    if (disk.saved > 0) can.push("remove-data");
+
+    const name = String(newestMeta.name || targetMeta.name || fromMeta.name || segs[segs.length - 1]).slice(0, 80);
+    const kind = String(newestMeta.kind || targetMeta.kind || fromMeta.kind || "app");
+    return {
+      path: segs,
+      id,
+      name,
+      kind,
+      source: "eus",
+      listed,
+      installed,
+      openable: meas.openable,
+      runs: { version: runsVersion, hash: runsHash, why: runsWhy },
+      newest: { version: newestVersion, hash: newestHash, votes: newestVotes, behind, needsAbi },
+      backed: { mine: backedMine, votes: backedVotes, hash: backedHash },
+      phase,
+      phaseReason,
+      bytes: meas.bytes,
+      got: meas.got,
+      startBytes: meas.startBytes,
+      startGot: meas.startGot,
+      speed,
+      eta,
+      sources: meas.sources,
+      disk,
+      morePower,
+      askCodes: powerCodes(morePower),
+      policy: pol,
+      last,
+      can,
+    };
+  }
+
+  function normExternalRow(sourceId, raw) {
+    const segs = toSegs(raw.path || ["hub", sourceId, raw.id || raw.name || "item"]);
+    return Object.assign({
+      path: segs,
+      id: segs.join("/"),
+      name: String(raw.name || segs[segs.length - 1]).slice(0, 80),
+      kind: String(raw.kind || "app"),
+      source: sourceId,
+      installed: !!raw.installed,
+      openable: raw.openable != null ? !!raw.openable : !!raw.installed,
+      runs: Object.assign({ version: "", hash: "", why: sourceId }, obj(raw.runs)),
+      newest: Object.assign({ version: "", hash: "", votes: 0, behind: 0, needsAbi: null }, obj(raw.newest)),
+      backed: Object.assign({ mine: false, votes: 0, hash: "" }, obj(raw.backed)),
+      phase: String(raw.phase || "none"),
+      phaseReason: String(raw.phaseReason || ""),
+      bytes: Number(raw.bytes) || 0,
+      got: Number(raw.got) || 0,
+      startBytes: Number(raw.startBytes) || 0,
+      startGot: Number(raw.startGot) || 0,
+      speed: Number(raw.speed) || 0,
+      eta: Number(raw.eta) || 0,
+      sources: Object.assign({ peer: 0, ipfs: 0, http: 0, local: 0 }, obj(raw.sources)),
+      disk: Object.assign({ program: 0, shared: 0, saved: 0 }, obj(raw.disk)),
+      morePower: raw.morePower || false,
+      askCodes: Array.isArray(raw.askCodes) ? raw.askCodes : powerCodes(raw.morePower),
+      policy: String(raw.policy || "ask"),
+      last: raw.last || null,
+      can: Array.isArray(raw.can) ? raw.can.slice() : [],
+    });
+  }
+
+  async function pkgStatus(k, p) {
+    const o = obj(p);
+    const callerBy = o.by;
+    const isRestrictedApp = !isHostOrHub(callerBy);
+    const ownSegs = isRestrictedApp ? toSegs(callerBy) : null;
+
+    // Single path or explicit paths list
+    if (o.path || Array.isArray(o.paths)) {
+      const reqList = o.path ? [toSegs(o.path)] : o.paths.map(toSegs).filter((x) => x.length);
+      if (isRestrictedApp) {
+        for (const req of reqList) if (!samePath(req, ownSegs)) throw deniedErr("sandboxed app may only read its own pkg.status row");
+      }
+      const items = [];
+      for (const segs of reqList) {
+        let extRow = null;
+        for (const [sid, prov] of EXTRA_SOURCES.entries()) {
+          if (typeof prov.status === "function") {
+            const r = await prov.status(k, segs).catch(() => null);
+            if (r) { extRow = normExternalRow(sid, r); break; }
+          }
+        }
+        items.push(extRow || await buildStatusRow(k, segs, { fast: false }));
+      }
+      return { items, total: items.length, next: null, summary: liveSummary(k) };
+    }
+
+    // Sandboxed app calling pkg.status({}) sees ONLY its own row!
+    if (isRestrictedApp) {
+      const row = await buildStatusRow(k, ownSegs, { fast: false });
+      return { items: [row], total: 1, next: null, summary: liveSummary(k) };
+    }
+
+    // Catalog discovery (optimized for 5,000+ programs: filter/sort cheaply BEFORE materializing page!)
+    const limit = Math.max(1, Math.min(500, Number(o.limit) || 50));
+    const q = String(o.q || "").trim().toLowerCase();
+    const filter = String(o.filter || "").trim().toLowerCase();
+    const sort = String(o.sort || "name").trim().toLowerCase();
+    const after = String(o.after || "").trim();
+
+    const entries = new Map(); // id -> { segs, id, source, extRow? }
+    // 1. External registered sources (e.g. core/github.js)
+    for (const [sid, prov] of EXTRA_SOURCES.entries()) {
+      if (filter && filter !== sid && filter !== "installed" && filter !== "updates") continue;
+      if (typeof prov.list === "function") {
+        const list = await prov.list(k).catch(() => []);
+        for (const raw of (Array.isArray(list) ? list : [])) {
+          const r = normExternalRow(sid, raw);
+          entries.set(r.id, { segs: r.path, id: r.id, source: sid, extRow: r });
+        }
+      }
+    }
+
+    // 2. EUS /hub entries (unless filter strictly names an external source like "github")
+    if (!filter || !EXTRA_SOURCES.has(filter)) {
+      if (filter === "installed" || filter === "pinned") {
+        const inst = await installedSet(k);
+        const tr = await trackMap(k);
+        const keys = filter === "pinned" ? Object.keys(tr) : [...inst.keys()];
+        for (const key of keys) {
+          const segs = key.split("\n").filter(Boolean);
+          if (segs.length < 2 || isSysPath(segs) || isShellPath(segs)) continue;
+          const id = segs.join("/");
+          if (!entries.has(id)) entries.set(id, { segs, id, source: "eus" });
+        }
+      } else {
+        const topNames = await k.ledger.childrenOf(["hub"]).catch(() => []);
+        const sysTop = ((window.LT && LT.PATHS && LT.PATHS.SYS_CODE) || ["hub", "sys"])[1] || "sys";
+        for (const n of topNames) {
+          if (!n || n.startsWith(".") || n === sysTop) continue;
+          const segs = ["hub", n];
+          if (isShellPath(segs)) continue;
+          const id = segs.join("/");
+          if (!entries.has(id)) entries.set(id, { segs, id, source: "eus" });
+        }
+        for (const segs of await managedPaths(k)) {
+          const id = segs.join("/");
+          if (!entries.has(id)) entries.set(id, { segs, id, source: "eus" });
+        }
+      }
+    }
+
+    let cands = [...entries.values()];
+    if (filter && EXTRA_SOURCES.has(filter)) cands = cands.filter((c) => c.source === filter);
+    if (q) cands = cands.filter((c) => c.id.toLowerCase().includes(q) || (c.extRow && c.extRow.name.toLowerCase().includes(q)));
+
+    // Cheap sort before materializing when sorting by name/id!
+    const deepFilter = filter && !["installed", "pinned", ...EXTRA_SOURCES.keys()].includes(filter);
+    const deepSort = sort && sort !== "name";
+    if (!deepFilter && !deepSort) {
+      cands.sort((a, b) => a.id.localeCompare(b.id));
+      const total = cands.length;
+      let startIdx = 0;
+      if (after) {
+        const idx = cands.findIndex((c) => c.id === after);
+        if (idx >= 0) startIdx = idx + 1;
+      }
+      const slice = cands.slice(startIdx, startIdx + limit);
+      const items = [];
+      for (const c of slice) items.push(c.extRow || await buildStatusRow(k, c.segs, { fast: total > 200 || o.fast === true }));
+      const next = startIdx + limit < total ? slice[slice.length - 1].id : null;
+      return { items, total, next, summary: liveSummary(k) };
+    }
+
+    // Deep filter or deep sort (materialize rows; cap scan cleanly)
+    const mat = [];
+    for (const c of cands) {
+      const r = c.extRow || await buildStatusRow(k, c.segs, { fast: cands.length > 200 });
+      if (filter === "updates" && !(r.newest.behind > 0)) continue;
+      if (filter === "downloading" && r.phase !== "downloading") continue;
+      if (filter === "backed" && !r.backed.mine) continue;
+      if (filter === "paused" && r.phase !== "paused") continue;
+      if (filter === "failed" && r.phase !== "failed") continue;
+      mat.push(r);
+    }
+    if (sort === "size") mat.sort((a, b) => (b.bytes - a.bytes) || a.id.localeCompare(b.id));
+    else if (sort === "behind") mat.sort((a, b) => (b.newest.behind - a.newest.behind) || a.id.localeCompare(b.id));
+    else if (sort === "votes") mat.sort((a, b) => (b.newest.votes - a.newest.votes) || a.id.localeCompare(b.id));
+    else if (sort === "recent") mat.sort((a, b) => ((b.last ? b.last.at : 0) - (a.last ? a.last.at : 0)) || a.id.localeCompare(b.id));
+    else mat.sort((a, b) => a.id.localeCompare(b.id));
+
+    const total = mat.length;
+    let startIdx = 0;
+    if (after) {
+      const idx = mat.findIndex((r) => r.id === after);
+      if (idx >= 0) startIdx = idx + 1;
+    }
+    const items = mat.slice(startIdx, startIdx + limit);
+    const next = startIdx + limit < total ? items[items.length - 1].id : null;
+    return { items, total, next, summary: liveSummary(k) };
+  }
+
+  // ---- Pre-action pkg.plan({ path, action, ... }) -------------------------------------------
+  async function pkgPlan(k, p) {
+    const o = obj(p);
+    const segs = toSegs(o.path);
+    const action = String(o.action || "").trim().toLowerCase();
+    if (!segs.length || !action) throw new Error("pkg.plan requires path and action");
+    if (!isHostOrHub(o.by) && !samePath(o.by, segs)) throw deniedErr("sandboxed app may only plan for its own path");
+
+    for (const [sid, prov] of EXTRA_SOURCES.entries()) {
+      if (typeof prov.plan === "function") {
+        const ext = await prov.plan(k, segs, action, o).catch(() => null);
+        if (ext) return Object.assign({ ok: true, source: sid, path: segs, action }, ext);
+      }
+    }
+
+    const row = await buildStatusRow(k, segs, { fast: false });
+    const key = segs.join("\n");
+    const owners = await blobRefOwners(k, key);
+    const { files } = await filesOf(k, segs, !!o.tree).catch(() => ({ files: [] }));
+    const sharedWithKeys = new Set();
+    let unsharedHeldBytes = 0;
+    for (const f of files) {
+      if (owners.has(f.hash)) {
+        for (const okKey of owners.get(f.hash)) sharedWithKeys.add(okKey);
+      } else if (await k.blobs.has(f.hash)) {
+        const b = await k.blobs.get(f.hash).catch(() => null);
+        unsharedHeldBytes += (b && b.length) || f.size || 0;
+      }
+    }
+    const sharedWith = [...sharedWithKeys].map((x) => x.split("\n"));
+    const savedBytes = row.disk.saved;
+
+    let bytesToFetch = 0, bytesFreed = 0, savedDataKept = true, voteChanged = false, voteAction = "none";
+    let askCodes = [], undoable = false, undoAction = null, allowed = true, reason = "";
+
+    if (action === "install" || action === "get-now" || action === "resume") {
+      bytesToFetch = Math.max(0, row.bytes - row.got);
+      undoable = action === "install" && !row.installed;
+      undoAction = undoable ? "remove" : (action === "resume" ? "pause" : null);
+    } else if (action === "open-ready") {
+      bytesToFetch = Math.max(0, row.startBytes - row.startGot);
+    } else if (action === "pause") {
+      undoable = true; undoAction = "resume";
+    } else if (action === "cancel") {
+      bytesFreed = Math.max(0, row.got - row.disk.program);
+    } else if (action === "switch") {
+      bytesToFetch = Math.max(0, row.bytes - row.got);
+      askCodes = row.askCodes;
+      undoable = true; undoAction = "rollback";
+      if (row.newest.needsAbi) { allowed = false; reason = "abi"; }
+    } else if (action === "back") {
+      voteChanged = true; voteAction = "back";
+      undoable = true; undoAction = "unback";
+      if (!isHostOrHub(o.by)) { allowed = false; reason = "host-only"; }
+    } else if (action === "unback") {
+      voteChanged = true; voteAction = "unback";
+      undoable = true; undoAction = "back";
+      if (!isHostOrHub(o.by)) { allowed = false; reason = "host-only"; }
+    } else if (action === "pin") {
+      undoable = true; undoAction = "unpin";
+    } else if (action === "unpin") {
+      undoable = true; undoAction = "pin";
+    } else if (action === "rollback") {
+      allowed = row.can.includes("rollback");
+      if (!allowed) reason = "no-previous";
+      undoable = allowed; undoAction = allowed ? "switch" : null;
+    } else if (action === "remove") {
+      bytesFreed = unsharedHeldBytes;
+      savedDataKept = true;
+      voteChanged = false;
+      undoable = true; undoAction = "install";
+    } else if (action === "remove-data") {
+      bytesFreed = savedBytes;
+      savedDataKept = false;
+      voteChanged = false;
+      undoable = false; undoAction = null;
+    } else {
+      allowed = false; reason = "unknown-action";
+    }
+
+    return {
+      ok: allowed,
+      path: segs,
+      action,
+      allowed,
+      reason,
+      bytesToFetch,
+      bytesFreed,
+      sharedWith,
+      savedDataKept,
+      savedDataBytes: savedBytes,
+      voteChanged,
+      voteAction,
+      askCodes,
+      undoable,
+      undoAction,
+    };
+  }
+
+  // ---- Crash-safe Inflight Persistence & Unified performAction / pkgAct ---------------------
+  async function setInflight(k, key, rec) {
+    const cur = obj(await k.local.get(INFLIGHT_KEY).catch(() => null));
+    if (rec) cur[key] = rec;
+    else delete cur[key];
+    await k.local.set(INFLIGHT_KEY, cur).catch(() => null);
+  }
+
+  async function resumeInflight(k) {
+    const cur = obj(await k.local.get(INFLIGHT_KEY).catch(() => null));
+    const keys = Object.keys(cur);
+    let resumed = 0;
+    for (const key of keys) {
+      const rec = obj(cur[key]);
+      const segs = toSegs(rec.path || key.split("\n"));
+      const action = String(rec.action || "");
+      if (!segs.length || !action) { await setInflight(k, key, null); continue; }
+      if (["install", "get-now", "resume", "switch"].includes(action)) {
+        await performAction(k, segs, action, Object.assign({}, obj(rec.opts), { byAuto: true, reason: "resume-after-crash" })).catch(() => null);
+        resumed++;
+      } else {
+        await setInflight(k, key, null);
+      }
+    }
+    return { resumed };
+  }
+
+  async function performAction(k, segsIn, actionIn, opts = {}) {
+    const segs = toSegs(segsIn);
+    const key = segs.join("\n");
+    const action = String(actionIn || "").trim().toLowerCase();
+    const byApp = opts.by;
+    const actor = opts.byAuto ? "auto" : "me";
+
+    // Strict host rules!
+    if ((action === "back" || action === "unback") && !isHostOrHub(byApp)) {
+      throw deniedErr("no sandboxed app may back or unback in your name");
+    }
+    if (action !== "open-ready" && !opts.byAuto && !isHostOrHub(byApp)) {
+      if (!samePath(byApp, segs) || ["switch", "remove", "remove-data", "pin", "unpin"].includes(action)) {
+        if (!(await confirmFor(byApp, `wants to run "${action}" on /${segs.join("/")}.`))) throw new Error("cancelled");
+      }
+    }
+
+    // Delegate to registered external source if it owns this path (logging into the SAME journal!)
+    for (const [sid, prov] of EXTRA_SOURCES.entries()) {
+      if (typeof prov.act === "function") {
+        let ext = null;
+        try { ext = await prov.act(k, segs, action, opts); }
+        catch (e) {
+          if (e && e.code && e.code !== "not_owner") throw e;
+          throw e;
+        }
+        if (ext) {
+          if (ext.ok !== false && action !== "open-ready") {
+            await logActivity(k, {
+              path: segs,
+              action: ext.action || action,
+              by: actor,
+              reason: opts.reason || sid,
+              fromHash: ext.fromHash,
+              toHash: ext.toHash || ext.hash,
+              bytes: ext.bytesFreed != null ? ext.bytesFreed : ext.bytes,
+              undo: ext.undo || null,
+            });
+          }
+          emitStatus(k, segs);
+          return Object.assign({ ok: true, source: sid, path: segs, action }, ext);
+        }
+      }
+    }
+
+    return withPathLock(k, segs, async () => {
+      const durable = ["install", "get-now", "resume", "switch"].includes(action);
+      if (durable) await setInflight(k, key, { path: segs, action, opts: { hash: opts.hash, tree: !!opts.tree }, at: nowMs(k) });
+      try {
+        const s = state(k);
+        const cfg = await loadSettings(k);
+
+        if (action === "install" || action === "get-now" || action === "resume") {
+          const pausedMap = await loadPaused(k);
+          if (pausedMap[key]) { delete pausedMap[key]; await savePaused(k, pausedMap); }
+
+          const tr = (await trackMap(k))[key] || null;
+          const target = await resolveCommunityTarget(k, segs, tr);
+          const toMeta = target && target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+          const tree = !!opts.tree;
+
+          if (action === "install" && typeof k.install === "function" && !isShellPath(segs) && !isSysPath(segs)) {
+            const name = String(opts.name || toMeta.name || segs[segs.length - 1]).slice(0, 80);
+            await k.install({ path: segs, name, shelf: opts.shelf }).catch(() => null);
+          }
+
+          await markKept(k, segs, tree);
+          const meas = target ? await measureStartAndFull(k, segs, target, toMeta) : null;
+          const forceWifi = opts.wifi === false || opts.wifiOnly === false || action === "get-now";
+
+          if (meas && !meas.complete) {
+            const blockedBy = forceWifi ? "" : backgroundBlockedReason(k, cfg, meas.bytes);
+            if (blockedBy && !opts.byAuto && action !== "install") {
+              emitStatus(k, segs);
+              return { ok: true, path: segs, action, blocked: blockedBy === "metered" ? "wifi" : blockedBy, openable: meas.openable, bytes: meas.bytes, got: meas.got };
+            }
+            // Fast first install: queue ordered start-set at high priority FIRST, rest in background!
+            if (meas.missingStart.length) await queueDownload(k, meas.missingStart, true);
+            if (meas.missingRest.length) await queueDownload(k, meas.missingRest, action === "get-now");
+          }
+          if (k.port && typeof k.port.need === "function" && (!meas || !meas.complete)) {
+            const ent = await entriesOf(k, segs, tree).catch(() => [{ path: segs, tree }]);
+            for (const e of ent) {
+              await Promise.race([
+                k.port.need(e.path, e.tree ? { subtree: true } : {}).catch(() => null),
+                new Promise((r) => unref(setTimeout(r, 30))),
+              ]);
+            }
+          }
+
+          if (target && target.hash && meas && meas.openable) {
+            const actAll = await activeMap(k);
+            if (!actAll[key] || !actAll[key].hash) {
+              await commitSwitch(k, segs, target, toMeta, meas.allFiles, null, false);
+            }
+          }
+
+          await logActivity(k, {
+            path: segs, action, by: actor, reason: opts.reason || action,
+            toHash: target && target.hash, bytes: meas ? meas.bytes : 0,
+            undo: action === "install" ? { path: segs, action: "remove" } : (action === "resume" ? { path: segs, action: "pause" } : null),
+          });
+          if (cfg.diskBudgetBytes > 0) await enforceDiskBudget(k).catch(() => null);
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action, openable: !!(meas && meas.openable), complete: !!(meas && meas.complete), bytes: meas ? meas.bytes : 0, got: meas ? meas.got : 0 };
+        }
+
+        if (action === "open-ready") {
+          const tr = (await trackMap(k))[key] || null;
+          const target = await resolveCommunityTarget(k, segs, tr);
+          const toMeta = target && target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+          const meas = target ? await measureStartAndFull(k, segs, target, toMeta) : { openable: false, missingStart: [], bytes: 0, got: 0, startBytes: 0, startGot: 0 };
+          if (!meas.openable && meas.missingStart.length) await queueDownload(k, meas.missingStart, true);
+          return { ok: true, path: segs, action, openable: meas.openable, missingStart: meas.missingStart.length, bytes: meas.bytes, got: meas.got, startBytes: meas.startBytes, startGot: meas.startGot };
+        }
+
+        if (action === "pause") {
+          const cur = await progress(k, segs);
+          if (k.port) for (const e of cur.entries) await k.port.clearNeed(e.path).catch(() => null);
+          const rec = s.recs.get(key);
+          if (rec && rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+          const pausedMap = await loadPaused(k);
+          pausedMap[key] = { at: nowMs(k), why: opts.reason || "user" };
+          await savePaused(k, pausedMap);
+          await logActivity(k, { path: segs, action: "pause", by: actor, reason: opts.reason || "user", undo: { path: segs, action: "resume" } });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "pause" };
+        }
+
+        if (action === "cancel") {
+          const cur = await progress(k, segs);
+          if (k.port) for (const e of cur.entries) await k.port.clearNeed(e.path).catch(() => null);
+          const rec = s.recs.get(key);
+          if (rec && rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+          const tree = !!(await keptOf(k, segs) || {}).tree;
+          for (const f of (await filesOf(k, segs, tree)).files) {
+            if (!(await k.blobs.has(f.hash))) await k.blobs.clearPartial(f.hash).catch(() => null);
+          }
+          const pausedMap = await loadPaused(k);
+          delete pausedMap[key];
+          await savePaused(k, pausedMap);
+          await logActivity(k, { path: segs, action: "cancel", by: actor, reason: opts.reason || "user", undo: null });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "cancel" };
+        }
+
+        if (action === "switch") {
+          const actAll = await activeMap(k);
+          const prevAct = actAll[key] || null;
+          let target = null;
+          if (opts.hash) {
+            target = await claimForHash(k, segs, String(opts.hash).toLowerCase());
+            if (!target && (await k.blobs.has(String(opts.hash).toLowerCase()))) {
+              target = { hash: String(opts.hash).toLowerCase(), meta: opts.meta || "", votes: 0 };
+            }
+            if (!target) throw new Error("version not found");
+          } else {
+            const tr = (await trackMap(k))[key] || null;
+            target = await resolveCommunityTarget(k, segs, tr);
+            if (!target || !target.hash) throw new Error("no target version");
+          }
+          const toMeta = target.meta ? obj(await k.blobs.getJSON(target.meta).catch(() => null)) : {};
+          const { files } = await closureFilesFor(k, segs, target, toMeta);
+          const meas = await measureClosure(k, files);
+          if (!meas.complete) {
+            await queueDownload(k, meas.missing, true);
+            emitStatus(k, segs);
+            return { ok: true, path: segs, action: "switch", pending: true, bytes: meas.bytes, got: meas.got };
+          }
+          // Unpin hash if switching explicitly to a different hash
+          const tMap = await trackMap(k);
+          if (tMap[key] && tMap[key].hash && tMap[key].hash !== target.hash) {
+            delete tMap[key];
+            s.track = tMap;
+            await k.local.set(TRACK, tMap).catch(() => null);
+          }
+          await commitSwitch(k, segs, target, toMeta, files, prevAct, !!opts.remount);
+          await logActivity(k, {
+            path: segs, action: "switch", by: actor, reason: opts.reason || "user",
+            fromHash: prevAct && prevAct.hash, toHash: target.hash,
+            undo: prevAct && prevAct.hash ? { path: segs, action: "rollback" } : null,
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "switch", hash: target.hash, version: String(toMeta.version || "") };
+        }
+
+        if (action === "rollback") {
+          const actAll = await activeMap(k);
+          const cur = actAll[key];
+          const stack = cur && Array.isArray(cur.prevStack) && cur.prevStack.length
+            ? cur.prevStack.slice()
+            : (cur && cur.prevGood && cur.prevGood.hash ? [cur.prevGood] : []);
+          if (!stack.length) throw new Error("no previous version to roll back to");
+          const prev = stack.shift();
+          const fromHash = cur.hash;
+          actAll[key] = {
+            hash: prev.hash,
+            meta: prev.meta || "",
+            version: prev.version || "",
+            at: nowMs(k),
+            files: prev.files || {},
+            prevGood: stack[0] || null,
+            prevStack: stack,
+          };
+          await saveActive(k, actAll);
+          if (opts.remount && window.LT && LT.Sandbox && typeof LT.Sandbox.remountApp === "function") {
+            await LT.Sandbox.remountApp(k, segs).catch(() => null);
+          }
+          await logActivity(k, {
+            path: segs, action: "rollback", by: actor, reason: opts.reason || "user",
+            fromHash, toHash: prev.hash,
+            undo: fromHash ? { path: segs, action: "switch", hash: fromHash } : null,
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "rollback", hash: prev.hash, version: prev.version || "" };
+        }
+
+        if (action === "back") {
+          let hash = opts.hash ? String(opts.hash).toLowerCase() : "";
+          let metaHash = opts.meta || "";
+          if (!hash) {
+            const tr = (await trackMap(k))[key] || null;
+            const target = await resolveCommunityTarget(k, segs, tr);
+            if (!target || !target.hash) throw new Error("no version to back");
+            hash = target.hash;
+            metaHash = target.meta || "";
+          } else if (!metaHash) {
+            const c = await claimForHash(k, segs, hash);
+            if (c && c.meta) metaHash = c.meta;
+          }
+          if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad hash");
+          await k.db.endorse(segs, hash, metaHash);
+          s.rising = null;
+          await logActivity(k, {
+            path: segs, action: "back", by: actor, reason: opts.reason || "user",
+            toHash: hash, undo: { path: segs, action: "unback" },
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "back", hash };
+        }
+
+        if (action === "unback") {
+          // Withdraw ONLY my public claim on this exact node; never uninstalls or deletes blobs!
+          const me = String((k.id && k.id.pubHex) || "").toLowerCase();
+          const prevMine = (await k.ledger.at(segs).catch(() => [])).filter((c) => c && c.hash && String(c.pub).toLowerCase() === me).sort((a, b) => b.ts - a.ts)[0] || null;
+          await k.db.remove(segs, { tree: false });
+          s.rising = null;
+          await logActivity(k, {
+            path: segs, action: "unback", by: actor, reason: opts.reason || "user",
+            fromHash: prevMine && prevMine.hash,
+            undo: prevMine && prevMine.hash ? { path: segs, action: "back", hash: prevMine.hash, meta: prevMine.meta || "" } : null,
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "unback" };
+        }
+
+        if (action === "pin") {
+          const map = await trackMap(k);
+          const prev = map[key] ? Object.assign({}, map[key]) : null;
+          const hash = opts.hash ? String(opts.hash).toLowerCase() : "";
+          const pub = opts.pub ? String(opts.pub).toLowerCase() : "";
+          if (hash && !/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad hash");
+          if (pub && !/^[0-9a-f]{64}$/.test(pub)) throw new Error("bad pub");
+          if (!hash && !pub) throw new Error("pin needs hash or pub");
+          const matched = (await k.ledger.at(segs)).find((c) => c.hash && ((hash && c.hash === hash) || (!hash && String(c.pub).toLowerCase() === pub)));
+          const heldLocally = !matched && hash ? await k.blobs.has(hash) : false;
+          if (!matched && !heldLocally) throw new Error("nobody signed that version here");
+          const entry = { at: nowMs(k) };
+          if (hash) entry.hash = hash;
+          if (hash && matched && matched.meta) entry.meta = matched.meta;
+          else if (hash && opts.meta) entry.meta = opts.meta;
+          if (pub) entry.pub = pub;
+          map[key] = entry;
+          s.track = map;
+          s.rising = null;
+          await k.local.set(TRACK, map);
+          if (k.port) for (const e of (await progress(k, segs)).entries) k.port.need(e.path, e.tree ? { subtree: true } : {}).catch(() => null);
+          await logActivity(k, {
+            path: segs, action: "pin", by: actor, reason: opts.reason || "user",
+            toHash: hash || undefined,
+            undo: prev ? { path: segs, action: "pin", hash: prev.hash, pub: prev.pub } : { path: segs, action: "unpin" },
+          });
+          emitStatus(k, segs);
+          return Object.assign({ ok: true, path: segs, action: "pin" }, entry);
+        }
+
+        if (action === "unpin") {
+          const map = await trackMap(k);
+          const prev = map[key] ? Object.assign({}, map[key]) : null;
+          delete map[key];
+          s.track = map;
+          s.rising = null;
+          await k.local.set(TRACK, map);
+          await logActivity(k, {
+            path: segs, action: "unpin", by: actor, reason: opts.reason || "user",
+            fromHash: prev && prev.hash,
+            undo: prev ? { path: segs, action: "pin", hash: prev.hash, pub: prev.pub } : null,
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "unpin", off: true };
+        }
+
+        if (action === "remove") {
+          // Stop downloads, take off Start (NEVER revokeProgram / withdraw public vote!), clear active/track/kept,
+          // and delete ONLY unshared blobs (never touching blobs shared with other installed programs or user saved data!).
+          const cur = await progress(k, segs);
+          if (k.port) for (const e of cur.entries) await k.port.clearNeed(e.path).catch(() => null);
+          const rec = s.recs.get(key);
+          if (rec && rec.lastFiles && rec.lastFiles.length) cancelCandidateNeeds(k, rec.lastFiles);
+
+          const owners = await blobRefOwners(k, key);
+          const tree = !!(await keptOf(k, segs) || {}).tree;
+          const { files } = await filesOf(k, segs, tree).catch(() => ({ files: [] }));
+          let bytesFreed = 0;
+          for (const f of files) {
+            if (owners.has(f.hash)) continue; // Shared with another installed program -> KEEP!
+            if (await k.blobs.has(f.hash)) {
+              const b = await k.blobs.get(f.hash).catch(() => null);
+              bytesFreed += (b && b.length) || f.size || 0;
+              await k.blobs.del(f.hash).catch(() => null);
+            }
+          }
+          // Clear kept, active, track, paused
+          const kept = obj(await k.local.get(KEPT).catch(() => null));
+          delete kept[key];
+          await k.local.set(KEPT, kept).catch(() => null);
+          const actAll = await activeMap(k);
+          delete actAll[key];
+          await saveActive(k, actAll);
+          const tMap = await trackMap(k);
+          if (tMap[key]) { delete tMap[key]; s.track = tMap; await k.local.set(TRACK, tMap).catch(() => null); }
+          const pausedMap = await loadPaused(k);
+          if (pausedMap[key]) { delete pausedMap[key]; await savePaused(k, pausedMap); }
+
+          // Take off Start menu WITHOUT del/revokeProgram (vote stays intact!)
+          if (!opts.keepStart && typeof k.uninstall === "function") {
+            await k.uninstall(segs, { del: false }).catch(() => null);
+          }
+
+          await logActivity(k, {
+            path: segs, action: opts.isEvict ? "evict" : "remove", by: actor, reason: opts.reason || "user",
+            bytes: bytesFreed, undo: { path: segs, action: "install" },
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: opts.isEvict ? "evict" : "remove", bytesFreed, voteChanged: false, savedDataKept: true };
+        }
+
+        if (action === "remove-data") {
+          // Delete ONLY this user's own saved app data & local usage/history; public vote stays intact!
+          const leaf = segs[segs.length - 1];
+          let bytesFreed = await savedDataSizeOf(k, segs);
+          if (leaf && k.appStatePath && k.db && typeof k.db.remove === "function") {
+            await k.db.remove(k.appStatePath(leaf), { tree: true }).catch(() => null);
+          }
+          const u = await usage(k);
+          delete u[segs.join("/")];
+          await k.local.set(USAGE, u).catch(() => null);
+          const h = await history(k);
+          delete h[segs.join("/")];
+          await k.local.set(HISTORY, h).catch(() => null);
+          await logActivity(k, {
+            path: segs, action: "remove-data", by: actor, reason: opts.reason || "user",
+            bytes: bytesFreed, undo: null,
+          });
+          emitStatus(k, segs);
+          return { ok: true, path: segs, action: "remove-data", bytesFreed, voteChanged: false, savedDataKept: false };
+        }
+
+        throw new Error("unknown pkg action: " + action);
+      } finally {
+        if (durable) await setInflight(k, key, null);
+      }
+    });
+  }
+
+  async function pkgAct(k, p) {
+    const o = obj(p);
+    const action = String(o.action || "").trim().toLowerCase();
+    if (!action) throw new Error("pkg.act requires action");
+
+    // Undo an entry from pkg.activity
+    if (action === "undo") {
+      if (!isHostOrHub(o.by) && !(await confirmFor(o.by, "wants to undo a Hub action."))) throw new Error("cancelled");
+      const list = await loadActivity(k);
+      const entry = list.find((e) => e.id === String(o.id || ""));
+      if (!entry || !entry.undo) throw new Error("nothing to undo");
+      if (entry.undone) return { ok: true, alreadyUndone: true, id: entry.id };
+      const u = entry.undo;
+      const res = await performAction(k, u.path, u.action, Object.assign({}, u, { by: o.by, reason: "undo:" + entry.id }));
+      entry.undone = true;
+      await k.local.set(ACTIVITY_KEY, list).catch(() => null);
+      return Object.assign({ ok: true, undone: entry.id }, res);
+    }
+
+    // Batch paths
+    if (Array.isArray(o.paths)) {
+      const results = [];
+      for (const rawP of o.paths) {
+        const segs = toSegs(rawP);
+        try {
+          const r = await performAction(k, segs, action, o);
+          results.push(r);
+        } catch (e) {
+          results.push({ ok: false, path: segs, action, error: String((e && e.message) || e) });
+        }
+      }
+      return { ok: results.every((r) => r.ok), action, results };
+    }
+
+    const segs = toSegs(o.path);
+    if (!segs.length) throw new Error("pkg.act requires path or paths");
+    return performAction(k, segs, action, o);
+  }
+
+  /** Registration point for additional package sources (e.g. core/github.js) feeding into pkg.status/plan/act. */
+  function registerSource(id, provider) {
+    const sid = String(id || "").trim().toLowerCase();
+    if (!sid || !provider || typeof provider !== "object") throw new Error("registerSource requires id and provider");
+    EXTRA_SOURCES.set(sid, provider);
+    return () => { if (EXTRA_SOURCES.get(sid) === provider) EXTRA_SOURCES.delete(sid); };
+  }
+
   function mount(k) {
     if (k.db) k.db.track = (segs, v) => lensTrack(k, segs, v);
     trackMap(k).catch(() => null);
     activeMap(k).catch(() => null);
     policyStore(k).catch(() => null);
     badMap(k).catch(() => null);
+    loadSettings(k).catch(() => null);
+    loadActivity(k).catch(() => null);
+    loadPaused(k).catch(() => null);
+    resumeInflight(k).catch(() => null);
     const s = state(k);
     if (k.db && typeof k.db.watch === "function") {
       k.db.watch(["hub"], (path, _pub, rec) => {
@@ -1587,7 +2962,7 @@
         managedPaths(k).then((roots) => {
           for (const r of roots) {
             const rk = r.join("\n");
-            if (ps === rk || ps.startsWith(rk + "\n")) scheduleReconcile(k, r);
+            if (ps === rk || ps.startsWith(rk + "\n")) { scheduleReconcile(k, r); emitStatus(k, r); }
           }
         }).catch(() => null);
       });
@@ -1595,11 +2970,14 @@
     if (k.on) {
       k.on("sync.progress", () => {
         for (const rec of s.recs.values()) {
-          if (rec.state === "downloading") scheduleReconcile(k, rec.path);
+          if (rec.state === "downloading") { scheduleReconcile(k, rec.path); emitStatus(k, rec.path); }
         }
       });
+      k.on("install", () => { if (s.settings) applySettingsToPort(k, s.settings); });
+      k.on("config", () => { if (s.settings) applySettingsToPort(k, s.settings); });
       k.on("identity", () => {
         if (s.checkT) clearInterval(s.checkT);
+        if (s.statusT) clearTimeout(s.statusT);
         for (const t of s.debounce.values()) clearTimeout(t);
         s.debounce.clear();
         S.delete(k);
@@ -1608,16 +2986,21 @@
     s.checkT = unref(setInterval(() => { tickUpdates(k).catch(() => null); }, s.cfg.checkMs));
 
     k.svc("pkg", {
+      status: (p) => pkgStatus(k, p),
+      plan: (p) => pkgPlan(k, p),
+      act: (p) => pkgAct(k, p),
+      activity: (p) => pkgActivity(k, p),
+      settings: (p) => pkgSettings(k, p),
       info: (p) => info(k, obj(p).path || p),
       icon: (p) => icon(k, obj(p).path || p),
       children: (p) => children(k, obj(p).path || p),
       progress: (p) => progress(k, obj(p).path || p, obj(p)),
       get: (p) => get(k, obj(p).path || p, obj(p)),
       keep: (p) => get(k, obj(p).path || p, obj(p)),
-      pause: (p) => pause(k, obj(p).path || p),
+      pause: (p) => pause(k, obj(p).path || p, obj(p)),
       resume: (p) => get(k, obj(p).path || p, obj(p)),
-      cancel: (p) => cancel(k, obj(p).path || p),
-      remove: (p) => remove(k, obj(p).path || p),
+      cancel: (p) => cancel(k, obj(p).path || p, obj(p)),
+      remove: (p) => remove(k, obj(p).path || p, obj(p)),
       storage: () => storage(k),
       wifi: (p) => setWifi(k, p),
       usage: () => usage(k),
@@ -1630,7 +3013,12 @@
       updatePolicy: (p) => updatePolicy(k, p),
       launchCheck: (p) => launchCheck(k, p),
     }, {
-      _hint: "Hub units: a node brings its closure (body + .icon + signed meta.need); children are their own units; automatic staged updates with crash rollback",
+      _hint: "Coherent Hub engine: single status row (codes only), pre-action plan, batch act, visible activity journal with undo, expert local settings & safe LRU eviction",
+      status: { hint: "unified paged program status {path?|paths?|q?, filter?, sort?, limit?, after?} -> {items, total, next, summary} (codes only)", sig: "<json>", readOnly: true },
+      plan: { hint: "preview an action before running {path, action, ...} -> bytesToFetch, bytesFreed, sharedWith, savedDataKept, voteChanged, askCodes, undoable", sig: "<json>", readOnly: true },
+      act: { hint: "execute one or batch actions {path|paths, action: install|open-ready|get-now|pause|resume|cancel|switch|back|unback|pin|unpin|rollback|remove|remove-data|undo}", sig: "<json>" },
+      activity: { hint: "local journal of automatic and user actions + live summary {since?, limit?}", sig: "<json>", readOnly: true },
+      settings: { hint: "device-local expert controls {downCapBps?, upCapBps?, maxConcurrent?, sources?, sourceOrder?, allowedHours?, metered?, diskBudgetBytes?, keepOld?}", sig: "<json>" },
       info: { hint: "name, description, version, icon, child apps, my usage {path}", sig: "<json>", readOnly: true },
       icon: { hint: "icon as a data URL {path}", sig: "<json>", readOnly: true },
       children: { hint: "child apps under a program {path}", sig: "<json>", readOnly: true },
@@ -1640,7 +3028,7 @@
       pause: { hint: "stop fetching; partial bytes stay {path}", sig: "<json>" },
       resume: { hint: "continue a paused fetch {path}", sig: "<json>" },
       cancel: { hint: "stop fetching and drop partial bytes {path}", sig: "<json>" },
-      remove: { hint: "delete downloaded bytes; the signed claim stays {path}", sig: "<json>" },
+      remove: { hint: "delete unshared downloaded bytes; signed claim and saved data stay {path}", sig: "<json>" },
       storage: { hint: "installed and kept items, sizes, and source", sig: "", readOnly: true },
       wifi: { hint: "Wi-Fi only for items over min bytes {on, min?}", sig: "<json>" },
       usage: { hint: "how often each program was opened here (device-local)", sig: "", readOnly: true },
@@ -1648,7 +3036,7 @@
       versions: { hint: "every version of one node: mainstream and rising exclude the ABI builtin, plus what I backed and ran {path}", sig: "<json>", readOnly: true },
       rising: { hint: "versions backed in the last {days:40} that are not the main one yet, by votes; pioneers {days?, limit?, under?, fresh?}", sig: "<json>", readOnly: true },
       publish: { hint: "sign a program from your workspace onto /hub {path, from|source, name, version, description?, notes?, shelf?, icon?, payload?, need?}; payload adds .pkg/** to need; you confirm unless Hub asks", sig: "<json>" },
-      updates: { hint: "per-app update status {path?} -> [{path, from, to, behind, bytes, got, state, sources, needsAbi, morePower}]", sig: "<json>", readOnly: true },
+      updates: { hint: "per-app update status {path?} -> [{path, from, to, behind, bytes, got, state, sources, needsAbi, morePower, askCodes}]", sig: "<json>", readOnly: true },
       update: { hint: "act on an app update {path, now|later|useOld|skip}", sig: "<json>" },
       updatePolicy: { hint: "read or set auto-update policy {path?, auto|ask|off}", sig: "<json>" },
       launchCheck: { hint: "launcher status when opening an app {path} -> outdated, canRunOld, progress, state", sig: "<json>", readOnly: true },
@@ -1657,12 +3045,20 @@
 
   window.LT = Object.assign(window.LT || {}, {
     Pkg: {
-      mount, noteRun, isShellPath, noteCrash, onGuestClosed, checkMorePower,
+      mount, noteRun, isShellPath, noteCrash, onGuestClosed, checkMorePower, powerCodes, powerWords,
+      status: pkgStatus, plan: pkgPlan, act: pkgAct, activity: pkgActivity, settings: pkgSettings,
+      registerSource, emitStatus,
       updates, update: updateAction, updatePolicy, launchCheck,
       _tick: tickUpdates,
       _reconcile: reconcilePath,
+      _resumeInflight: resumeInflight,
       _setClock: (k, fn) => { state(k).clock = fn; },
       _setConfig: (k, patch) => { Object.assign(state(k).cfg, obj(patch)); },
+      _mockRunning: (k, path, info) => {
+        const key = toSegs(path).join("\n");
+        if (info == null) state(k).mockRun.delete(key);
+        else state(k).mockRun.set(key, info);
+      },
       _setMockRunning: (k, path, info) => {
         const key = toSegs(path).join("\n");
         if (info == null) state(k).mockRun.delete(key);

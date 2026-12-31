@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>EUS Wallet Hooks — Bare Test Page</title>
+  <style>
+    body { font: 13px/1.5 system-ui, sans-serif; max-width: 760px; margin: 16px auto; padding: 0 12px; color: #111; }
+    button { padding: 6px 10px; margin: 2px 4px 2px 0; cursor: pointer; }
+    pre { background: #f4f5f7; padding: 10px; border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    textarea, input { width: 100%; box-sizing: border-box; font: 12px monospace; margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <h2>EUS Wallet &amp; Chain Engine — Bare Test Page</h2>
+  <p>Host-only hooks verification page (UI screens intentionally minimal).</p>
+  <section>
+    <b>Identity &amp; Providers</b>
+    <div id="id-info">Booting…</div>
+    <div style="margin-top:6px">
+      <button id="btn-providers">Refresh Providers</button>
+      <button id="btn-link">Link Wallet (EIP-712)</button>
+      <button id="btn-link-191">Link Wallet (EIP-191)</button>
+      <button id="btn-rotate">Rotate to New EUS Key</button>
+      <button id="btn-revoke">Revoke Delegation</button>
+      <button id="btn-view">View State</button>
+    </div>
+    <pre id="providers-out"></pre>
+  </section>
+  <section>
+    <b>QR / Paste Fallback (file: / iOS / no extension)</b>
+    <input id="manual-addr" placeholder="0x... wallet address">
+    <button id="btn-req">Build Request</button>
+    <textarea id="req-text" rows="5" readonly placeholder="Human-readable request"></textarea>
+    <input id="manual-sig" placeholder="Paste 0x... signature from external wallet">
+    <button id="btn-complete">Complete Offline</button>
+  </section>
+  <section>
+    <b>Output</b>
+    <pre id="out"></pre>
+  </section>
+
+  <script src="/sys/seed.js"></script>
+  <script src="/linetree.js"></script>
+  <script src="/sys/paths.js"></script>
+  <script src="/sys/theme.js"></script>
+  <script src="/core/util.js"></script>
+  <script src="/core/ed25519.js"></script>
+  <script src="/core/identity.js"></script>
+  <script src="/core/store.js"></script>
+  <script src="/core/local.js"></script>
+  <script src="/core/ledger.js"></script>
+  <script src="/core/audit.js"></script>
+  <script src="/core/trust.js"></script>
+  <script src="/core/carry.js"></script>
+  <script src="/core/seal.js"></script>
+  <script src="/core/pathdb.js"></script>
+  <script src="/core/node.js"></script>
+  <script src="/core/wire.js"></script>
+  <script src="/core/boot.js"></script>
+  <script src="/core/ui.js"></script>
+  <script src="/core/camera.js"></script>
+  <script src="/core/sign.js"></script>
+  <script src="/core/qr.js"></script>
+  <script src="/core/gate.js"></script>
+  <script src="/core/sandbox.js"></script>
+  <script src="/core/mi.js"></script>
+  <script src="/core/topic.js"></script>
+  <script src="/core/activity.js"></script>
+  <script src="/core/pkg.js"></script>
+  <script src="/core/trend.js"></script>
+  <script src="/core/market.js"></script>
+  <script src="/core/key.js"></script>
+  <script src="/core/rule.js"></script>
+  <script src="/core/bond.js"></script>
+  <script src="/vendor/noble-secp256k1-keccak.js"></script>
+  <script src="/core/outer.js"></script>
+  <script src="/core/wallet.js"></script>
+  <script src="/core/matter.js"></script>
+  <script src="/core/round.js"></script>
+  <script src="/core/devices.js"></script>
+  <script src="/core/place.js"></script>
+  <script src="/net/p2p.js"></script>
+  <script src="/net/greet.js"></script>
+  <script src="/net/port.js"></script>
+  <script src="/kernel.js"></script>
+  <script>
+    (async function bootDemo() {
+      const $ = (id) => document.getElementById(id);
+      const show = (v) => { $("out").textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2); };
+      let k = null;
+      let lastClaim = null;
+      let lastReq = null;
+
+      async function bootNew(name) {
+        const id = await LT.deriveIdentity([name, name + "2", name + "3"], name + "@demo");
+        const nk = await LT.Kernel.boot(id);
+        nk.port.stop();
+        try { nk.p2p.signal.close(); } catch {}
+        clearInterval(nk._gcTimer);
+        k = nk;
+        window.__demoKernel = k;
+        $("id-info").textContent = `EUS: ${k.id.traceid} (${k.id.pubHex.slice(0, 16)}…)`;
+        return k;
+      }
+
+      await bootNew("alice");
+      const paintProviders = async () => {
+        const res = await k.call("wallet.providers");
+        $("providers-out").textContent = JSON.stringify(res, null, 2);
+      };
+      LT.Wallet.hooks.onProviders(paintProviders);
+      await paintProviders();
+
+      $("btn-providers").onclick = () => paintProviders().catch((e) => show(String(e)));
+      $("btn-link").onclick = async () => {
+        try {
+          const r = await k.call("wallet.link", {});
+          lastClaim = r.claim;
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-link-191").onclick = async () => {
+        try {
+          const r = await k.call("wallet.link", { sigType: "eip191" });
+          lastClaim = r.claim;
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-rotate").onclick = async () => {
+        try {
+          const prev = lastClaim;
+          await bootNew("alice-new-" + Date.now());
+          const r = await k.call("wallet.rotate", { prevClaim: prev });
+          lastClaim = r.claim;
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-revoke").onclick = async () => {
+        try {
+          const r = await k.call("wallet.revoke", { claim: lastClaim });
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-view").onclick = async () => {
+        try {
+          const r = await k.call("wallet.view", {});
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-req").onclick = async () => {
+        try {
+          lastReq = await k.call("wallet.request", { address: $("manual-addr").value });
+          $("req-text").value = lastReq.personalText;
+          window.__lastReq = lastReq;
+          show(lastReq);
+        } catch (e) { show(String(e)); }
+      };
+      $("btn-complete").onclick = async () => {
+        try {
+          const r = await k.call("wallet.complete", { request: lastReq, signature: $("manual-sig").value, sigType: "eip191" });
+          lastClaim = r.claim;
+          window.__lastResult = r;
+          show(r);
+        } catch (e) { show(String(e)); }
+      };
+      window.__demoReady = true;
+    })().catch((e) => { console.error("BOOTDEMO:", e); document.getElementById("out").textContent = String(e && e.stack || e); });
+  </script>
+</body>
+</html>

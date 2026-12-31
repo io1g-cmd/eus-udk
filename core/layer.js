@@ -3385,18 +3385,6 @@
     };
   }
 
-  async function assertCanWrite(k, segs, by) {
-    if (!Array.isArray(by) || !by.length) return;
-    const appSegs = toSegs(by);
-    if (checkUnder(segs, appSegs)) return;
-    if (checkUnder(segs, k.trust.activityHome())) return;
-    if (k._svc && k._svc.has("key")) {
-      const ok = await k.call("key.check", { pub: k.id.pubHex, need: { on: segs.join("/"), can: "write" } }).catch(() => ({ ok: false }));
-      if (ok && ok.ok) return;
-    }
-    throw new Error(`app /${appSegs.join("/")} may not write layer at /${segs.join("/")}`);
-  }
-
   async function get(k, p) {
     const o = obj(p);
     const segs = o.path ? toSegs(o.path) : [];
@@ -3413,7 +3401,6 @@
   async function set(k, p) {
     const o = obj(p);
     const segs = o.path ? toSegs(o.path) : [];
-    await assertCanWrite(k, segs, o._by);
     const body = normDecl(o.body);
     await k.db.writeJSON([...segs, LAYER_SEG], body);
     const s = st(k);
@@ -3552,7 +3539,6 @@
     const o = obj(p);
     const at = toSegs(o.at || o.path);
     if (!at.length) throw new Error("layer.acceptProgram requires at path");
-    await assertCanWrite(k, at, o._by);
     const entry = normProgramEntry({ path: o.program || o.app, can: o.can || ["speak"], until: o.until, note: o.note });
     if (!entry) throw new Error("invalid program entry (needs /hub path and can: speak|layer)");
     const curRaw = await k.db.resolveJSON([...at, PROGRAMS_SEG]).catch(() => null);
@@ -3569,7 +3555,6 @@
     const o = obj(p);
     const at = toSegs(o.at || o.path);
     if (!at.length) throw new Error("layer.revokeProgram requires at path");
-    await assertCanWrite(k, at, o._by);
     if (o.all) {
       await k.db.remove([...at, PROGRAMS_SEG]).catch(() => {});
       if (k.emit) k.emit("layer", { t: "programs", path: at, removed: true });

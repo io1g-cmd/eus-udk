@@ -161,6 +161,35 @@ A tag is first-hand: I say who you are to me. A key is second-hand: someone a no
 
 Signing needs the user's **Sign keys** access once per app; reads never ask. Events: `key` `{ t: grant · revoke · held · expired · roles · shown · own, path | pub }`.
 
+### Wallets & Circle-to-Chain
+
+EUS keys are always generated on the user's own device (never derived from a wallet signature). An external wallet signs a chain-independent EIP-712 (fallback EIP-191) delegation statement, and the EUS key counter-signs back. Wallet provider discovery and signing are **host-only** (never exposed to sandboxed apps via the gate); on `file:`, native hosts, or iOS without extensions, use the QR / paste fallback (`wallet.request` + `wallet.complete`).
+
+| Call | Scope | Effect |
+|---|---|---|
+| `wallet.providers()` | host-only | List EIP-6963 / EIP-1193 providers and QR/paste fallback availability |
+| `wallet.link({ provider?, address?, sigType?, expiresInMs? })` | host-only | Connect a wallet and sign an initial delegation (`address -> EUS key`), stored compacted |
+| `wallet.request(...)` · `wallet.complete({ request, signature, ... })` | host-only | Offline QR / paste signing fallback for `file:`, native hosts, and iOS |
+| `wallet.rotate({ mode?, provider?, address?, oldPub?, prev?, sigOld? })` | host-only | Linked rotation (`prev` + `seq = prev.seq + 1`): immediate with unrevoked old-key `sigOld`, otherwise waits from local `firstSeen`; `mode: "kin"` reuses `bond.renew` / `bond.kin` |
+| `wallet.revoke({ address?, hash?, provider?, by? })` | host-only | Revoke a delegation (valid only from the target claim's own wallet address or own EUS key) |
+| `wallet.object({ claim \| hash, reason? })` | host-only | Predecessor EUS key signs an objection during the wait; after objection only proven bonded kin majority can decide |
+| `wallet.confirm({ claim \| hash })` · `wallet.bondEvidence({ pub? })` | host-only | Sign a bonded-kin confirmation · export pre-loss ripe `{ genesis, base }` bond proofs from `core/bond.js` |
+| `wallet.view({ address?, pub? })` · `wallet.verify({ address \| claim \| claims, revocations?, objections?, kinConfirmations?, bondEvidence?, check1271? })` | read-only | Inspect or verify linked chains offline (per-device settled claim persisted in `k.local` only on default kernel checks; app time/wait overrides ignored; partial history flagged; rival un-cosigned rotations stay on prior key without clock/hash tie-break; EIP-1271 flagged `needsChainRead: true`) |
+| `chain.enable({ on, contracts? })` · `chain.view()` · `chain.setContracts({ at, contracts, byRound?, byItem? })` | host-only / read / owner | Local toggle (off by default) and circle-administered contract register (`<realm>/.chain` guarded; realm owner or passed governing round only) |
+| `chain.propose({ round, item?, tx? })` | read-only | Build an **unsigned** EIP-1559 package strictly bound to the voted `matter.tx` on a specific passed item (tally recomputed from signed answers + Merkle roster proof; `nonce` left unset until chain read); never signs or sends |
+
+UI hooks: `LT.Wallet.hooks` (`providers`, `onProviders`, `onWallet`, `onChain`, `WHAT_MOVES`). Events: `wallet`, `chain`.
+
+### Languages (data-only JSON, per-program `.lang/`)
+
+Language files are strict JSON (`{ "v": 1, "lang": "<bcp47>", "strings": { ... } }`, max 512 KB / 10,000 entries, string values only, BiDi stripped, never evaluated). System files live at `hub/sys/lang/<bcp47>.json`; every program, shared part, or game pack carries its own signed nodes at `<nodePath>/.lang/<bcp47>.json` (lookup: program -> system -> source; only the active language is fetched on demand). Any valid BCP 47 tag with a file appears automatically (`Intl.DisplayNames`, `Intl.Locale` direction, BCP 47 fallback chain).
+
+- `LT.Lang.t(en, hant?, hans?, opts?)` / `t(en, { ctx })` · `LT.Lang.f(en, vars, hant?, hans?, opts?)`: existing calls unchanged; optional context (`"@ctx:key"`), `Intl.PluralRules` (`"key#one"`, `"key#other"`), `{n:num}` / `{d:date}` / `{xs:list}`, plus `LT.Lang.num`, `date`, `fmtList`, `plural`, `forPath(path)`.
+- Trust-sensitive prompts (permission, signing, voting, wallet) use `LT.Lang.sysT` / `sysF` (system words only) and `LT.Lang.quote(text)`.
+- Service calls for ops/MI: `lang.get()`, `lang.set(code)`, `lang.list({ path? })`, `lang.missing({ path? })`, `lang.offer({ path?, lang, strings, note? })`.
+- `pkg.updates` exposes authoritative `askCodes` (`[{ code, kind, value }]`) beside system-word `asks`.
+- Coherent Hub API: `pkg.status({ path? | paths? | q?, filter?, sort?, limit?, after? })` (codes-only single row per program, paged for thousands, `listed` vs `installed` per-device files, `openable` via ordered `meta.start`), `pkg.plan({ path, action })`, `pkg.act({ path | paths, action })` (`install`, `open-ready`, `get-now`, `pause`, `resume`, `cancel`, `switch`, `back`, `unback`, `pin`, `unpin`, `rollback`, `remove`, `remove-data`, `undo`; apps may read only their own row and never `back`/`unback`), `pkg.activity({ since?, limit? })`, `pkg.settings({ ... })` (device-local token-bucket `downCapBps`/`upCapBps` enforced in `net/port.js` without starving control/facts or media, `sources.peer=false` stopping peer wants, `port.transferStats()`, concurrency, hours, metered, LRU disk budget, `keepOld`), throttled `pkg.status` event, and `LT.Pkg.registerSource(id, provider)` (wired by `core/github.js`).
+
 ### Where bytes come from
 
 A newly signed claim is announced at once (`port.live`) to peers already connected whose covenant covers that path. The law frequency stays the catch-up rhythm. A body of 16 KB or less may ride along; anything larger is the claim alone, and the receiver fetches it by need. `net.setLive(n)` is how many live claims per minute this device accepts (`0` turns it off).

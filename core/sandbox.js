@@ -715,6 +715,16 @@
     window.addEventListener("message", onMessage);
     window.addEventListener("lt-chrome", pushEnv);
     window.addEventListener("resize", pushEnv);
+    if (window.LT && LT.Lang && typeof LT.Lang.onAppLang === "function") {
+      LT.Lang.onAppLang((appKey) => {
+        for (const g of [...guests]) {
+          if (g.destroyed || !g.app || !g.app.path || g.app.path.join("/") !== appKey) continue;
+          LT.Lang.snapshotFor(g.app.path).then((lang) => {
+            if (!g.destroyed) post(g, { t: "lang", lang });
+          }).catch(() => {});
+        }
+      });
+    }
     document.addEventListener("fullscreenchange", pushEnv);
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", pushEnv);
@@ -815,7 +825,7 @@
       target: zeroPower ? { view: true, props: (spec.viewInfo && spec.viewInfo.props) || {} } : packTarget(g, spec.target),
       id: zeroPower ? null : { pubHex: k.id.pubHex, traceid: k.id.traceid },
       config: zeroPower ? {} : k.config, env: env(spec.container), ops: zeroPower ? [] : LT.Gate.opNames(),
-      lang: LT.Lang && LT.Lang.snapshot ? LT.Lang.snapshot() : null,
+      lang: LT.Lang && LT.Lang.snapshotFor ? await LT.Lang.snapshotFor(path) : (LT.Lang && LT.Lang.snapshot ? LT.Lang.snapshot() : null),
     };
     const ready = new Promise((resolve, reject) => { g.onReady = resolve; g.onFail = reject; });
     const timer = setTimeout(() => g.onFail(new Error(app.name + " did not start")), spec.bootTimeoutMs || BOOT_TIMEOUT_MS);
@@ -925,6 +935,13 @@
   // ---- runs inside the frame (opaque origin); must not close over anything above ----------
   function guestMain() {
     "use strict";
+    // Injected wallets belong to the host page only; lock them out of sandboxed app frames.
+    try { Object.defineProperty(window, "ethereum", { value: undefined, writable: false, configurable: false }); } catch {}
+    try {
+      const stopWallet = (e) => { if (e && e.stopImmediatePropagation) e.stopImmediatePropagation(); };
+      window.addEventListener("eip6963:announceProvider", stopWallet, true);
+      window.addEventListener("eip6963:requestProvider", stopWallet, true);
+    } catch {}
     const HOST = window.parent;
     const send = (m) => HOST.postMessage(Object.assign({ lt: 1 }, m), "*");
     const pending = new Map();
@@ -1326,7 +1343,7 @@
         if (!n) throw new Error("appStatePath needs name");
         return [...k.trust.profileHome(), "config", n];
       };
-      k.looksLikeHubProgram = (p) => { const s = segs(p); return s[0] === "hub" && s.length >= 2; };
+      k.looksLikeHubProgram = (p) => { const s = segs(p), gh = [...k.trust.activityHome(), "gh"]; return s[0] === "hub" ? s.length >= 2 : s.length >= gh.length + 2 && gh.every((x, i) => s[i] === x) && !s.some((x) => x.startsWith(".")); };
       k.stemPath = (p) => {
         const s = segs(p);
         const leaf = s[s.length - 1] || "";
@@ -1432,6 +1449,13 @@
           }
           try { send(out); }
           catch { send({ t: "invokeRes", id: m.id, ok: false, error: { message: "result could not be returned" } }); }
+          return;
+        }
+        case "lang": {
+          if (window.LT && LT.Lang && LT.Lang.adopt && m.lang) {
+            LT.Lang.adopt(m.lang);
+            try { window.dispatchEvent(new CustomEvent("lt-lang", { detail: { code: LT.Lang.code() } })); } catch {}
+          }
           return;
         }
         case "viewIn": {

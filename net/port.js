@@ -516,7 +516,16 @@
       this._planBusy = null;
       this._rootCursor = new Map(); // sessKey\0root -> { epoch, seq, count, xor }
       this._selfDue = new Map();    // sid -> nextDue ms (per own-device catch-up schedule)
+      this._selfMissBackoff = new Map(); // sid -> backoff ms while _needHashes non-empty
       this._selfStanceCache = null;
+      this._bw = {
+        downCap: 0, upCap: 0,
+        downTokens: 0, upTokens: 0,
+        downAt: U.now(), upAt: U.now(),
+        downWin: [], upWin: [],
+        downTotal: 0, upTotal: 0,
+        peerOff: false,
+      };
       this._syncProg = { active: false, phase: "idle", done: 0, total: 0, pct: 100, usable: true, peer: "" };
       this.sched = new Sched({
         has: (h) => this._needHashes.has(h),
@@ -1029,6 +1038,11 @@
       this._needHashes.delete(hash);
       this.sched.drop(hash);
       this.k.local.dropNeedHash(hash).catch(() => null);
+      if (this._needHashes.size === 0 && this._selfMissBackoff && this._selfMissBackoff.size) {
+        const nextAt = U.now() + SELF_FREQ * 1000;
+        for (const sid of this._selfMissBackoff.keys()) this._selfDue.set(sid, nextAt);
+        this._selfMissBackoff.clear();
+      }
     }
 
     // ---- scheduling: class, quota, preemption -------------------------------------------
@@ -1171,6 +1185,97 @@
         this._lowAbort.clear();
       }
     }
+    /** Set device-local transfer caps (bytes/sec, 0 = unlimited) and peer-want toggle. Does not touch control, facts, or media. */
+    setLimits(o = {}) {
+      if (o.downCapBps != null) {
+        const v = Math.max(0, Math.floor(Number(o.downCapBps) || 0));
+        this._bw.downCap = v;
+        this._bw.downTokens = 0;
+        this._bw.downAt = U.now();
+      }
+      if (o.upCapBps != null) {
+        const v = Math.max(0, Math.floor(Number(o.upCapBps) || 0));
+        this._bw.upCap = v;
+        this._bw.upTokens = 0;
+        this._bw.upAt = U.now();
+      }
+      if (o.peerOff != null) this._bw.peerOff = !!o.peerOff;
+      return this.transferStats();
+    }
+    _bwCap(dir) {
+      const explicit = dir === "up" ? this._bw.upCap : this._bw.downCap;
+      if (explicit > 0) return explicit;
+      const c = this._carryCfg();
+      const cfgVal = dir === "up" ? Number(c.upCapBps) : Number(c.downCapBps);
+      return Number.isFinite(cfgVal) && cfgVal > 0 ? Math.floor(cfgVal) : 0;
+    }
+    _bwPeerOff() {
+      return !!(this._bw.peerOff || this._carryCfg().peerOff);
+    }
+    _bwRefill(dir, now) {
+      const cap = this._bwCap(dir);
+      if (cap <= 0) return Infinity;
+      const kTok = dir + "Tokens", kAt = dir + "At";
+      const dt = Math.max(0, now - (this._bw[kAt] || now));
+      this._bw[kAt] = now;
+      const burst = CHUNK;
+      this._bw[kTok] = Math.min(burst, (this._bw[kTok] || 0) + (dt / 1000) * cap);
+      return this._bw[kTok];
+    }
+    async _bwWait(dir, bytes, stoppedFn) {
+      const cap = this._bwCap(dir);
+      if (cap <= 0) return true;
+      const need = Math.max(0, bytes | 0);
+      const kTok = dir + "Tokens";
+      while (this.running) {
+        if (stoppedFn && stoppedFn()) return false;
+        const avail = this._bwRefill(dir, U.now());
+        if (avail >= need) {
+          this._bw[kTok] -= need;
+          return true;
+        }
+        const waitMs = Math.max(5, Math.min(40, Math.ceil(((need - avail) / cap) * 1000)));
+        await U.sleep(waitMs);
+      }
+      return false;
+    }
+    _bwNote(dir, bytes) {
+      const n = Math.max(0, bytes | 0);
+      if (!n) return;
+      const now = U.now();
+      if (dir === "down" && this._bwCap("down") > 0) {
+        this._bwRefill("down", now);
+        this._bw.downTokens -= n;
+      }
+      const win = dir === "up" ? this._bw.upWin : this._bw.downWin;
+      win.push({ at: now, bytes: n });
+      const cut = now - 2000;
+      while (win.length && win[0].at < cut) win.shift();
+      if (dir === "up") this._bw.upTotal += n;
+      else this._bw.downTotal += n;
+    }
+    transferStats() {
+      const now = U.now();
+      const cut = now - 2000;
+      const rateOf = (win) => {
+        while (win.length && win[0].at < cut) win.shift();
+        if (!win.length) return 0;
+        let sum = 0;
+        for (const e of win) sum += e.bytes;
+        const span = Math.max(0.5, (now - win[0].at) / 1000);
+        return Math.round(sum / Math.min(2.0, span));
+      };
+      return {
+        downBps: rateOf(this._bw.downWin),
+        upBps: rateOf(this._bw.upWin),
+        downTotal: this._bw.downTotal,
+        upTotal: this._bw.upTotal,
+        downCapBps: this._bwCap("down"),
+        upCapBps: this._bwCap("up"),
+        peerOff: this._bwPeerOff(),
+      };
+    }
+
     _sendWants(peer, s, wants) {
       const sk = this._sessKey(peer);
       const hashes = wants.map((w) => w.hash);
@@ -1181,6 +1286,13 @@
       s.wantCls = hashes.reduce((m, h) => Math.max(m, this.sched.clsOf(h)), 0);
       this.sched.start(hashes, sk);
       this._holderWantAt.set(peer.pub, s.wantAt);
+      const cap = this._bwCap("down");
+      if (cap > 0) {
+        this._bwWait("down", 0, () => !!(s.done || !peer.authed)).then((ok) => {
+          if (ok && !s.done && peer.authed) peer.send({ t: "port.want", wants });
+        });
+        return;
+      }
       peer.send({ t: "port.want", wants });
     }
     _settleWants(peer, s) {
@@ -1980,6 +2092,9 @@
           if (this.live && relaySmall) this.live.noteMerged(c, o.hop | 0, fromKey);
           touchedPaths.add(c.path);
         }
+        if (mergedList.length && !relaySmall) {
+          for (const p of this._selfAuthedPeers()) if (p.sid && p.sid !== peer.sid) this._selfDue.set(p.sid, 0);
+        }
         if (touchedPaths.size && this._needPathRefs.size) {
           for (const p of touchedPaths) {
             if (!this._needPathRefs.has(p)) continue;
@@ -2640,7 +2755,14 @@
     _scheduleNext(peerPub, s, sid) {
       const now = U.now();
       if (this._isSelf(peerPub) && sid) {
-        this._selfDue.set(sid, now + SELF_FREQ * 1000);
+        if (this._needHashes.size > 0) {
+          const prev = this._selfMissBackoff.get(sid) || 200;
+          this._selfDue.set(sid, now + prev);
+          this._selfMissBackoff.set(sid, Math.min(4000, Math.round(prev * 1.6)));
+        } else {
+          this._selfMissBackoff.delete(sid);
+          this._selfDue.set(sid, now + SELF_FREQ * 1000);
+        }
       }
       for (const j of this._jobs.values()) {
         if (j.peer !== peerPub || !j.canReq) continue;
@@ -3014,6 +3136,7 @@
      * is planned afresh — that boundary is where higher classes take over.
      */
     async _buildWants(peerPub, candidateHashes, sid) {
+      if (this._bwPeerOff() && !this._isSelf(peerPub)) return [];
       const sk = this._sessKey(peerPub, sid);
       const parallel = this._needParallel();
       const live = this._livePubs();
@@ -3025,7 +3148,9 @@
       // Larger batches under single send slot = fewer wantdone RTTs, better 4G fill.
       const cap = Math.min(64, Math.max(8, (this._sendLimit() || 1) * 8));
       const wants = [];
-      let budget = TICK_CHUNKS, scanned = 0;
+      const downCap = this._bwCap("down");
+      let budget = downCap > 0 ? Math.max(1, Math.min(TICK_CHUNKS, Math.floor((downCap * 0.15) / CHUNK) || 1)) : TICK_CHUNKS;
+      let scanned = 0;
       for (const hash of order) {
         if (wants.length >= cap || budget <= 0 || scanned++ >= WANT_SCAN) break;
         if (await this.k.blobs.has(hash)) {
@@ -3411,10 +3536,12 @@
               }
             }
             const n = seqs ? seqs.length : total;
+            const upCapNow = this._bwCap("up");
+            const batchCap = upCapNow > 0 ? Math.max(1, Math.min(TICK_CHUNKS, Math.ceil((upCapNow * 0.25) / CHUNK))) : TICK_CHUNKS;
             for (let k = 0; k < n; k++) {
               const seq = seqs ? seqs[k] | 0 : k;
               if (seq < 0 || seq >= total || have.has(seq)) continue;
-              if (served >= TICK_CHUNKS || halted()) { cut = true; break; }
+              if (served >= batchCap || halted()) { cut = true; break; }
               let bytes;
               if (full) bytes = full.subarray(seq * CHUNK, (seq + 1) * CHUNK);
               else {
@@ -3423,7 +3550,9 @@
                 bytes = part.bytes;
               }
               if (!(viaShare ? this._upCapOk(bytes.length) : this._byteOk("up", bytes.length))) { cut = true; break; }
+              if (!(await this._bwWait("up", bytes.length, halted))) { cut = true; break; }
               if (!(await push(seq, total, bytes))) { stalled = true; break; }
+              this._bwNote("up", bytes.length);
               served++;
             }
             if (stalled || cut) break;
@@ -3440,6 +3569,7 @@
         if (this.sched.isFull() && this.sched.clsOf(h.hash) === 2) return;
         const part = U.toU8(payload);
         if (!this._byteOk("down", part.length) || !this._storeOk(part.length)) return;
+        this._bwNote("down", part.length);
         try {
           await this.k.blobs.putPart(h.hash, h.seq | 0, h.total | 0, part);
         } catch (e) { return this._storeErr(e, h.hash); }
@@ -3485,17 +3615,17 @@
         const halted = !!s.halted;
         const asked = s.wanting ? s.wanting.slice() : [];
         this._settleWants(peer, s);
-        if (s.initiator) {
+        if (s.initiator || asked.length) {
           if (!halted && !(h.served | 0) && !(s.gotBytes | 0)) {
             if (this._isSelf(peer.pub) && peer.sid) {
               for (const hh of asked) {
                 const hs = this._hashSids.get(hh);
-                if (hs) hs.delete(peer.sid);
+                if (hs && hs.size > 1) hs.delete(peer.sid);
                 this.sched.wake(hh);
               }
             }
             this._holderMiss(peer.pub);
-            this._end(peer);
+            if (s.initiator) this._end(peer);
             return;
           }
           if (this._needHashes.size && !s.done) {
@@ -3508,7 +3638,7 @@
             else setTimeout(kick, gap);
             return;
           }
-          this._finishPull(peer, s);
+          if (s.initiator) this._finishPull(peer, s);
         }
       } else if (h.t === "port.refuse") {
         this._holderMiss(peer.pub);

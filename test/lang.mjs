@@ -64,16 +64,15 @@ function loadLang(nav, store) {
 }
 
 {
-  globalThis.LT.langPack("de", { Open: "Öffnen", Evil: 12, Html: "<img src=x onerror=alert(1)>" });
   const Lang = globalThis.LT.Lang;
-  Lang.adopt({ code: "de", pack: { code: "de", map: { Open: "Öffnen", Evil: 12, Html: "<b>x</b>" } } });
+  Lang.adopt({ code: "de", sys: { code: "de", map: { Open: "Öffnen", Evil: 12, Html: "<b>x</b>" } } });
   ok(Lang.t("Open", "開啟", "打开") === "Öffnen", "pack text for current language");
   ok(Lang.t("Html") === "<b>x</b>", "pack keeps string values as data");
-  Lang.adopt({ code: "de", pack: { code: "de", map: { Evil: 12 } } });
+  Lang.adopt({ code: "de", sys: { code: "de", map: { Evil: 12 } } });
   ok(Lang.t("Evil") === "Evil", "non-string pack values dropped");
 }
 
-const MIME = { ".html": "text/html", ".js": "text/javascript" };
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json" };
 const srv = createServer((q, r) => {
   const u = decodeURIComponent(q.url.split("?")[0]);
   const p = join(root, u === "/" ? "index.html" : u);
@@ -91,14 +90,12 @@ try {
   await p.waitForFunction(() => window.LT && LT.Lang && LT.Lang.code);
   await p.evaluate(() => localStorage.setItem("eus-lang", "de"));
   await p.evaluate(() => LT.Lang.use("de"));
-  const loaded = await p.evaluate(() => [...document.scripts].map((s) => s.src).filter((s) => /\/lang\/[a-zA-Z-]+\.js/.test(s)));
-  ok(loaded.length <= 1, "only one pack loaded (" + loaded.join(",") + ")");
+  const jsPacks = await p.evaluate(() => [...document.scripts].map((s) => s.src).filter((s) => /\/sys\/lang\/[a-zA-Z-]+\.js/.test(s)));
+  ok(jsPacks.length === 0, "no JS language pack scripts executed over HTTP (" + jsPacks.join(",") + ")");
   ok(await p.evaluate(() => LT.Lang.t("Open", "開啟", "打开") + "|" + LT.Lang.t("No such line 7", "無", "无") + "|" + LT.Lang.t("3 here now")).then((x) => /^Öffnen\|No such line 7\|.*3/.test(x) && !/here now/.test(x)), "German is spoken, numbers are put in, an unknown line stays English");
   await p.evaluate(() => LT.Lang.use("fr"));
-  const loaded2 = await p.evaluate(() => [...document.scripts].map((s) => s.src).filter((s) => /\/lang\/[a-zA-Z-]+\.js/.test(s)));
-  ok(loaded2.filter((s) => s.includes("/lang/fr.js") || s.includes("fr.js")).length <= 1, "switch keeps one pack");
-  const packCount = await p.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\/sys\/lang\/[a-z-]+\.js/i.test(e.name)).length);
-  ok(packCount <= 2, "packs fetched stay few (" + packCount + ")");
+  const jsonFetches = await p.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\/sys\/lang\/(?!index\.json)[a-z-]+\.json/i.test(e.name)).map((e) => e.name));
+  ok(jsonFetches.length <= 2, "only requested JSON language packs fetched (" + jsonFetches.length + ")");
 
   await p.fill("#q1", "a"); await p.fill("#q2", "b"); await p.fill("#q3", "c");
   await p.click("#go");
@@ -115,7 +112,7 @@ try {
     const box = document.createElement("div");
     box.style.cssText = "position:fixed;left:0;top:0;width:200px;height:120px";
     document.body.appendChild(box);
-    const src = "container.textContent = LT.Lang ? LT.Lang.t('Open','開啟','打开') : 'no-lang';";
+    const src = "window.__bootCount = (window.__bootCount || 0) + 1; const paint = () => { container.textContent = (LT.Lang ? LT.Lang.t('Open','開啟','打开') : 'no-lang') + '|' + window.__bootCount; }; paint(); window.addEventListener('lt-lang', paint);";
     await LT.Sandbox.mount(kernel, { path: ["hub", "engine", "editor"], container: box, src, target: ["hub"] });
     window.__guestBox = box;
     return { got, code: LT.Lang.code() };
@@ -127,7 +124,17 @@ try {
     guestText = await f.locator("body").innerText().catch(() => "");
     if (guestText) break;
   }
-  ok(/開く|Open/.test(guestText), "guest frame gets language (" + guestText + ")");
+  ok(/開く\|1/.test(guestText), "guest frame gets system language (" + guestText + ")");
+  // Live update: offer an app-specific .lang/ja.json for editor — guest updates WITHOUT restarting (bootCount stays 1)!
+  await p.evaluate(() => kernel.call("lang.offer", { path: ["hub", "engine", "editor"], lang: "ja", strings: { Open: "エディタを開く" } }));
+  await p.waitForTimeout(300);
+  let guestText2 = "";
+  for (const f of p.frames()) {
+    if (f === p.mainFrame()) continue;
+    guestText2 = await f.locator("body").innerText().catch(() => "");
+    if (guestText2) break;
+  }
+  ok(guestText2.trim() === "エディタを開く|1", "app .lang/ update appears live in guest without restarting (" + guestText2 + ")");
 
   const fileUrl = pathToFileURL(join(root, "index.html")).href;
   const fp = await ctx.newPage();

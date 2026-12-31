@@ -233,6 +233,20 @@
     if (Array.isArray(raw.in)) {
       out.in = raw.in.slice(0, LINK_MAX).map(safeSegs).filter((s) => s && s.length);
     }
+    if (raw.tx && typeof raw.tx === "object" && !Array.isArray(raw.tx)) {
+      const cid = Math.floor(Number(raw.tx.chainId));
+      if (!Number.isSafeInteger(cid) || cid <= 0) throw new Error("matter tx requires positive chainId");
+      const rawTo = String(raw.tx.to || "").trim();
+      if (!/^0x[0-9a-fA-F]{40}$/.test(rawTo)) throw new Error("matter tx requires 0x 40-hex to address");
+      const to = (L() && L().Outer && typeof L().Outer.assertAddress === "function") ? L().Outer.assertAddress(rawTo, false) : rawTo;
+      const vStr = String(raw.tx.value == null ? "0" : raw.tx.value).trim();
+      if (!/^(0x[0-9a-f]+|\d+)$/i.test(vStr)) throw new Error("matter tx value must be a non-negative integer");
+      const value = BigInt(vStr).toString(10);
+      const data = String(raw.tx.data == null ? "0x" : raw.tx.data).trim();
+      if (!/^0x([0-9a-f]{2})*$/i.test(data) || data.length > 8194) throw new Error("matter tx data must be even-length 0x hex <= 4 KB");
+      const passAct = raw.tx.passAct ? str(raw.tx.passAct, 32) : "yes";
+      out.tx = { chainId: cid, to, value, data: data.toLowerCase(), passAct };
+    }
     return out;
   }
   function actSigOf(acts) {
@@ -2475,26 +2489,13 @@
     return { batch, n: paths.length, to };
   }
 
-  async function assertCanRaise(k, at, by) {
-    if (!Array.isArray(by) || !by.length) return;
-    const appSegs = toSegs(by);
-    if (checkPathUnder(at, appSegs)) return;
-    if (checkPathUnder(at, k.trust.activityHome())) return;
-    if (k._svc && k._svc.has("key")) {
-      const ok = await k.call("key.check", { pub: k.id.pubHex, need: { on: at.join("/"), can: "write" } }).catch(() => ({ ok: false }));
-      if (ok && ok.ok) return;
-    }
-    if (checkPathUnder(at, k.trust.profileHome())) return;
-    throw new Error(`app /${appSegs.join("/")} may not raise matters at /${at.join("/")}`);
-  }
-
   async function raise(k, a, b) {
     let rawBody, opts;
     if (b && typeof b === "object") { rawBody = a; opts = b; }
     else { const o = obj(a); rawBody = o.body && typeof o.body === "object" ? o.body : o; opts = o; }
     const at = toSegs(opts.at);
     if (!at.length) throw new Error("raise requires non-empty path at");
-    await assertCanRaise(k, at, opts._by);
+    // Where a program may speak is asked once, by the gate; a second answer here would undo the person's own yes.
     const body = normBody(rawBody);
     const id = String(window.LT.U.tick()).padStart(14, "0") + "-" + k.id.pubHex.slice(0, 12) + "-" + Math.random().toString(36).slice(2, 6).padEnd(4, "0");
     const path = [...at, ASK, id];

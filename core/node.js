@@ -107,6 +107,27 @@
     return { path: out, tree };
   }
 
+  /** Ordered start-set entries (files needed before a program can open; defaults to body only). */
+  function startOf(meta) {
+    const raw = obj(meta).start;
+    return (Array.isArray(raw) ? raw : []).filter((x) => typeof x === "string" && x.trim()).slice(0, NEED_MAX).map((x) => x.trim());
+  }
+
+  /** What installing this version needs first to become openable: itself + ordered meta.start entries. */
+  function startClosureOf(path, meta) {
+    const base = toSegs(path);
+    const seen = new Map();
+    const add = (e) => {
+      if (!e) return;
+      const key = e.path.join("\n");
+      const was = seen.get(key);
+      if (!was || (e.tree && !was.tree)) seen.set(key, e);
+    };
+    add({ path: base, tree: false });
+    for (const rel of startOf(meta)) add(resolveNeed(base, rel));
+    return [...seen.values()];
+  }
+
   /** What installing this version of the node brings: itself, its icon, and its signed need list. */
   function closureOf(path, meta) {
     const base = toSegs(path);
@@ -119,6 +140,7 @@
     };
     add({ path: base, tree: false });
     add({ path: [...base, iconSeg()], tree: false });
+    for (const rel of startOf(meta)) add(resolveNeed(base, rel));
     for (const rel of needOf(meta)) add(resolveNeed(base, rel));
     return [...seen.values()];
   }
@@ -134,7 +156,7 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Node: { leafExt, hubDataExts, isContentMeta, hubNames, nodeOf, needOf, resolveNeed, closureOf, closureCovers, NEED_MAX },
+    Node: { leafExt, hubDataExts, isContentMeta, hubNames, nodeOf, needOf, startOf, resolveNeed, startClosureOf, closureOf, closureCovers, NEED_MAX },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/node.js", __lt_core_node);
 })();

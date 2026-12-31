@@ -31,13 +31,13 @@
     reach: "touch data outside its reach",
     kiosk: "hide the multitask button. Kiosk stays on either way — you can turn it off in Services" };
   /** Shell-only calls: an app must never grant itself a stance. */
-  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import"]);
+  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import", "wallet.providers", "wallet.request", "wallet.complete", "wallet.link", "wallet.rotate", "wallet.revoke", "wallet.confirm", "wallet.object", "wallet.bondEvidence", "chain.enable", "github.inspect", "github.check", "github.updates", "github.install", "github.update", "github.remove", "github.updatePolicy", "github.clearCache"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
   const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "social", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "wallet", "chain", "github", "matter", "round", "layer", "relation", "social", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
   /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
   const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
@@ -267,9 +267,9 @@
   // affairs unasked, since only that program acts on them. Anywhere else it is a guest: the system
   // asks, for this once or for that realm until a day. A voice given as me is pressed by me: a
   // program never holds it, except a helper of mine inside a realm I gave it.
-  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer", ".programs", ".roster"]);
+  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer", ".programs", ".roster", ".chain", ".lang"]);
   const REALM_DAYS = 40, REALM_MAX = 64, NO_MS = 10 * 60000;
-  const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "round.roster", "layer.set", "layer.acceptProgram", "layer.revokeProgram"]);
+  const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "round.roster", "layer.set", "layer.acceptProgram", "layer.revokeProgram", "chain.setContracts"]);
   const VOICE = new Set(["matter.answer", "matter.pass", "matter.undo", "matter.way"]);
   function normRealms(v) {
     return (Array.isArray(v) ? v : []).map((r) => ({ at: toSegs(r && r.at), until: Number(r && r.until) || 0 })).filter((r) => r.at.length && r.until > Date.now()).slice(-REALM_MAX);
@@ -288,10 +288,11 @@
     }
     if (op === "call" && /^(matter|round|layer|people|relation|topic)\./.test(ref)) return null;
     const p0 = plain(list[0]), cand = [list[0], op === "moveTree" || ref === "db.move" ? list[1] : null, op === "call" && Array.isArray(args[1]) ? args[1] : null, p0.path, p0.to, p0.from, ...(Array.isArray(p0.paths) ? p0.paths : [])];
-    const at = cand.filter((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))).map(toSegs).filter((s) => s.some((x) => CIVIC_SEG.has(x)));
+    const at = cand.filter((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))).map(toSegs).filter((s) => s.some((x) => CIVIC_SEG.has(x)) || (s[0] === "hub" && s[1] === "sys" && s[2] === "lang"));
     return at.length ? { kind: "raw", at, ref, o: p0 } : null;
   }
-  const say3 = (en, tw, cn) => (window.LT.Lang && LT.Lang.t ? LT.Lang.t(en, tw, cn) : en);
+  const say3 = (en, tw, cn) => (window.LT.Lang && (LT.Lang.sysT || LT.Lang.t) ? (LT.Lang.sysT || LT.Lang.t)(en, tw, cn) : en);
+  const quoteData = (s) => (window.LT.Lang && LT.Lang.quote ? LT.Lang.quote(s) : "\u201c" + String(s || "") + "\u201d");
   const lang1 = (v) => (typeof v === "string" ? v : v && typeof v === "object" ? String(v[String((window.LT.Lang && LT.Lang.code && LT.Lang.code()) || "en").toLowerCase()] || v.en || Object.values(v)[0] || "") : "");
   async function civicOk(k, app, pol, c) {
     if (comesWith(app.key)) return true;
@@ -558,8 +559,8 @@
     const id = callerApp.key.replace(/\//g, "-") + "--" + calleeApp.key.replace(/\//g, "-") + "-" + cap;
     let extResolve = null;
     const extPromise = new Promise((res) => { extResolve = res; });
-    const need = NEED[cap] || LABEL[cap] || cap;
-    const promptText = "“" + callerApp.name + "” (via “" + calleeApp.name + "”) wants to " + need + ".";
+    const need = say3(NEED[cap] || LABEL[cap] || cap);
+    const promptText = quoteData(callerApp.name) + " (" + say3("via") + " " + quoteData(calleeApp.name) + ") " + say3("wants to") + " " + need + ".";
     s.pendingAsks.set(id, {
       id, app: callerApp.path.slice(), via: calleeApp.path.slice(), name: callerApp.name, viaName: calleeApp.name,
       cap, kind: "edge", label: LABEL[cap] || cap, need: promptText, ts: Date.now(), resolve: extResolve,
@@ -892,9 +893,9 @@
         }
         params = p;
       }
-      if (ref === "pkg.track" || ref === "pkg.publish") {
+      if (ref.startsWith("pkg.")) {
         const o = Array.isArray(params) ? params[0] : params;
-        params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : {}, { by: app.path.slice() });
+        params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o != null ? { path: o } : {}), { by: app.path.slice() });
       }
       if (ref === "net.pace") {
         const o = Array.isArray(params) ? params[0] : params;
@@ -911,7 +912,7 @@
         clean._chain = serving && serving.length ? uniqueCallers(serving, app.key).map((x) => x.path.slice()) : [];
         params = clean;
       }
-      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("wallet.") || ref.startsWith("chain.") || ref.startsWith("github.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "lang.offer" || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
           const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
           opts._by = app.path.slice();
@@ -1041,9 +1042,9 @@
     const p = (async () => {
       const ui = window.LT && LT.ui;
       const uiPromise = ui && typeof ui.choice === "function"
-        ? ui.choice("“" + app.name + "” wants to " + NEED[cap] + ".", [
-          { id: "allow", label: "Allow" },
-          { id: "deny", label: "Don't allow" },
+        ? ui.choice(quoteData(app.name) + " " + say3("wants to") + " " + say3(NEED[cap] || cap) + ".", [
+          { id: "allow", label: say3("Allow") },
+          { id: "deny", label: say3("Don't allow") },
         ])
         : Promise.resolve(false);
       const pick = await Promise.race([uiPromise, extPromise]);

@@ -342,7 +342,8 @@
         if (m && typeof m === "object" && !Array.isArray(m) && m.builtin) {
           const copy = Object.assign({}, m);
           delete copy.builtin;
-          mh = (await this.blobs.putJSON(copy)).hash;
+          const put = await this.blobs.putJSON(copy);
+          mh = typeof put === "string" ? put : ((put && put.hash) || "");
         }
       }
       return this.ledger.claim(this.id, path, hash, mh);

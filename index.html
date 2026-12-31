@@ -144,6 +144,8 @@
 <script src="core/remote.js"></script>
 <script src="core/activity.js"></script>
 <script src="core/pkg.js"></script>
+<script src="core/github.js"></script>
+<script src="core/github-panel.js"></script>
 <script src="core/trend.js"></script>
 <script src="core/market.js"></script>
 <script src="core/key.js"></script>
@@ -152,6 +154,7 @@
 <script src="vendor/noble-secp256k1-keccak.js"></script>
 <script src="core/outer.js"></script>
 <script src="core/outer-net.js"></script>
+<script src="core/wallet.js"></script>
 <script src="core/matter.js"></script>
 <script src="core/round.js"></script>
 <script src="core/layer.js"></script>
@@ -1156,8 +1159,13 @@ document.getElementById("g-keep").onclick = () => gateRandom(true);
   const take = (d) => { const n = N.add(d, "Set on this device"); if (!n) { LT.ui.alert("wss://"); return; } N.use(n); paintNets(); gateWords(); };
   document.getElementById("g-net-add").onclick = () => { const u = document.getElementById("g-ws").value.trim(); if (u) take({ signals: [/^wss?:\/\//i.test(u) ? u : "wss://" + u] }); };
   document.getElementById("g-net-file").onclick = async () => { const t = await pickIdentityFile(); if (!t) return; try { take(JSON.parse(t)); } catch (e) { LT.ui.fail(e); } };
-  document.getElementById("g-lang").onclick = () => {
-    langs.innerHTML = ""; const all = [["", G("Automatic")], ...((LT.Lang && LT.Lang.list) || [["en", "English"], ["zh-TW", "繁體中文"], ["zh-CN", "简体中文"]])];
+  document.getElementById("g-lang").onclick = async () => {
+    langs.innerHTML = "";
+    const avail = LT.Lang && LT.Lang.available ? await LT.Lang.available().catch(() => null) : null;
+    const rows = Array.isArray(avail) && avail.length
+      ? avail.map((x) => [x.code, x.name])
+      : ((LT.Lang && LT.Lang.list) || [["en", "English"], ["zh-TW", "繁體中文"], ["zh-CN", "简体中文"]]);
+    const all = [["", G("Automatic")], ...rows];
     for (const [c, l] of all) opt(langs, gateLang() === c, l, "", async () => { try { if (c) localStorage.setItem("eus-lang", c); else localStorage.removeItem("eus-lang"); } catch {} if (LT.Lang && LT.Lang.use) await LT.Lang.use(c).catch(() => {}); gateWords(); syncSlot(); close(); });
     open("Language");
   };

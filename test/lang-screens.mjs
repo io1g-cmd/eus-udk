@@ -18,7 +18,8 @@ const look = (map) => {
   return out;
 };
 for (const code of codes) {
-  let map = {}; new Function("LT", readFileSync(join(root, "sys/lang", code + ".js"), "utf8"))({ langPack: (_, m) => { map = m; } });
+  const rawPack = JSON.parse(readFileSync(join(root, "sys/lang", code + ".json"), "utf8"));
+  const map = (rawPack && rawPack.strings) || rawPack || {};
   const c = await b.newContext({ viewport: { width: 390, height: 844 }, locale: code }), p = await c.newPage(), errs = []; p.on("pageerror", (e) => /regular expression flags/.test(e.message) || errs.push(e.message)); let n = 0;
   const check = async (f, name) => { await p.waitForTimeout(350); const r = await f.evaluate(look, map); ok(r.side <= 1, `${code} ${name}: page is ${r.side}px too wide`); ok(!r.cut.length, `${code} ${name}: ${[...new Set(r.cut)].slice(0, 6).join(" | ")}`); ok(!r.left.length, `${code} ${name}: still English: ${[...new Set(r.left)].slice(0, 8).join(" | ")}`); ok((r.dir === "rtl") === (code === "ar"), `${code} ${name}: direction ${r.dir}`); if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `${code}-${n++}.png`) }); };
   try {

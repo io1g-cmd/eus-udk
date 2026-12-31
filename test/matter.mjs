@@ -196,7 +196,9 @@ async function main() {
   ok((await throws(() => door.call("matter.raise", [{ kind: "door.esc", text: "x", acts: [{ id: "ok", label: "OK" }] }, { at: ["hub", "..", "secret"] }]))).includes("invalid path"), "path escape '..' rejected");
   ok((await throws(() => door.call("matter.raise", [{ kind: "door.proto", text: "x", acts: [{ id: "ok", label: "OK" }] }, { at: ["hub", "__proto__", "x"] }]))).includes("invalid path"), "path escape '__proto__' rejected");
   const shopGuest = { path: ["hub", "poc", "shop"], name: "shop", key: "hub/poc/shop" };
-  ok((await throws(() => LT.Gate.exec(owner, shopGuest, "call", ["matter.raise", [{ kind: "shop.hijack", text: "x", acts: [{ id: "ok", label: "OK" }] }, { at: ["hub", "home", "door"] }]]))).includes("may not raise"), "Gate blocks cross-path raise");
+  const wasChoice = LT.ui.choice, away = () => LT.Gate.exec(owner, { path: ["hub", "third", "far"], name: "far", key: "hub/third/far" }, "call", ["matter.raise", [{ kind: "far.ask", text: "x", acts: [{ id: "ok", label: "OK" }] }, { at: ["hub", "home", "door"] }]]);
+  LT.ui.choice = async () => "once"; const said = await away(); ok(said && said.path[2] === "door", "a program may speak elsewhere once the person says so");
+  LT.ui.choice = async () => "no"; ok((await throws(away)) !== "", "and not when the person says no"); LT.ui.choice = wasChoice;
   const ownOk = await LT.Gate.exec(owner, shopGuest, "call", ["matter.raise", [{ kind: "shop.ping", text: "Own path ok", acts: [{ id: "ok", label: "OK" }] }, { at: ["hub", "poc", "shop"] }]]);
   ok(ownOk && ownOk.path[2] === "shop", "Gate allows app raise under own path");
 

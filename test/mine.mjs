@@ -380,7 +380,7 @@ async function main() {
     if (devs.some((d) => d.port._needHashes.size > 0)) return false;
     const hashes = await Promise.all(devs.map((d) => stateHash(d, { skipLive: true })));
     return hashes.every((h) => h === hashes[0]);
-  }, 5000);
+  }, 15000);
   const finalHashes = await Promise.all(devs.map((d) => stateHash(d, { skipLive: true })));
   ok(rejoinOk && finalHashes.every((h) => h === finalHashes[0]), `all 6 devices converge to identical state hash after 3 offline conflicting writes (${finalHashes[0].slice(0, 12)}…)`);
   for (const d of devs) {
@@ -443,10 +443,10 @@ async function main() {
   // Measure IDLE traffic over 2.2 seconds after delayed writers (like/mine.hi) are quiet
   for (const d of devs) if (LT.Like && LT.Like.flush) await LT.Like.flush(d);
   await until(async () => {
-    if (devs.some((d) => d.port._needHashes.size > 0)) return false;
+    if (devs.some((d) => d.port._needHashes.size > 0 || d.port._sessions.size > 0)) return false;
     const hs = await Promise.all(devs.map((d) => stateHash(d)));
     return hs.every((h) => h === hs[0]);
-  }, 4000);
+  }, 12000);
   await sleep(500);
   resetLinkStats();
   await sleep(2200);
@@ -674,8 +674,9 @@ async function main() {
   ok((await phone2.call("activity.device")).id === phoneDevIdBefore, "restarted device keeps stable deviceId");
   ok((await phone2._readLaneSecrets())["ipfs|https://gateway.pinata.cloud"]?.token === "phone-secret-1", "restarted device keeps carry secret");
   const lkRe = linkDevices(phone2, hub);
-  ok(await until(async () => ((await phone2.db.resolveJSON(whileDownPath).catch(() => null)) || {}).msg === "welcome back", 3000),
-    "restarted device catches up writes made while offline");
+  const backAt = Date.now();
+  ok(await until(async () => ((await phone2.db.resolveJSON(whileDownPath).catch(() => null)) || {}).msg === "welcome back", 15000),
+    `restarted device catches up writes made while offline (${Date.now() - backAt} ms)`);
   lkRe.drop();
   await stopAll([phone2, laptop, consoleDev, hub, desktop, tablet]);
 

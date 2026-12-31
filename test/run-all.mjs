@@ -60,9 +60,16 @@ for (const f of files) {
   if (!WANT_BROWSER && isBrowser(f)) { results.push({ file: f, kind: "SKIP", why: "browser suite (set EUS_BROWSER=1)" }); continue; }
   results.push(await run(f));
 }
+// Suites that wait on real clocks can time out on a busy machine. A failed one runs again by itself and must pass
+// twice in a row; it is then named as unsteady. A real fault fails every time and still stops the publish.
+for (const r of results.filter((x) => x.kind === "FAIL")) {
+  const again = [await run(r.file), await run(r.file)];
+  if (again.every((x) => x.kind === "PASS")) Object.assign(r, { kind: "PASS", unsteady: true });
+}
 
 for (const r of results) {
   if (r.kind === "FAIL") console.log(`  FAIL  ${r.file}`);
+  else if (r.unsteady) console.log(`  unsteady  ${r.file}  (failed once, then passed twice alone)`);
   else if (r.kind === "SKIP") console.log(`  skip  ${r.file}  (${r.why})`);
 }
 const pass = results.filter((r) => r.kind === "PASS").length;

@@ -202,9 +202,10 @@
     return row && G ? G.t(...row) : raw;
   }
   // Package resources live beside the program, signed with it, in "." children that are never
-  // apps themselves: <app>/.icon (image) and <app>/.pkg/** (payload fetched on Get).
-  const PKG_ICON = ".icon";
-  const PKG_PAYLOAD = ".pkg";
+// apps themselves: <app>/.icon (image), <app>/.lang/<bcp47>.json (words), and <app>/.pkg/** (payload fetched on Get).
+const PKG_ICON = ".icon";
+const PKG_PAYLOAD = ".pkg";
+const PKG_LANG = ".lang";
   const BASE_APP_ICON = {
     filer: ["#3d8bfd", "M7 9h6l2 2h10v12H7z"], port: ["#0fb5ae", "M8 16a8 8 0 0 1 16 0M12 16a4 4 0 0 1 8 0M16 16v8"],
     contact: ["#f0506e", "M16 10a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM9 25c1-4 4-6 7-6s6 2 7 6"], ops: ["#2b2f36", "M8 11l5 5-5 5M15 22h9"],
@@ -384,7 +385,7 @@
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 216;
+  const BOOT_ABI = 217;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 
@@ -397,7 +398,7 @@
     CONFIG_PART_NAMES, NET_PART_NAMES, PROFILE_PART_NAMES, DESK_PARTS,
     CONFIG_DEFAULTS: makeConfigParts(), BOOT_ABI, BASE_APP_NAMES, SEED_SERVICE_APPS, SEED_MODULES, isSeedModule, MOVED, movedPath, appShelf, BASE_APP_SHELF, appSeedMeta, appSeedIcon,
     SHELF_ENGINE, SHELF_POC, SHELF_BY_SEG, appShelf, appLeaf, appSegs, appDisplay, appLabel, appAbout, APP_DISPLAY,
-    PKG_ICON, PKG_PAYLOAD,
+    PKG_ICON, PKG_PAYLOAD, PKG_LANG,
     HUB_MI, MI_PACKAGES, miPackagePath, TAG_PRESETS, FOLLOW_TAGS,
   });
   if (window.LT && LT.registerSource) LT.registerSource("sys/paths.js", __lt_sys_paths);

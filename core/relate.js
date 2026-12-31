@@ -212,6 +212,6 @@
     }
   }
 
-  window.LT = Object.assign(window.LT || {}, { Relate: { open, pick } });
+  window.LT = Object.assign(window.LT || {}, { Relate: { panel, open, pick } });
   if (window.LT && LT.registerSource) LT.registerSource("core/relate.js", __lt_core_relate);
 })();

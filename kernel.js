@@ -103,12 +103,14 @@
       if (window.LT.Remote) k._remote = window.LT.Remote.mount(k);
       if (window.LT.Activity) window.LT.Activity.mount(k);
       if (window.LT.Pkg) window.LT.Pkg.mount(k);
+      if (window.LT.GitHub) window.LT.GitHub.mount(k);
       if (window.LT.Trend) window.LT.Trend.mount(k);
       if (window.LT.Market) await window.LT.Market.mount(k);
       if (window.LT.Key) await window.LT.Key.mount(k);
       if (window.LT.Bond) await window.LT.Bond.mount(k);
       if (window.LT.Outer) window.LT.Outer.mount(k);
       if (window.LT.OuterNet) await window.LT.OuterNet.mount(k);
+      if (window.LT.Wallet) await window.LT.Wallet.mount(k);
       if (window.LT.Matter) await window.LT.Matter.mount(k);
       if (window.LT.Round) await window.LT.Round.mount(k);
       if (window.LT.Layer) await window.LT.Layer.mount(k);
@@ -2488,7 +2490,10 @@
 
     looksLikeHubProgram(path) {
       const s = toSegs(path);
-      return s[0] === "hub" && s.length >= 2;
+      if (s[0] === "hub") return s.length >= 2;
+      // What I installed from elsewhere lives in my own space and runs in the same sandbox, under the same questions.
+      const gh = [...this.trust.activityHome(), "gh"];
+      return s.length >= gh.length + 2 && gh.every((x, i) => s[i] === x) && !s.some((x) => x.startsWith("."));
     }
     /** Boot/seed meta only — interaction must not gate on kind:app. */
     async isSeedApp(path) {

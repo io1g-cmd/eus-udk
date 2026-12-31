@@ -1971,7 +1971,7 @@ async function updateLine(sess) {
     bar.querySelector("[data-u=x]").onclick = () => { sess._upOff = path.join("/"); kernel.call("pkg.update", { path, later: true }).catch(() => {}); end(); };
     const go = bar.querySelector("[data-u=go]"); if (asked && !ready) go.disabled = true;
     go.onclick = async () => {
-      if (ask) { const list = [].concat(r.morePower || []).map((x) => (typeof x === "string" ? x : x.cap || x.what || JSON.stringify(x))).join(" · "); const ok = LT.ui && LT.ui.choice ? await LT.ui.choice(say(r.from.version, r.from.hash) + " → " + say(r.to.version, r.to.hash) + "\n+ " + list, [{ id: "y", label: tr3("Allow and open", "同意並開啟", "同意并打开") }, { id: "n", label: tr3("Keep the old one", "留在舊版", "留在旧版") }]) : "n"; if (ok !== "y") return; }
+      if (ask) { const list = (r.asks || []).join(" · "); const ok = LT.ui && LT.ui.choice ? await LT.ui.choice(say(r.from.version, r.from.hash) + " → " + say(r.to.version, r.to.hash) + "\n+ " + list, [{ id: "y", label: tr3("Allow and open", "同意並開啟", "同意并打开") }, { id: "n", label: tr3("Keep the old one", "留在舊版", "留在旧版") }]) : "n"; if (ok !== "y") return; }
       asked = true; go.disabled = true; try { r = Object.assign({}, r, await kernel.call("pkg.update", { path, now: true })); } catch (x) { asked = false; bar.querySelector("small").textContent = String((x && x.message) || x).slice(0, 80); return; } draw();
     };
   };
@@ -3501,6 +3501,7 @@ function renderLook(wrap) {
       ${item(tr("Default for this screen", "此畫面的預設", "此画面的默认"), (g.phone ? tr("Phone", "手機", "手机") : tr("Computer", "電腦", "电脑")) + " " + tr("starts at", "起始為", "起始为") + " " + g.defaultScale + "%", `<span class="seg"><button type="button" data-reset-size>${tr("Use", "使用", "使用")} ${g.defaultScale}%</button></span>`)}</div>
     <h4>${tr("Look", "外觀", "外观")}</h4>
     <div class="card">${item(tr("Theme", "主題", "主题"), tr("System follows light / dark of the device", "跟隨裝置的淺色／深色", "跟随设备的浅色／深色"), seg("theme", chrome.choices.theme))}
+      ${item(tr("Language", "語言", "语言"), "", `<select data-lang-pick aria-label="${tr("Language", "語言", "语言")}"></select>`)}
       ${item(tr("Contrast", "對比", "对比"), tr("Darker text and borders", "較深的文字與邊框", "较深的文字与边框"), seg("contrast", chrome.choices.contrast))}
       ${item(tr("Bold text", "粗體字", "粗体字"), "", seg("bold", chrome.choices.bold))}</div>
     <h4>${tr("Accessibility", "輔助使用", "辅助功能")}</h4>
@@ -3527,6 +3528,25 @@ function renderLook(wrap) {
       chrome.set({ [sg.dataset.k]: b.dataset.v });
       for (const x of sg.querySelectorAll("button")) x.classList.toggle("on", x === b);
     };
+  }
+  const langSel = box.querySelector("[data-lang-pick]");
+  if (langSel) {
+    const curLang = (LT.Lang && LT.Lang.code && LT.Lang.code()) || "en";
+    kernel.call("lang.list").then((rows) => {
+      langSel.innerHTML = "";
+      const autoOpt = document.createElement("option");
+      autoOpt.value = "";
+      autoOpt.textContent = tr("Automatic", "自動", "自动");
+      langSel.appendChild(autoOpt);
+      for (const r of (Array.isArray(rows) ? rows : [])) {
+        const o = document.createElement("option");
+        o.value = r.code;
+        o.textContent = r.name || r.code;
+        if (r.code === curLang) o.selected = true;
+        langSel.appendChild(o);
+      }
+    }).catch(() => {});
+    langSel.onchange = () => { kernel.call("lang.set", langSel.value).catch(() => {}); };
   }
   box.querySelector("[data-reset-all]").onclick = () => { chrome.set({ reset: true }); wrap.innerHTML = ""; renderLook(wrap); };
 }

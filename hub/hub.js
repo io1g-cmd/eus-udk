@@ -22,7 +22,6 @@ LT.registerApp("hub", function (kernel, container, LT) {
   const MAIN = zh("Main", "主要", "主要");
   const SCOPES = [["all", zh("All", "全部", "全部")], ["circle", zh("Circle", "圈子", "圈子")], ["world", zh("World", "世界", "世界")], ["mine", zh("Mine", "我的", "我的")]];
   const SORTS = [["trust", zh("Trusted", "最可信", "最可信")], ["popular", zh("Most backed", "最多背書", "最多背书")], ["new", zh("Newest", "最新", "最新")], ["name", zh("Name", "名稱", "名称")]];
-  const LSORTS = [["recent", zh("Recent", "最近", "最近")], ["used", zh("Most used", "最常用", "最常用")], ["name", zh("Name", "名稱", "名称")]];
   const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   const hue = (s) => { let h = 0; for (const c of String(s || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
   const tint = (s) => `background:linear-gradient(145deg,hsl(${hue(s)},55%,52%),hsl(${(hue(s) + 40) % 360},50%,38%))`;
@@ -183,6 +182,17 @@ LT.registerApp("hub", function (kernel, container, LT) {
     .hb-rise .hb-ico{width:44px;height:44px;border-radius:11px;font-size:17px}
     .hb-rise p{margin:0;font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
     .hb-rise .acts{display:flex;gap:6px;flex-wrap:wrap}
+    .hb-seg{display:inline-flex;margin-left:auto;padding:2px;border-radius:10px;background:var(--lt-surface-2)}
+    .hb-seg button{border:0;border-radius:8px;min-height:36px;padding:0 14px;background:transparent;color:var(--lt-muted);font:inherit;font-size:13px;font-weight:650;cursor:pointer}
+    .hb-seg button.on{background:var(--lt-surface);color:var(--lt-text);box-shadow:0 1px 3px rgba(0,0,0,.16)}
+    .hb-up .prog{position:relative;flex:none;width:52px;height:52px}
+    .hb-up .prog>svg{position:absolute;inset:0;transform:rotate(-90deg)}.hb-up .prog .hb-ico{position:absolute;inset:7px;width:38px;height:38px;border-radius:50%;font-size:15px}
+    .hb-up .prog i{position:absolute;right:-4px;top:-4px;min-width:20px;height:20px;box-sizing:border-box;padding:0 5px;border-radius:10px;background:var(--lt-text);color:var(--lt-bg);font:700 11px/20px var(--lt-font);text-align:center}
+    .hb-up .hb-get{min-height:36px}.hb-dots{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:var(--lt-muted);font:700 18px/1 var(--lt-font);cursor:pointer}
+    .hb-go{display:flex;align-items:center;gap:12px;width:calc(100% - 32px);min-height:56px;margin:14px 16px 0;padding:8px 14px;border:0;border-radius:14px;background:var(--lt-surface);color:inherit;font:inherit;text-align:start;cursor:pointer}.hb-go b{flex:1;min-width:0;font-weight:650}.hb-go small{display:block;color:var(--lt-muted);font-weight:400;font-variant-numeric:tabular-nums}
+    .hb-in2{display:grid;gap:14px}.hb-in2 label{display:grid;gap:5px;font-size:13px;color:var(--lt-muted)}.hb-in2 input,.hb-in2 select{min-height:44px;border:1px solid var(--lt-border);border-radius:12px;padding:0 12px;background:var(--lt-surface);color:var(--lt-text);font:inherit;font-size:16px}.hb-in2 .ck{display:flex;align-items:center;gap:10px;min-height:44px;color:var(--lt-text);font-size:15px}.hb-in2 .ck input{width:20px;min-height:20px;height:20px}
+    .hb-fine{display:flex;align-items:center;gap:10px;margin:0 16px;padding:14px;border-radius:14px;background:var(--lt-surface);color:var(--lt-muted);font-weight:600}
+    @media (max-width:520px){.hb-up{gap:8px}.hb-seg button{padding:0 11px}}
     .hb-votes{flex:none;text-align:center;min-width:52px}
     .hb-votes b{display:block;font-size:20px;font-weight:800;line-height:1}
     .hb-votes small{font-size:10.5px;color:var(--lt-muted)}
@@ -204,7 +214,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
   </style>
   <div class="hb">
     <div class="hb-hd"><b>Hub</b><span class="sp"></span><input class="hb-q" id="hb-q" placeholder="${esc(zh("Search this layer", "搜尋這一層", "搜索这一层"))}  /" spellcheck="false"></div>
-    <div class="hb-tabs" id="hb-tabs"><button type="button" data-tab="browse" class="on">${esc(zh("Browse", "瀏覽", "浏览"))}</button><button type="button" data-tab="updates">${esc(zh("Updates", "更新", "更新"))}</button><button type="button" data-tab="publish">${esc(zh("Publish", "發佈", "发布"))}</button><button type="button" data-tab="installed">${esc(zh("Installed", "已安裝", "已安装"))}</button><button type="button" data-tab="downloads">${esc(zh("Downloads", "下載", "下载"))}<span class="badge" id="hb-dl" style="display:none"></span></button><button type="button" data-tab="storage">${esc(zh("Storage", "儲存", "存储"))}</button></div>
+    <div class="hb-tabs" id="hb-tabs"><button type="button" data-tab="browse" class="on">${esc(zh("Browse", "瀏覽", "浏览"))}</button><button type="button" data-tab="installed">${esc(zh("Mine", "我的", "我的"))}<span class="badge" id="hb-dl" style="display:none"></span></button><button type="button" data-tab="updates">${esc(zh("New versions", "新版本", "新版本"))}</button><button type="button" data-tab="publish">${esc(zh("Publish", "發佈", "发布"))}</button></div>
     <div class="hb-bar" id="hb-bar"></div>
     <div class="hb-bd" id="hb-bd"><div class="hb-empty">…</div></div>
   </div>`;
@@ -366,7 +376,6 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const bar = $("#hb-bar");
     const chips = (name, list, on, cls) => `<div class="hb-chips ${cls || ""}">${list.map(([k, l]) => `<button type="button" data-${name}="${esc(k)}" class="${on === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
     if (st.tab === "browse") bar.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap">${chips("scope", SCOPES, st.scope, "small")}${chips("sort", SORTS, st.sort, "small")}</div>`;
-    else if (st.tab === "installed") bar.innerHTML = chips("lsort", LSORTS, st.lsort, "small");
     else if (st.tab === "updates") bar.innerHTML = chips("ufilter", UFILTERS, st.ufilter, "small");
     else bar.innerHTML = "";
     bar.style.display = bar.innerHTML ? "" : "none";
@@ -643,49 +652,28 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const got = have.has(key(it.path));
     const p = prog.get(key(it.path));
     if (p && p.active && !p.complete && p.total) { await kernel.call("pkg.pause", { path: it.path }).catch(() => {}); await progress(it.path, true); return paint(); }
-    if (got && isNew(it)) { await kernel.call("pkg.get", { path: it.path }).catch(() => {}); markSeen(it.path, it.win); return paint(); }
+    if (got && isNew(it)) { await act(it.path, "get-now").catch(tell); markSeen(it.path, it.win); return paint(); }
     if (got) return openApp(it);
     return getApp(it);
   }
+  /** Everything done to a program goes through one door, and says what it will do before it does it. */
+  async function act(path, action, extra) {
+    const r = await kernel.call("pkg.act", Object.assign({ path, action }, extra || {}));
+    if (r && r.ok === false) throw new Error(r.error || r.reason || action);
+    return r;
+  }
+  const tell = (e) => { const m = String((e && e.message) || e); if (m !== "cancelled") LT.ui.alert(m); };
   async function getAll(list) {
-    if (!list.length) return;
-    try {
-      const shelf = Sign && Sign.pickShelf ? await Sign.pickShelf(kernel, { start: list[0].shelf || [] }) : false;
-      if (shelf === null) return;
-      for (const it of list) {
-        const entry = { name: it.name, path: it.path.slice() };
-        if (Array.isArray(shelf)) entry.shelf = shelf;
-        await kernel.install(entry);
-        kernel.call("pkg.get", { path: it.path }).catch(() => {});
-        markSeen(it.path, it.win);
-      }
-      paint();
-    } catch (e) { LT.ui.alert(String(e.message || e)); }
+    for (const it of list) { try { await act(it.path, "install"); markSeen(it.path, it.win); } catch (e) { tell(e); break; } }
+    paint();
   }
-  async function getApp(it) {
-    try {
-      const start = it.shelf && it.shelf.length ? it.shelf : [];
-      const shelf = Sign && Sign.pickShelf ? await Sign.pickShelf(kernel, { start }) : false;
-      if (shelf === null) return;
-      const entry = { name: it.name, path: it.path.slice() };
-      if (Array.isArray(shelf)) entry.shelf = shelf;
-      await kernel.install(entry);
-      const got = await kernel.call("pkg.keep", { path: it.path }).catch(() => null);
-      if (got && got.blocked === "wifi") await LT.ui.alert(zh("Waiting for Wi-Fi. This item is over the Wi-Fi-only size.", "等候 Wi-Fi。此項目超過僅限 Wi-Fi 的大小。", "等候 Wi-Fi。此项目超过仅限 Wi-Fi 的大小。"));
-      markSeen(it.path, it.win);
-      await progress(it.path, true);
-      paint();
-    } catch (e) { LT.ui.alert(String(e.message || e)); }
-  }
-  async function removeApp(it) {
-    const pick = await LT.ui.choice(it.name, [
-      { id: "unpin", label: zh("Take it off Start — keep it in Hub", "從 Start 移除，保留在 Hub", "从 Start 移除，保留在 Hub") },
-      { id: "del", label: zh("Remove it and withdraw my signature", "移除並撤回我的簽署", "移除并撤回我的签署") },
-    ]);
+  const getApp = (it) => getAll([it]);
+  async function removeApp(it, row) {
+    const p = await kernel.call("pkg.plan", { path: it.path, action: "remove" }).catch(() => null) || {}, saved = p.savedDataBytes || 0;
+    const say = [zh("Remove", "移除", "移除") + " " + it.name, p.bytesFreed ? zh("Frees", "釋放", "释放") + " " + bytes(p.bytesFreed) : "", zh("What you saved in it stays.", "你在裡面的存檔會保留。", "你在里面的存档会保留。"), row && row.backed && row.backed.mine ? zh("Your public support stays.", "你的公開支持不變。", "你的公开支持不变。") : ""].filter(Boolean).join("\n");
+    const pick = saved ? await LT.ui.choice(say, [{ id: "go", label: zh("Remove", "移除", "移除") }, { id: "all", label: zh("Remove, and delete what I saved", "移除，存檔也刪除", "移除，存档也删除") + " · " + bytes(saved) }]) : (await LT.ui.confirm(say)) ? "go" : null;
     if (pick == null) return false;
-    const del = pick === "del" || pick === 1;
-    await kernel.call("pkg.pause", { path: it.path }).catch(() => {});
-    await kernel.uninstall(it.path, del ? { del: true, tree: true } : {});
+    await act(it.path, "remove"); if (pick === "all" || pick === 1) await act(it.path, "remove-data");
     invalidate();
     return true;
   }
@@ -732,7 +720,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
       await after();
     }]);
     if (isNew(it)) items.push([zh("Update", "更新", "更新"), async () => {
-      await kernel.call("pkg.get", { path: it.path }).catch(() => {});
+      await act(it.path, "get-now").catch(tell);
       markSeen(it.path, it.win);
       await after();
     }]);
@@ -1004,97 +992,99 @@ LT.registerApp("hub", function (kernel, container, LT) {
     timer = setInterval(() => { const p = prog.get(key(it.path)); if (p && p.active && !p.complete && sheet.isConnected) draw(); }, 2500);
   }
 
-  // ---- installed ---------------------------------------------------------------------------
-  async function paintLibrary(bd) {
-    paintBar();
-    const have = await installedMap();
-    const usage = await kernel.call("pkg.usage").catch(() => ({}));
-    const q = st.q.trim().toLowerCase();
-    let rows = await Promise.all([...have.values()].map(async (r) => {
-      const it = (await item(r.path)) || { path: r.path, name: r.name, desc: "", signers: [], versions: [], shelf: [] };
-      const u = usage[r.path.join("/")] || {};
-      return { r, it, n: u.n || 0, last: u.last || 0 };
-    }));
-    if (q) rows = rows.filter((x) => (x.r.name + " " + catOf(x.it, have)).toLowerCase().includes(q));
-    const cmp = { recent: (a, b) => b.last - a.last || a.r.name.localeCompare(b.r.name), used: (a, b) => b.n - a.n || b.last - a.last, name: (a, b) => a.r.name.localeCompare(b.r.name) }[st.lsort];
-    rows.sort(cmp);
-    for (const x of rows) await progress(x.it.path);
-    const downloading = rows.filter((x) => { const p = prog.get(key(x.it.path)); return p && p.files && !p.complete; });
-    const badge = $("#hb-dl");
-    badge.style.display = downloading.length ? "" : "none";
-    badge.textContent = String(downloading.length);
-    if (!rows.length) { bd.innerHTML = `<div class="hb-empty">${esc(zh("Nothing on Start yet.", "Start 上還沒有程式。", "Start 上还没有程序。"))}</div>`; return; }
-    const line = (x) => {
-      const p = prog.get(key(x.it.path)) || {};
-      const sub = [catOf(x.it, have), x.n ? zh("opened ", "開啟 ", "打开 ") + x.n + "×" : "", x.last ? ago(x.last) : ""].filter(Boolean).join(" · ");
-      const bar = p.files && !p.complete ? `<div class="hb-bar2"><i style="width:${p.total ? Math.floor(100 * p.have / p.total) : 0}%"></i></div><span>${bytes(p.have)} / ${bytes(p.total)}${p.active ? "" : " · " + esc(zh("paused", "已暫停", "已暂停"))}</span>` : "";
-      const k = key(x.it.path);
-      return `<div class="hb-item" data-row="${esc(k)}">${iconHtml(x.it)}<div class="hb-nm"><b>${esc(x.r.name)}</b><span>${esc(sub)}</span>${bar}</div>
-          ${isNew(x.it) ? `<span class="hb-upd">NEW</span>` : ""}<button type="button" class="hb-btn" data-more="${esc(k)}" aria-label="more">⋯</button></div>`;
-    };
-    bd.innerHTML = (downloading.length ? `<div class="hb-sec"><b>${esc(zh("Downloads", "下載", "下载"))}</b><span>${downloading.length}</span></div><div class="hb-list">${downloading.map(line).join("")}</div>` : "")
-      + `<div class="hb-sec"><b>${esc(zh("On this identity", "此身份上", "此身份上"))}</b><span>${rows.length}</span></div><div class="hb-list">${rows.filter((x) => !downloading.includes(x)).map(line).join("")}</div>`;
-    for (const el of bd.querySelectorAll("[data-row]")) {
-      const x = rows.find((y) => key(y.it.path) === el.dataset.row);
-      if (!x) continue;
-      const open = (ev) => {
-        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
-        const b = el.querySelector("[data-more]");
-        const r = b ? b.getBoundingClientRect() : { left: ev ? ev.clientX : 8, bottom: ev ? ev.clientY : 8 };
-        const x0 = ev && ev.type === "contextmenu" ? ev.clientX : r.left;
-        const y0 = ev && ev.type === "contextmenu" ? ev.clientY : r.bottom;
-        placeCtx(programItems(x.it, x.r, { got: true, after: () => paint(), onRemove: () => paint() }), x0, y0);
+  // ---- mine: every program on this device, one row, one main button, one source of truth (pkg.status) ----
+  const POLICIES = [["auto", zh("Automatic", "自動", "自动")], ["ask", zh("Ask me", "先問我", "先问我")], ["off", zh("Off", "不更新", "不更新")]];
+  const left = (s) => (!s || !isFinite(s) ? "" : s < 60 ? Math.ceil(s) + "s" : s < 3600 ? Math.ceil(s / 60) + "m" : Math.round(s / 3600) + "h");
+  let mineAt = null, mineBusy = false, mineAgain = false;
+  const paintLibrary = async (bd) => { paintBar(); if (!mineAt) mineAt = document.createElement("div"); bd.append(mineAt); if (mineAt.childNodes.length) fillMine(); else await fillMine(); };
+  async function fillMine() {
+    if (mineBusy) { mineAgain = true; return; }
+    mineBusy = true;
+    try {
+      const box = mineAt, q = st.q.trim();
+      const [r, pol] = await Promise.all([kernel.call("pkg.status", { filter: "installed", q, limit: 500, fast: true }).catch((e) => ({ err: String((e && e.message) || e) })), kernel.call("pkg.updatePolicy", {}).catch(() => null)]);
+      if (r.err) { if (!box.childNodes.length) box.innerHTML = `<div class="hb-empty">…</div>`; console.warn("Hub", r.err); setTimeout(() => { if (st.tab === "installed" && container.isConnected) fillMine(); }, 1500); return; }
+      const own = (pol && pol.byPath) || {}, def = (pol && pol.default) || "auto", sum = (r && r.summary) || {};
+      const old = (x) => !!(x.runs && x.runs.hash && x.newest && x.newest.hash && x.newest.hash !== x.runs.hash), here = (x) => !!(x.openable || (x.runs && x.runs.hash));
+      const moving = (x) => x.phase === "downloading" || x.phase === "checking" || (x.bytes > 0 && x.got < x.bytes && (x.can || []).includes("pause") && (old(x) || !here(x)));
+      const rows = ((r && r.items) || []).slice(), rank = (x) => (x.phase === "failed" ? 0 : old(x) && x.morePower ? 1 : old(x) ? 2 : !here(x) ? 3 : 4);
+      await Promise.all(rows.map((x) => pkg(x.path))); rows.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+      const badge = $("#hb-dl"), n = rows.filter((x) => rank(x) < 3).length; badge.style.display = n ? "" : "none"; badge.textContent = String(n);
+      const C = 2 * Math.PI * 24, lim = st.upAll ? rows.length : 60;
+      const note = (x) => x.phase === "failed" ? zh("The new one did not start. The old one is back.", "新版起不來，已退回舊版", "新版起不来，已退回旧版")
+        : x.newest && x.newest.needsAbi ? zh("Update EUS first", "要先更新 EUS", "要先更新 EUS")
+        : old(x) && x.morePower ? zh("Asks for more", "要更多權限", "要更多权限")
+        : x.phase === "paused" ? zh("Paused", "已暫停", "已暂停")
+        : moving(x) ? [bytes(x.got) + " / " + bytes(x.bytes), x.speed ? bytes(x.speed) + "/s" : "", left(x.eta)].filter(Boolean).join(" · ")
+        : x.runs && x.runs.why === "pinned" ? zh("Kept at this version", "固定在此版", "固定在此版") : x.runs && x.runs.why === "github" ? "GitHub" : x.runs && x.runs.why === "following" ? zh("Following one person", "跟隨某人", "跟随某人") : "";
+      const row = (x, i) => {
+        const up = old(x), ready = up && x.bytes > 0 && x.got >= x.bytes, part = up || !here(x) ? (ready ? 1 : x.bytes ? Math.min(1, x.got / x.bytes) : 0) : 1, warn = x.phase === "failed" || (up && x.morePower);
+        const go = !here(x) ? (moving(x) ? "" : zh("Install", "安裝", "安装")) : !up || (x.newest && x.newest.needsAbi) || (x.runs && x.runs.why === "pinned") ? zh("Open", "開啟", "打开") : x.phase === "failed" ? zh("Try again", "再試", "再试") : x.morePower ? zh("Review", "查看", "查看") : ready ? zh("Switch", "換新版", "换新版") : zh("Get it now", "優先下載", "优先下载");
+        const ver = up ? esc(verLabel(x.runs.version, x.runs.hash)) + " → " + esc(verLabel(x.newest.version, x.newest.hash)) : x.runs && x.runs.version ? esc("v" + x.runs.version) : "", say = note(x), mode = own[key(x.path)] ? (POLICIES.find((p) => p[0] === own[key(x.path)]) || [])[1] : "";
+        return `<div class="hb-item hb-up" data-up="${i}"><span class="prog">${up || moving(x) ? `<svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24" fill="none" stroke="var(--lt-border)" stroke-width="3"/><circle cx="26" cy="26" r="24" fill="none" stroke="${warn ? "#e6a23c" : "#0fa597"}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C * part} ${C}"/></svg>` : ""}${iconHtml({ path: x.path, name: x.name })}${up && x.newest.behind > 1 ? `<i title="${esc(zh("versions behind", "落後代數", "落后代数"))}">${x.newest.behind > 99 ? "99+" : x.newest.behind}</i>` : ""}</span>
+          <div class="hb-nm"><b>${esc(x.name)}${x.backed && x.backed.mine ? ` <span class="hb-tag">${esc(zh("Supported", "已支持", "已支持"))}</span>` : ""}</b><span>${ver}${mode ? " · " + esc(mode) : ""}</span>${say ? `<span>${esc(say)}</span>` : ""}</div>
+          ${go ? `<button type="button" class="hb-get${ready && !warn ? " pri" : ""}" data-upgo="${i}">${esc(go)}</button>` : ""}<button type="button" class="hb-dots" data-upmore="${i}" aria-label="${esc(zh("More", "更多", "更多"))}">⋯</button></div>`;
       };
-      el.querySelector("[data-more]").onclick = open;
-      el.addEventListener("contextmenu", open);
-      el.onclick = (ev) => { if (ev.target.closest("[data-more]")) return; openApp(x.it); };
-    }
+      const busy = sum.active || sum.queued;
+      if (box !== mineAt) { mineAgain = true; return; }
+      box.innerHTML = `<button type="button" class="hb-go" data-log><b>${busy ? esc(zh("Downloading", "下載中", "下载中")) + " " + ((sum.active || 0) + (sum.queued || 0)) : esc(zh("Nothing is running", "現在沒有下載", "现在没有下载"))}<small>${esc([sum.speed ? bytes(sum.speed) + "/s" : "", left(sum.eta), zh("What was done", "做過什麼", "做过什么")].filter(Boolean).join(" · "))}</small></b><span aria-hidden="true">›</span></button>
+        <div class="hb-sec" style="align-items:center;flex-wrap:wrap"><b>${esc(zh("On this device", "這台裝置", "这台设备"))}</b><span>${rows.length || ""}</span><button type="button" class="hb-dots" data-set aria-label="${esc(zh("Settings", "設定", "设置"))}" style="margin-left:auto"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button><div class="hb-seg" role="group" aria-label="${esc(zh("Updates", "更新", "更新"))}" style="margin-left:0">${POLICIES.map(([k, l]) => `<button type="button" data-uppol="${k}" aria-pressed="${def === k}" class="${def === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div></div>`
+        + (rows.length ? `<div class="hb-list">${rows.slice(0, lim).map(row).join("")}</div>${rows.length > lim ? `<button type="button" class="hb-more" data-upall>${esc(zh("All", "全部", "全部"))} ${rows.length}</button>` : ""}` : `<div class="hb-empty">${esc(q ? zh("None", "沒有", "没有") : zh("Nothing here yet", "還沒有程式", "还没有程序"))}</div>`);
+      const run = async (fn) => { try { await fn(); } catch (e) { tell(e); } fillMine(); }, openIt = (x) => openApp({ path: x.path, name: x.name, win: x.runs && x.runs.hash });
+      const change = async (x) => {
+        if (x.morePower && old(x)) { const l = await kernel.call("pkg.updates", { path: x.path }).catch(() => []), asks = (l && l[0] && l[0].asks) || []; if (!(await LT.ui.confirm(x.name + "  " + verLabel(x.runs.version, x.runs.hash) + " → " + verLabel(x.newest.version, x.newest.hash) + "\n\n+ " + (asks.length ? asks.join("\n+ ") : zh("more access than before", "比以前更多的權限", "比以前更多的权限"))))) return; }
+        await act(x.path, x.bytes > 0 && x.got >= x.bytes ? "switch" : "get-now");
+      };
+      for (const b of box.querySelectorAll("[data-uppol]")) b.onclick = () => { for (const y of box.querySelectorAll("[data-uppol]")) { y.classList.toggle("on", y === b); y.setAttribute("aria-pressed", y === b); } run(() => kernel.call("pkg.updatePolicy", { policy: b.dataset.uppol })); };
+      for (const el of box.querySelectorAll("[data-up]")) el.onclick = (ev) => { if (ev.target.closest("button")) return; const x = rows[+el.dataset.up]; if (here(x)) openIt(x); };
+      for (const b of box.querySelectorAll("[data-upgo]")) b.onclick = () => { const x = rows[+b.dataset.upgo]; if (!here(x)) return run(() => act(x.path, "install")); if (b.textContent === zh("Open", "開啟", "打开")) return openIt(x); b.disabled = true; run(() => change(x)); };
+      const menu = (x, px, py) => {
+        const can = new Set(x.can || []), mode = own[key(x.path)] || "", set = (policy) => run(() => kernel.call("pkg.updatePolicy", policy ? { path: x.path, policy } : { path: x.path, clear: true })), does = (a, l, extra) => (can.has(a) ? [l, () => run(() => act(x.path, a, extra))] : null);
+        placeCtx([
+          here(x) ? [zh("Open", "開啟", "打开"), () => openIt(x)] : null, [zh("Details", "詳情", "详情"), async () => { const it = await item(x.path); if (it) openDetail(it); }],
+          moving(x) ? does("pause", zh("Pause", "暫停", "暂停")) : null, does("resume", zh("Resume", "續傳", "续传")),
+          does("rollback", zh("Go back one version", "退回上一版", "退回上一版")), can.has("unpin") ? does("unpin", zh("Stop keeping this version", "不再固定版本", "不再固定版本")) : does("pin", zh("Keep this version", "固定在此版", "固定在此版")),
+          x.source === "github" ? null : x.backed && x.backed.mine ? does("unback", zh("Withdraw my support", "收回公開支持", "收回公开支持")) : does("back", zh("Support in public", "公開支持此版", "公开支持此版")),
+          ...POLICIES.filter(([k]) => k !== mode).map(([k, l]) => [zh("Updates", "更新", "更新") + ": " + l, () => set(k)]), mode ? [zh("Updates: same as the others", "更新：跟其他一樣", "更新：跟其他一样"), () => set("")] : null,
+          old(x) ? [zh("Skip this version", "略過此版", "略过此版"), () => run(() => kernel.call("pkg.update", { path: x.path, skip: true }))] : null,
+          [zh("Access", "權限", "权限"), () => kernel.call("perm.panel", [x.path, { focus: "access" }]).catch(() => {})],
+          can.has("remove") ? [zh("Remove", "移除", "移除"), () => run(() => removeApp({ path: x.path, name: x.name }, x))] : null,
+        ].filter(Boolean), px, py);
+      };
+      for (const b of box.querySelectorAll("[data-upmore]")) b.onclick = (ev) => { ev.stopPropagation(); const r0 = b.getBoundingClientRect(); menu(rows[+b.dataset.upmore], r0.right, r0.bottom); };
+      for (const el of box.querySelectorAll("[data-up]")) el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); menu(rows[+el.dataset.up], ev.clientX, ev.clientY); });
+      const ua = box.querySelector("[data-upall]"); if (ua) ua.onclick = () => { st.upAll = true; fillMine(); };
+      box.querySelector("[data-log]").onclick = journal; box.querySelector("[data-set]").onclick = settings;
+    } finally { mineBusy = false; if (mineAgain) { mineAgain = false; if (st.tab === "installed") fillMine(); } }
   }
-
-  async function paintHeld(bd) {
-    paintBar();
-    const store = await kernel.call("pkg.storage").catch(() => ({ items: [], wifiOnly: true, wifiMin: 50 * 1024 * 1024 }));
-    const items = store.items || [];
-    for (const p of items) if (p && p.path) prog.set(key(p.path), p);
-    const downloading = items.filter((p) => p && p.files && !p.complete);
-    const badge = $("#hb-dl");
-    if (badge) {
-      badge.style.display = downloading.length ? "" : "none";
-      badge.textContent = String(downloading.length);
-    }
-    const rows = (st.tab === "downloads" ? downloading : items.filter((p) => p && (p.have || p.complete || p.blocked))).filter((p) => {
-      const name = ((p.path || []).slice(-1)[0] || "").toLowerCase();
-      return !st.q.trim() || name.includes(st.q.trim().toLowerCase());
-    });
-    const wifi = `<label class="hb-ring"><input type="checkbox" data-wifi ${store.wifiOnly !== false ? "checked" : ""}> ${esc(zh("Wi-Fi only above ", "僅 Wi-Fi，超過 ", "仅 Wi-Fi，超过 "))}${esc(bytes(store.wifiMin || 0))}</label>`;
-    const line = (p) => {
-      const name = (p.path || []).slice(-1)[0] || "";
-      const from = Array.isArray(p.from) ? p.from.join(", ") : (p.from || "");
-      const pct = p.total ? Math.floor(100 * p.have / p.total) : 0;
-      return `<div class="hb-item" data-held="${esc(key(p.path))}"><div class="hb-nm"><b>${esc(name)}</b><span>${esc(bytes(p.have))} / ${esc(bytes(p.total))}${from ? " · " + esc(from) : ""}${p.blocked === "wifi" ? " · Wi-Fi" : ""}${p.complete ? "" : " · " + esc(p.active ? zh("downloading", "下載中", "下载中") : zh("paused", "已暫停", "已暂停"))}</span>
-        <div class="hb-bar2"><i style="width:${pct}%"></i></div></div>
-        <button type="button" class="hb-btn" data-a="pause">${esc(p.active ? zh("Pause", "暫停", "暂停") : zh("Resume", "續傳", "续传"))}</button>
-        <button type="button" class="hb-btn" data-a="cancel">${esc(zh("Cancel", "取消", "取消"))}</button>
-        <button type="button" class="hb-btn danger" data-a="remove">${esc(zh("Remove", "移除資料", "移除数据"))}</button></div>`;
-    };
-    bd.innerHTML = wifi + (rows.length
-      ? `<div class="hb-sec"><b>${esc(st.tab === "downloads" ? zh("Downloads", "下載", "下载") : zh("Storage", "儲存", "存储"))}</b><span>${rows.length}</span></div><div class="hb-list">${rows.map(line).join("")}</div>`
-      : `<div class="hb-empty">${esc(st.tab === "downloads" ? zh("No downloads.", "沒有下載。", "没有下载。") : zh("Nothing stored on this device.", "此裝置上沒有已下載的內容。", "此设备上没有已下载的内容。"))}</div>`);
-    const box = bd.querySelector("[data-wifi]");
-    if (box) box.onchange = async () => { await kernel.call("pkg.wifi", { on: !!box.checked }); paint(); };
-    for (const el of bd.querySelectorAll("[data-held]")) {
-      const p = rows.find((x) => key(x.path) === el.dataset.held);
-      for (const b of el.querySelectorAll("[data-a]")) b.onclick = async (e) => {
-        e.stopPropagation();
-        const a = b.dataset.a;
-        try {
-          if (a === "pause") await kernel.call(p.active ? "pkg.pause" : "pkg.resume", { path: p.path });
-          if (a === "cancel") await kernel.call("pkg.cancel", { path: p.path });
-          if (a === "remove") await kernel.call("pkg.remove", { path: p.path });
-        } catch (err) { LT.ui.alert(String(err.message || err)); }
-        paint();
-      };
-    }
+  function side(title, html) {
+    for (const x of container.querySelectorAll(".hb-sheet")) x.remove();
+    const el = document.createElement("div"); el.className = "hb-sheet"; el.innerHTML = `<div class="hb-sheet-in"><div class="hb-sheet-hd"><button type="button" class="hb-btn" data-x aria-label="${esc(zh("Close", "關閉", "关闭"))}">✕</button><b style="font-size:18px">${esc(title)}</b></div><div data-in>${html}</div></div>`;
+    root.appendChild(el); const close = () => el.remove(); el.querySelector("[data-x]").onclick = close; el.onclick = (e) => { if (e.target === el) close(); };
+    return { el, at: el.querySelector("[data-in]"), close };
+  }
+  const DID = { install: zh("Installed", "已安裝", "已安装"), "get-now": zh("Got the new version", "取得新版", "取得新版"), switch: zh("Switched version", "換了版本", "换了版本"), update: zh("Switched version", "換了版本", "换了版本"), rollback: zh("Went back", "退回舊版", "退回旧版"), remove: zh("Removed", "已移除", "已移除"), "remove-data": zh("Deleted what was saved", "刪除存檔", "删除存档"), back: zh("Supported", "公開支持", "公开支持"), unback: zh("Support withdrawn", "收回支持", "收回支持"), pin: zh("Kept at a version", "固定版本", "固定版本"), unpin: zh("Stopped keeping a version", "取消固定", "取消固定"), pause: zh("Paused", "已暫停", "已暂停"), resume: zh("Resumed", "續傳", "续传"), cancel: zh("Cancelled", "已取消", "已取消"), evict: zh("Cleared to save space", "為省空間清走", "为省空间清走") };
+  /** What was done here, by me or by itself, newest first; what can be undone, can be undone here. */
+  async function journal() {
+    const s = side(zh("What was done", "做過什麼", "做过什么"), "…"), draw = async () => {
+      const r = await kernel.call("pkg.activity", { limit: 100 }).catch(() => null), l = (r && r.entries) || []; await Promise.all(l.map((e) => (e.path ? pkg(e.path) : null)));
+      const nm = (p) => { const i = p && pkgs.get(key(p)); return (i && i.name) || (p && p[p.length - 1]) || ""; };
+      s.at.innerHTML = l.length ? `<div class="hb-list" style="margin:0">${l.map((e, i) => `<div class="hb-item" style="cursor:default"><div class="hb-nm"><b>${esc(nm(e.path))}</b><span>${esc(DID[e.action] || e.action)} · ${esc(e.by === "auto" ? zh("by itself", "自動", "自动") : zh("by me", "我", "我"))} · ${esc(ago(e.at))}</span></div>${e.undo && !e.undone ? `<button type="button" class="hb-btn" data-un="${i}">${esc(zh("Undo", "復原", "复原"))}</button>` : ""}</div>`).join("")}</div>` : `<div class="hb-empty">${esc(zh("Nothing yet", "還沒有", "还没有"))}</div>`;
+      for (const b of s.at.querySelectorAll("[data-un]")) b.onclick = async () => { b.disabled = true; try { await kernel.call("pkg.act", { action: "undo", id: l[+b.dataset.un].id }); } catch (e) { tell(e); } invalidate(); await draw(); fillMine(); };
+    }; await draw();
+  }
+  /** For those who want the reins: limits, where from, when, how much room. Every field saves by itself. */
+  async function settings() {
+    const v = await kernel.call("pkg.settings", {}).catch(() => null); if (!v) return; const MB = 1048576, src = v.sources || {}, hrs = Array.isArray(v.allowedHours) ? v.allowedHours : v.allowedHours && v.allowedHours.from != null ? [v.allowedHours.from, v.allowedHours.to] : null;
+    const num = (n, l, x, ph) => `<label>${esc(l)}<input type="number" min="0" step="any" name="${n}" value="${x || ""}" placeholder="${esc(ph)}"></label>`, none = zh("No limit", "不限", "不限");
+    const s = side(zh("Settings", "設定", "设置"), `<form class="hb-in2">${num("downCapBps", zh("Download, MB a second", "下載上限（MB/秒）", "下载上限（MB/秒）"), v.downCapBps / MB, none)}${num("upCapBps", zh("Upload to others, MB a second", "上傳給別人上限（MB/秒）", "上传给别人上限（MB/秒）"), v.upCapBps / MB, none)}${num("maxConcurrent", zh("At the same time", "同時下載幾個", "同时下载几个"), v.maxConcurrent, "3")}${num("diskBudgetBytes", zh("Room on this device, GB", "最多佔用空間（GB）", "最多占用空间（GB）"), v.diskBudgetBytes / MB / 1024, none)}${num("keepOld", zh("Old versions to keep", "保留幾個舊版", "保留几个旧版"), v.keepOld, "0")}${num("wifiMinBytes", zh("Wi-Fi only above, MB", "超過多少 MB 只用 Wi-Fi", "超过多少 MB 只用 Wi-Fi"), v.wifiMinBytes / MB, none)}
+      <div>${[["peer", zh("From other people", "由其他人直傳", "由其他人直传")], ["http", zh("From websites", "由網站", "由网站")], ["ipfs", "IPFS"]].map(([k, l]) => `<label class="ck"><input type="checkbox" data-src="${k}" ${src[k] !== false ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
+      <button type="button" class="hb-btn" data-gh style="justify-self:start">${esc(zh("Install from GitHub", "從 GitHub 安裝", "从 GitHub 安装"))}…</button></form>`);
+    const mul = { downCapBps: MB, upCapBps: MB, diskBudgetBytes: MB * 1024, wifiMinBytes: MB, maxConcurrent: 1, keepOld: 1 }, save = (o) => kernel.call("pkg.settings", o).catch(tell);
+    s.at.querySelector("form").onsubmit = (e) => e.preventDefault();
+    for (const i of s.at.querySelectorAll("input[name]")) i.onchange = () => save({ [i.name]: Math.max(0, Math.round((+i.value || 0) * mul[i.name])) });
+    for (const c of s.at.querySelectorAll("[data-src]")) c.onchange = () => { src[c.dataset.src] = c.checked; save({ sources: Object.assign({}, src) }); };
+    s.at.querySelector("[data-gh]").onclick = () => { s.close(); kernel.call("github.open", {}).then(() => { invalidate(); fillMine(); }).catch(tell); };
   }
 
   // ---- updates: versions rising outside the main one ----------------------------------------
@@ -1143,10 +1133,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
           <button type="button" class="hb-btn" data-det="${i}">${esc(zh("Details", "詳情", "详情"))}</button>
         </div></div>`;
     };
-    bd.innerHTML = `<div class="hb-note">${esc(zh(
-      "Versions people backed in the last " + RISE_DAYS + " days that are not the main one yet, most backed first. Backing is your vote. Trying a version changes it on this device only.",
-      "最近 " + RISE_DAYS + " 天有人背書、但還不是主版本的版本，背書最多的排前面。背書就是你的一票。試用只改變這台裝置。",
-      "最近 " + RISE_DAYS + " 天有人背书、但还不是主版本的版本，背书最多的排前面。背书就是你的一票。试用只改变这台设备。"))}</div>`
+    bd.innerHTML = ""
       + (r.err ? `<div class="hb-empty">${esc(r.err)}</div>` : "")
       + (trying ? `<div class="hb-sec"><b>${esc(zh("You are trying", "你正在試用", "你正在试用"))}</b><span>${tracked.length}</span></div><div class="hb-list">${trying}</div>` : "")
       + (pion.length ? `<div class="hb-sec"><b>${esc(zh("Pioneers", "先驅者", "先驱者"))}</b></div><div class="hb-chips small" style="margin:0 16px">${pion.map((p) => `<button type="button" data-pion="${esc(p.pub)}" class="${st.upioneer === p.pub ? "on" : ""}">${esc(label(people.get(p.pub) || { pub: p.pub }))} · ${p.backers}</button>`).join("")}</div>` : "")
@@ -1363,7 +1350,6 @@ LT.registerApp("hub", function (kernel, container, LT) {
       if (st.tab === "installed") await paintLibrary(out);
       else if (st.tab === "updates") await paintUpdates(out);
       else if (st.tab === "publish") await paintPublish(out);
-      else if (st.tab === "downloads" || st.tab === "storage") await paintHeld(out);
       else await paintBrowse(out);
     } catch (e) { out.innerHTML = `<div class="hb-empty">${esc(String(e.message || e))}</div>`; }
     if (my !== painting) return;
@@ -1402,13 +1388,16 @@ LT.registerApp("hub", function (kernel, container, LT) {
       if (!container.querySelector(".hb-sheet") && st.tab !== "publish") paint();
     }, 800);
   });
+  let ut = 0;
+  const moved = () => { if (st.tab !== "installed" || !mineAt || ut) return; ut = setTimeout(() => { ut = 0; if (st.tab === "installed" && !container.querySelector(".hb-ctx")) fillMine(); }, 400); };
+  const offs = typeof kernel.on === "function" ? [kernel.on("pkg.status", moved), kernel.on("pkg.update", moved)] : [];
   const tick = setInterval(async () => {
-    if ((st.tab !== "installed" && st.tab !== "downloads" && st.tab !== "storage") || container.querySelector(".hb-sheet")) return;
+    if (st.tab !== "browse" || container.querySelector(".hb-sheet")) return;
     const live = [...prog.entries()].filter(([, p]) => p && p.active && !p.complete);
     if (!live.length) return;
     for (const [k] of live) await progress(k.split("\n"), true);
     paint();
   }, 2500);
   paint();
-  return () => { clearInterval(tick); if (moreIO) moreIO.disconnect(); document.removeEventListener("keydown", onKey); if (typeof off === "function") off(); };
+  return () => { clearInterval(tick); if (moreIO) moreIO.disconnect(); document.removeEventListener("keydown", onKey); if (typeof off === "function") off(); for (const f of offs) if (typeof f === "function") f(); clearTimeout(ut); };
 });

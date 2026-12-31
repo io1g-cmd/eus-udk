@@ -12,8 +12,14 @@ const LANGS = ["es", "pt", "fr", "de", "ru", "ar", "hi", "id", "ja", "ko", "vi",
 // Words this system does not use for itself, in any language.
 const NEVER = { es: /billetera|monedero|wallet/i, pt: /carteira|wallet/i, fr: /portefeuille|wallet/i, de: /geldbörse|brieftasche|wallet/i, ru: /кошел[её]?к|wallet/i, ar: /محفظ/, hi: /वॉलेट|बटुआ/, id: /dompet|wallet/i, ja: /ウォレット|財布/, ko: /지갑/, vi: /ví điện tử|wallet/i, tr: /cüzdan|wallet/i };
 const holes = (s) => (s.match(/\{\w+\}/g) || []).sort().join(), read = (p) => JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
-const packAt = (c) => join(root, "sys/lang", c + ".js");
-function pack(c) { let m = {}; if (existsSync(packAt(c))) new Function("LT", readFileSync(packAt(c), "utf8"))({ langPack: (_, x) => { m = x; } }); return m; }
+const packAt = (c) => join(root, "sys/lang", c + ".json");
+function pack(c) {
+  if (!existsSync(packAt(c))) return {};
+  try {
+    const j = read(packAt(c));
+    return (j && typeof j === "object" && j.strings && typeof j.strings === "object") ? j.strings : (j && typeof j === "object" ? j : {});
+  } catch { return {}; }
+}
 
 function answers(c) {
   const src = read(join(dir, "keys.json")), out = {}, bad = [], at = join(dir, "out", c), got = {};
@@ -40,5 +46,12 @@ if (cmd === "split") {
 } else if (cmd === "check") {
   const { out, bad } = answers(only); for (const b of bad.slice(0, 80)) console.log(b); console.log(Object.keys(out).length + " good, " + bad.length + " to look at");
 } else if (cmd === "build") {
-  for (const c of only ? [only] : LANGS) { const { out, bad } = answers(c), m = Object.assign(pack(c), out); writeFileSync(packAt(c), "LT.langPack(" + JSON.stringify(c) + ", {\n" + Object.keys(m).sort().map((k) => JSON.stringify(k) + ": " + JSON.stringify(m[k])).join(",\n") + "\n});\n"); console.log(c + " " + Object.keys(m).length + " kept, " + bad.length + " to look at"); }
+  for (const c of only ? [only] : LANGS) {
+    const { out, bad } = answers(c), m = Object.assign(pack(c), out);
+    const sorted = {};
+    for (const k of Object.keys(m).sort()) sorted[k] = m[k];
+    writeFileSync(packAt(c), JSON.stringify({ v: 1, lang: c, strings: sorted }, null, 2) + "\n");
+    console.log(c + " " + Object.keys(sorted).length + " kept, " + bad.length + " to look at");
+  }
+  execFileSync(process.execPath, [join(root, "tools/lang-convert.mjs"), "--index-only"], { stdio: "inherit" });
 } else { console.log("split | check | build"); process.exit(1); }

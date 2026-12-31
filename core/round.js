@@ -421,10 +421,10 @@
       n: pubs.length,
       chunkSize: ROSTER_CHUNK_SIZE,
       chunks: chunkHashes,
-      tag: tag || undefined,
       author: k.id.pubHex,
       ts: Date.now(),
     };
+    if (tag) header.tag = tag;
     await k.db.writeJSON(rosterPath, header);
     st(k).rosterCache.set(keyOf(rosterPath) + "|" + root, { pubs, weights, levels, root, n: pubs.length, header });
     return { path: rosterPath, root, n: pubs.length, chunks: chunkHashes.length, tag: tag || null };
