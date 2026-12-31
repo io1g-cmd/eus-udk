@@ -9088,7 +9088,9 @@ async function paintAllInner() {
   }
 }
 
-async function notifyIncomingGroup(gid, fromPub, text) {
+/** One message, one notice: every program that shows talk names it by the signed message, never by itself. */
+const noticeId = (claim, who) => (claim && claim.hash ? "msg-" + String(claim.pub || "").slice(0, 12) + "-" + String(claim.hash).slice(0, 24) : "wt-" + String(who).slice(0, 16) + "-" + Date.now());
+async function notifyIncomingGroup(gid, fromPub, text, claim) {
   const st = await ensureState();
   const mention = messageMentionsMe(text);
   if (st.muted && st.muted[gid] && !mention) return;
@@ -9101,13 +9103,13 @@ async function notifyIncomingGroup(gid, fromPub, text) {
   } catch {}
   const dp = devPrefs();
   const body = dp.previews ? sender + ": " + richPreview(text) : zhLabel("New message", "新訊息", "新消息");
-  const id = "wt-g-" + gid.slice(0, 8) + "-" + Date.now();
+  const id = noticeId(claim, gid);
   try {
     await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(gid), banner: dp.banners, title, body, open: { path: ["hub", "worldtalk"], cmd: "group", arg: gid } });
   } catch {}
 }
 
-async function notifyIncomingMessage(fromPub, text) {
+async function notifyIncomingMessage(fromPub, text, claim) {
   const st = await ensureState();
   if (st.muted && st.muted[fromPub]) return;
   const peer = roster.find((p) => p.pub === fromPub) || { pub: fromPub, traceid: fromPub.slice(0, 12) + "…" };
@@ -9120,7 +9122,7 @@ async function notifyIncomingMessage(fromPub, text) {
   }
   const dp = devPrefs();
   const body = dp.previews ? richPreview(text) : zhLabel("New message", "新訊息", "新消息");
-  const id = "wt-" + fromPub.slice(0, 16) + "-" + Date.now();
+  const id = noticeId(claim, fromPub);
   try {
     await kernel.call("notify.push", { id, kind: "chat", app: "worldtalk", thread: noticeThread(fromPub), banner: dp.banners, title, body, open: { path: ["hub", "worldtalk"], cmd: "chat", arg: fromPub } });
   } catch {}
@@ -9181,13 +9183,13 @@ const onPost = kernel.on("post", async (ev) => {
       if (validLatLng(Number(wt.lat), Number(wt.lng))) liveStarts.add(key);
     }
     if (tell && wt && wt.wt === "ginv" && wt.gid) {
-      await notifyIncomingMessage(fromPub, msg.text);
+      await notifyIncomingMessage(fromPub, msg.text, claim);
     } else if (tell && gidFromPath) {
       const openVisible = mainTab === "chats" && screen === "thread" && curGid === gidFromPath && document.visibilityState === "visible";
-      if (!openVisible) await notifyIncomingGroup(gidFromPath, fromPub, msg.text);
+      if (!openVisible) await notifyIncomingGroup(gidFromPath, fromPub, msg.text, claim);
     } else if (tell) {
       const openVisible = mainTab === "chats" && screen === "thread" && cur && cur.pub === fromPub && document.visibilityState === "visible";
-      if (!openVisible) await notifyIncomingMessage(fromPub, msg.text);
+      if (!openVisible) await notifyIncomingMessage(fromPub, msg.text, claim);
     }
   }
   if (mainTab === "chats" && screen === "thread" && (cur || curGid)) paintThreadBody();

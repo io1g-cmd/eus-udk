@@ -240,7 +240,7 @@
       const old = this.pf.get(hash);
       if (old) { this.pf.delete(hash); this.pfBytes -= old.size; }
       if (c === 2) {
-        const rec = { size: Math.max(0, size | 0), at: this.now(), path: path || (old && old.path) || "" };
+        const rec = { size: Number.isFinite(Number(size)) && Number(size) > 0 ? Math.floor(Number(size)) : 0, at: this.now(), path: path || (old && old.path) || "" };
         this.pf.set(hash, rec);
         this.pfBytes += rec.size;
         this.persist(hash, rec);
@@ -250,7 +250,7 @@
     drop(hash) { this._forget(hash); }
     pfLoad(hash, rec) {
       if (this.pf.has(hash) || !rec) return;
-      const r = { size: Math.max(0, rec.size | 0), at: +rec.at || 0, path: String(rec.path || "") };
+      const r = { size: Number.isFinite(Number(rec.size)) && Number(rec.size) > 0 ? Math.floor(Number(rec.size)) : 0, at: +rec.at || 0, path: String(rec.path || "") };
       this.pf.set(hash, r);
       this.pfBytes += r.size;
     }
@@ -434,14 +434,18 @@
     const sources = o.sources || bundledSources();
     const seedOpts = o.claimTs != null ? { claimTs: o.claimTs } : null;
     let n = 0, skipped = 0;
+    const apps = [];
     for (const src of sources) {
       const man = await loadBundledManifest(src, o);
       if (!man || !man.files) continue;
       for (const [rel, ent] of Object.entries(man.files)) {
         if (!ent || !ent.seed) continue;
         const node = [...(src.prefix || []), ...rel.split("/").filter(Boolean)];
+        if (ent.install && ent.meta && ent.meta.kind === "app") {
+          apps.push({ name: String(ent.meta.name || node[node.length - 1] || "app"), path: node, shelf: ent.meta.shelf });
+        }
         const verdict = await db.verdict(node).catch(() => null);
-        if (verdict && verdict.hash) { skipped++; continue; }
+        if (verdict && verdict.hash && (!ent.sha256 || verdict.hash === ent.sha256)) { skipped++; continue; }
         const bytes = await readBundled(src, ent.file || rel, o);
         if (!bytes) continue;
         const hash = U.hex(await U.sha256(bytes));
@@ -450,7 +454,8 @@
         n++;
       }
     }
-    return { n, skipped };
+    if (apps.length) window.LT._bundledApps = apps;
+    return { n, skipped, apps };
   }
 
   class Port {
@@ -1214,7 +1219,8 @@
           j.nextDue = 0;
       }
       this._log(`need ${opts.subtree ? "tree " : ""}${p.replace(/\n/g, "/") || "/"}`);
-      this._armBundled(p, opts);
+      const instantBundled = this._armBundled(p, opts);
+      if (instantBundled) await instantBundled;
       this._nudgeResponderNeed(p);
       this._nudgeNeedPull(p);
       this._kickNeedHolders();
@@ -1232,10 +1238,10 @@
       const n = this._carryCfg().maxConcurrent;
       return Math.max(1, Math.min(8, n == null ? 3 : (+n || 3)));
     }
-    _laneKey(lane) { return LT.Carry.laneKey(lane); }
-    _laneIsDown(lane) { return LT.Carry.laneIsDown(lane); }
-    _laneFail(lane) { LT.Carry.laneFail(lane); }
-    _laneSuccess(lane) { LT.Carry.laneSuccess(lane); }
+    _laneKey(lane, entry) { return LT.Carry.laneKey(lane, entry); }
+    _laneIsDown(lane, entry, opts) { return LT.Carry.laneIsDown(lane, entry, opts); }
+    _laneFail(lane, entry) { LT.Carry.laneFail(lane, entry); }
+    _laneSuccess(lane, entry) { LT.Carry.laneSuccess(lane, entry); }
     carryLaneStatus() {
       return LT.Carry.laneStatus(this._carryCfg().lanes || []);
     }
@@ -1281,16 +1287,17 @@
       if (prefer === "ipfs") return true;
       if (prefer === "peer") return false;
       if (this._avoidUpload()) return true;
-      const largeN = route.largeBytes | 0 || (LT.Carry.RAW_BLOCK || (1 << 20));
+      const largeN = (Number.isFinite(Number(route.largeBytes)) && Number(route.largeBytes) > 0) ? Math.floor(Number(route.largeBytes)) : (LT.Carry.RAW_BLOCK || (1 << 20));
       const large = size != null && Number.isFinite(size) && size >= largeN;
       return !!(large && this._pathPublic(path) && !this._peerOnline(hash));
     }
     _lanesFor(size, path, hash) {
       const lanes = this._carryCfg().lanes || [];
-      const live = (l) => l.on && !this._laneIsDown(l);
+      const safeUpto = (l) => (Number.isFinite(Number(l.upto)) && Number(l.upto) > 0 ? Math.floor(Number(l.upto)) : 0);
+      const live = (l) => l.on && !this._laneIsDown(l, null, { laneOnly: true });
       const fit = size != null && Number.isFinite(size)
-        ? lanes.filter((l) => live(l) && ((l.upto | 0) === 0 || size <= (l.upto | 0)))
-        : lanes.filter((l) => live(l) && (l.upto | 0) === 0);
+        ? lanes.filter((l) => live(l) && (safeUpto(l) === 0 || size <= safeUpto(l)))
+        : lanes.filter((l) => live(l) && safeUpto(l) === 0);
       if (!this._preferIpfs(size, path, hash)) return fit;
       const url = [], peer = [], rest = [];
       for (const l of fit) {
@@ -1318,23 +1325,39 @@
       if (cur.length) batches.push(cur);
       return batches;
     }
-    /** Claim carry[] normalized; cap ≤ MAX_ENTRIES. `waiting` = kinds no carrier here speaks yet. */
+    /** Claim carry[] normalized; cap ≤ MAX_ENTRIES via round-robin across signers (own/trusted first). */
     async resolveCarry(hash) {
       const pathKey = (this._needHashes.get(hash) || {}).path || this._hashPaths.get(hash) || "";
       if (!pathKey) return { size: null, entries: [], waiting: [] };
       const segs = pathKey.split("\n").filter(Boolean);
       const claims = await this.k.ledger.at(segs);
       const cap = LT.Carry.MAX_ENTRIES;
-      const out = [];
+      const myPub = this.k.id && this.k.id.pubHex ? String(this.k.id.pubHex).toLowerCase() : "";
+      let voters = new Set();
+      if (this.k.trust && typeof this.k.trust.votersFor === "function") {
+        const vf = await this.k.trust.votersFor(segs).catch(() => null);
+        if (vf && vf.voters) voters = vf.voters;
+      }
+      const rankOf = (pub) => {
+        const p = String(pub || "").toLowerCase();
+        if (myPub && p === myPub) return 0;
+        if (voters.has(p)) return 1;
+        return 2;
+      };
+
+      const buckets = [];
       const waiting = [];
-      const seen = new Set();
       let size = null;
       for (const c of claims) {
         if (c.hash !== hash || !c.meta) continue;
         const meta = await this.k.blobs.getJSON(c.meta);
         if (!meta) continue;
-        if (size == null && meta.size != null && Number.isFinite(meta.size)) size = meta.size | 0;
+        if (size == null && meta.size != null && Number.isFinite(Number(meta.size)) && Number(meta.size) >= 0) {
+          size = Math.floor(Number(meta.size));
+        }
         if (!Array.isArray(meta.carry)) continue;
+        const list = [];
+        const localSeen = new Set();
         for (const raw of meta.carry) {
           if (!raw || !raw.kind) continue;
           const adapter = LT.Carry.get(raw.kind);
@@ -1346,10 +1369,30 @@
           const norm = adapter.normalize(raw);
           if (!norm) continue;
           const eid = norm.id || LT.Carry.entryId(norm);
-          if (seen.has(eid)) continue;
-          seen.add(eid);
+          if (localSeen.has(eid)) continue;
+          localSeen.add(eid);
           if (!norm.id) norm.id = eid;
-          out.push(norm);
+          list.push(norm);
+        }
+        if (list.length) buckets.push({ pub: String(c.pub || ""), rank: rankOf(c.pub), list, idx: 0 });
+      }
+      // Prioritize own -> trusted voters -> other signers, then round-robin so no single spammer crowds out others
+      buckets.sort((a, b) => (a.rank - b.rank) || (a.pub < b.pub ? -1 : a.pub > b.pub ? 1 : 0));
+      const out = [];
+      const seen = new Set();
+      let progressed = true;
+      while (out.length < cap && progressed) {
+        progressed = false;
+        for (const b of buckets) {
+          if (out.length >= cap) break;
+          while (b.idx < b.list.length) {
+            const cand = b.list[b.idx++];
+            if (seen.has(cand.id)) continue;
+            seen.add(cand.id);
+            out.push(cand);
+            progressed = true;
+            break;
+          }
         }
       }
       const rawMax = LT.Carry.RAW_BLOCK || (1 << 20);
@@ -1568,7 +1611,7 @@
         if (!(await this.k.blobs.has(hash))) return false;
         if (!meta || !meta.sealed) {
           this.stats.blobsIn++;
-          this._landed(hash, (meta && meta.size) | 0);
+          this._landed(hash, Number.isFinite(Number(meta && meta.size)) && Number(meta && meta.size) > 0 ? Math.floor(Number(meta.size)) : 0);
           this._dropNeedHash(hash);
           this._stripePlan.delete(hash);
           this._rememberCarry(hash, kind, entry && entry.ref);
@@ -1580,7 +1623,7 @@
       // A sealed push puts the cipher on the carrier, so size describes the plaintext we will
       // only hold after unsealing; cipherSize is what the wire is allowed to deliver.
       const wireSize = meta && meta.sealed ? meta.cipherSize : meta && meta.size;
-      if (Number.isFinite(wireSize) && bytes.length !== (wireSize | 0)) return false;
+      if (Number.isFinite(Number(wireSize)) && Number(wireSize) >= 0 && bytes.length !== Math.floor(Number(wireSize))) return false;
       if (meta && meta.sealed) {
         const cipherHash = U.hex(await U.sha256(bytes));
         if (cipherHash !== String(meta.cipherHash || "").toLowerCase()) return false;
@@ -1652,8 +1695,8 @@
           });
           if (!got.ok) {
             if (yielded) return false;
-            if (lane && got.lane) this._laneFail(lane);
-            if (entry.once) this._retireCarryEntry(hash, entry);
+            if (lane && got.lane) this._laneFail(lane, entry);
+            if (entry.once || got.reason === "hash") this._retireCarryEntry(hash, entry);
             return false;
           }
           let wire = got.ingested ? null : got.bytes;
@@ -1664,9 +1707,10 @@
           }
           const ok = await this._verifyCarryBytes(hash, wire, meta, entry);
           if (!ok) {
-            if (entry.once) this._retireCarryEntry(hash, entry);
+            // A source that delivered wrong bytes is retired for this hash even when reusable
+            this._retireCarryEntry(hash, entry);
           } else if (lane) {
-            this._laneSuccess(lane);
+            this._laneSuccess(lane, entry);
           }
           return ok;
         } finally {
@@ -1706,6 +1750,8 @@
       const candidates = allEntries.filter((e) => {
         if (!urlKindSet.has(e.kind)) return false;
         if (retired.has(e.id)) return false;
+        const lane = this._pickLaneForEntry(e, urlLanes);
+        if (lane && this._laneIsDown(lane, e)) return false;
         return true;
       });
       if (!candidates.length) return false;
@@ -1843,7 +1889,7 @@
     /** Unsolicited inline body: autoBlob, own-device small fact, an open need, or class-2 prefetch that still fits. */
     async _keepLiveBody(peerPub, claim, size) {
       const path = claim && claim.path || "";
-      const sz = size | 0;
+      const sz = Number.isFinite(Number(size)) && Number(size) > 0 ? Math.floor(Number(size)) : 0;
       if (this._isSelf(peerPub) && this._selfMeshOn() && sz <= INLINE_MAX) return true;
       if (this._isSmallFactPath(path) && sz <= INLINE_MAX) return true;
       for (const j of this._jobsFor(peerPub)) {
@@ -2174,9 +2220,20 @@
      */
     _pushTerms() {
       const now = U.now();
+      const sent = new Set();
       for (const s of this._sessions.values()) {
-        if (!s.done && s.peer && s.peer.authed) this._sendPolicy(s.peer).catch(() => {});
+        if (!s.done && s.peer && s.peer.authed) {
+          sent.add(s.peer.pub);
+          this._sendPolicy(s.peer).catch(() => {});
+        }
       }
+      if (this.k && this.k.p2p && this.k.p2p.byPub) {
+        for (const [pub, peer] of this.k.p2p.byPub) {
+          if (sent.has(pub) || !peer || !peer.authed || !this._tagged.has(pub)) continue;
+          this._sendPolicy(peer, { full: true }).catch(() => {});
+        }
+      }
+      this._probeAt.clear();
       for (const j of this._jobs.values()) j.nextDue = Math.min(j.nextDue, now);
     }
 
@@ -3381,17 +3438,21 @@
 
     _armBundled(p, opts) {
       const segs = String(p || "").split("\n").filter(Boolean);
-      if (!bundledHit(segs)) return;
+      if (!bundledHit(segs)) return null;
       const wait = opts && opts.bundledMs != null ? +opts.bundledMs : BUNDLED_WAIT_MS;
+      const sub = !!(opts && opts.subtree);
+      if (wait <= 0) {
+        return bundledFill(this.k, segs, { subtree: sub }).catch(() => null);
+      }
       if (!this._bundledArm) this._bundledArm = new Map();
       const prev = this._bundledArm.get(p);
       if (prev) clearTimeout(prev);
-      const sub = !!(opts && opts.subtree);
       const t = setTimeout(() => {
         if (this._bundledArm) this._bundledArm.delete(p);
         bundledFill(this.k, segs, { subtree: sub }).catch(() => {});
-      }, Math.max(0, wait));
+      }, wait);
       this._bundledArm.set(p, t);
+      return null;
     }
     _finishPull(peer, s) {
       const now = U.now();

@@ -505,8 +505,8 @@
         const fromPub = (this.presence.get(m.from) || {}).pub;
         if (this._isBlocked(fromPub)) return;
         // "Stop when better appears": a bridged session stays biddable by RTC, so
-        // being bridged is no reason to ignore an offer — only a live RTC session is.
-        if ((peer.authed && peer._via !== "bridge") || (peer.pc && peer._connecting)) return;
+        // being bridged is no reason to ignore an offer — only a live RTC/native session is.
+        if ((peer._via === "native" && peer.dc && peer.dc.readyState === "open") || (peer.authed && peer._via !== "bridge") || (peer.pc && peer._connecting)) return;
         peer._earlyAnswer = null;
         await this._ensurePC(peer, false);
         await peer.pc.setRemoteDescription(m.payload);
@@ -535,16 +535,17 @@
 
     async _ensurePC(peer, initiator) {
       if (peer.pc) return;
+      if (peer._via === "native" && peer.dc && peer.dc.readyState === "open") return;
       const pc = new RTCPeerConnection({ iceServers: this.opts.iceServers || [] });
       peer.pc = pc;
-      if (peer._via !== "bridge") peer._via = "rtc";
+      if (peer._via !== "bridge" && peer._via !== "native") peer._via = "rtc";
       pc.onicecandidate = (e) => {
         if (e.candidate && peer.pc === pc) this._queueLocalIce(peer, e.candidate.toJSON());
       };
       pc.onconnectionstatechange = () => {
         if (!["failed", "closed", "disconnected"].includes(pc.connectionState)) return;
-        if (peer._via === "bridge") {
-          // The bridge session survives a failed RTC bid; free the slot for the next one.
+        if (peer._via === "bridge" || (peer._via === "native" && peer.dc && peer.dc.readyState === "open")) {
+          // A bridge or live native session survives a failed RTC bid; free the slot for the next one.
           if (peer.pc === pc) {
             try { pc.close(); } catch {}
             peer.pc = null;
@@ -556,15 +557,23 @@
         this._drop(peer);
       };
       const wire = (dc) => {
+        if (peer._via === "native" && peer.dc && peer.dc.readyState === "open") {
+          try { dc.close(); } catch {}
+          return;
+        }
         peer._rtcDc = dc;
         if (peer._via !== "bridge") peer.dc = dc;
         dc.binaryType = "arraybuffer";
         dc.onopen = () => {
+          if (peer._via === "native" && peer.dc && peer.dc !== dc && peer.dc.readyState === "open") {
+            try { dc.close(); } catch {}
+            return;
+          }
           if (peer._via === "bridge") this._upgradeToRtc(peer, dc);
           else this._auth1(peer);
         };
         dc.onmessage = (e) => this._onData(peer, e.data);
-        dc.onclose = () => { if (peer._via !== "bridge") this._failOver(peer); };
+        dc.onclose = () => { if (peer._via !== "bridge" && peer.dc === dc) this._failOver(peer); };
       };
       if (initiator) {
         wire(pc.createDataChannel("lt"));
@@ -628,6 +637,20 @@
       clearInterval(peer._rtcRetry);
       peer._rtcRetry = null;
       if (peer._bridgeWait) peer._bridgeWait.splice(0).forEach((fn) => fn());
+      const q = this._bridgeQ.get(peer.sid);
+      const replay = [];
+      const cutoff = U.now() - 1500;
+      if (peer._bridgeRecent && peer._bridgeRecent.length) {
+        for (const r of peer._bridgeRecent) if (r.ts >= cutoff) replay.push(r.body);
+        peer._bridgeRecent = [];
+      }
+      if (q && q.bodies && q.bodies.length) {
+        for (const item of q.bodies) replay.push(item.body);
+        this._bridgeQ.delete(peer.sid);
+      }
+      for (const body of replay) {
+        try { if (dc.readyState === "open") dc.send(body.buffer); } catch {}
+      }
       if (this._bridgeQ.has(peer.sid)) this._drainBridge();
       else if (this.signal.euss) { try { this._sendSig(peer, { type: "bridge_close", to: peer.sid }); } catch {} }
       this._noteReach(peer).catch(() => {});
@@ -696,13 +719,18 @@
       const u8 = U.toU8(body);
       if (!u8.length || u8.length > BR_ASM_MAX) return false;
       let q = this._bridgeQ.get(peer.sid);
-      if (!q) { q = { peer, frags: [], bytes: 0 }; this._bridgeQ.set(peer.sid, q); }
+      if (!q) { q = { peer, frags: [], bodies: [], bytes: 0 }; this._bridgeQ.set(peer.sid, q); }
       if (q.bytes >= BR_OUT_CAP) return false;
       // The server sizes frames from b64 length (3·ceil(n/3)), so padding must be
       // budgeted or a full-size fragment reads one byte over the cap and is dropped.
       const room = Math.max(64, Math.floor((this._bridge.frameMax | 0) / 3) * 3 - BR_HDR);
       const count = Math.ceil(u8.length / room);
       const id = peer._bridgeMsg = ((peer._bridgeMsg | 0) + 1) & 0xffff;
+      const bodyEntry = { id, body: u8.slice(), left: count };
+      q.bodies.push(bodyEntry);
+      if (!peer._bridgeRecent) peer._bridgeRecent = [];
+      peer._bridgeRecent.push({ ts: U.now(), body: bodyEntry.body });
+      if (peer._bridgeRecent.length > 8) peer._bridgeRecent.shift();
       for (let i = 0; i < count; i++) {
         const chunk = u8.subarray(i * room, Math.min(u8.length, (i + 1) * room));
         const f = new Uint8Array(BR_HDR + chunk.length);
@@ -712,6 +740,7 @@
         dv.setUint16(3, i, true);
         dv.setUint16(5, count, true);
         f.set(chunk, BR_HDR);
+        f._body = bodyEntry;
         q.frags.push(f);
         q.bytes += f.length;
       }
@@ -767,6 +796,10 @@
             const f = q.frags.shift();
             q.bytes -= f.length;
             b.tokens -= f.length;
+            if (f._body && --f._body.left <= 0 && q.bodies) {
+              const idx = q.bodies.indexOf(f._body);
+              if (idx >= 0) q.bodies.splice(idx, 1);
+            }
             this._sendSig(sid, { type: "bridge", to: sid, b64: U.b64(f) });
           }
           if (q.peer._bridgeWait && q.bytes < BR_OUT_CAP) {
@@ -855,6 +888,10 @@
         try {
           const facade = await this._native.connectPeer(peer, Math.min(6000, timeoutMs));
           if (facade) {
+            if (peer.authed && peer.dc && peer.dc.readyState === "open") {
+              try { facade.close(); } catch {}
+              return peer;
+            }
             this._wireNative(peer, facade);
             const tn = U.now();
             while (U.now() - tn < Math.min(6000, timeoutMs)) {
@@ -897,9 +934,20 @@
 
     /** Dialer side: a native pipe opened toward `peer` becomes its channel. */
     _wireNative(peer, facade) {
+      if (!facade || facade.readyState !== "open") return;
       peer._via = "native";
       peer.reach = "native";
       peer.dc = facade;
+      peer._authSent = false;
+      peer._replied = false;
+      peer._verified = false;
+      peer.authed = false;
+      if (peer.pc) {
+        try { peer.pc.close(); } catch {}
+        peer.pc = null;
+        peer._connecting = false;
+        this._clearIce(peer);
+      }
       facade.onmessage = (e) => this._onData(peer, e.data).catch(() => {});
       facade.onclose = () => { if (peer._via === "native" && peer.dc === facade) this._failOver(peer); };
       this._auth1(peer);
@@ -916,6 +964,7 @@
       peer.dc = facade;
       facade.onmessage = (e) => this._onData(peer, e.data).catch(() => {});
       facade.onclose = () => { if (peer.dc === facade) this._failOver(peer); };
+      if (facade.readyState !== "open") { this._drop(peer); return peer; }
       this._auth1(peer);
       return peer;
     }
@@ -928,7 +977,11 @@
      */
     _failOver(peer) {
       if (!peer || !this.peers.has(peer.sid)) return;
-      if (!(this._bridge && this.signal && this.signal.euss)) { this._drop(peer); return; }
+      // Inbound synthetic sids (e.g. nx:*) have no signal-server peer id for bridge_open; drop cleanly.
+      if (!peer.sid || String(peer.sid).includes(":") || !(this._bridge && this.signal && this.signal.euss)) {
+        this._drop(peer);
+        return;
+      }
       peer.authed = false;
       peer._authSent = false;
       peer._replied = false;
@@ -946,7 +999,7 @@
 
     connectToPub(pubHex, timeoutMs) {
       const authed = this.byPub.get(pubHex);
-      if (authed && authed.authed) return Promise.resolve(authed);
+      if (authed && authed.authed && authed.dc && authed.dc.readyState === "open") return Promise.resolve(authed);
       const here = this.listPresence().find((p) => p.pub === pubHex);
       return here ? this.connect(here.sid, timeoutMs) : Promise.resolve(null);
     }
@@ -998,9 +1051,12 @@
 
     _authed(peer) {
       if (peer.authed) return;
+      if (!peer.dc || peer.dc.readyState !== "open") { this._drop(peer); return; }
       peer.authed = true;
       const had = this.byPub.get(peer.pub);
-      if (!(peer.dc && peer.dc.claimsOnly && had && had.authed)) this.byPub.set(peer.pub, peer);
+      if (!(peer.dc && peer.dc.claimsOnly && had && had.authed && had.dc && had.dc.readyState === "open")) {
+        this.byPub.set(peer.pub, peer);
+      }
       this._noteReach(peer).catch(() => {});
       this.onPeer && this.onPeer(peer);
     }
@@ -1073,7 +1129,7 @@
       if (peer.pub && this.byPub.get(peer.pub) === peer) {
         this.byPub.delete(peer.pub);
         for (const alt of this.peers.values()) {
-          if (alt && alt.authed && alt.pub === peer.pub) { this.byPub.set(peer.pub, alt); break; }
+          if (alt && alt.authed && alt.pub === peer.pub && alt.dc && alt.dc.readyState === "open") { this.byPub.set(peer.pub, alt); break; }
         }
       }
       peer.close();

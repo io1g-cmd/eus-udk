@@ -13,7 +13,7 @@
   const DEFAULTS = { write: "allow", net: "allow", camera: "ask", geo: "ask", mic: "ask", key: "ask", bond: "ask", outer: "ask", hw: "ask", clip: "ask", ties: "ask", reach: null, record: true };
   const ASK = new Set(["camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties"]);
   const SWITCH = new Set(["write", "net"]);
-  const LABEL = { write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach" };
+  const LABEL = { civic: "Speak outside its own place", write: "Write data", net: "Network", camera: "Camera", geo: "Location", mic: "Microphone", key: "Sign keys", bond: "Bonds & TP", outer: "Outer key", hw: "Devices", ties: "People & circles", kiosk: "Hide button", reach: "Reach" };
   const NEED = { camera: "use the camera", ties: "change who is in your circles and what they may exchange with you", clip: "read what you copied", geo: "use your location", mic: "use the microphone",
     key: "sign keys and holdings as you — machines that trust you will act on them",
     bond: "use your bonds to send TP or sign lines as you",
@@ -24,7 +24,7 @@
   const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
-  const RECORDED = new Set(["write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system"]);
+  const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "kiosk", "reach", "device", "system"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
     "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "matter", "round", "layer", "relation", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang"]);
@@ -170,6 +170,7 @@
     for (const [c, v] of Object.entries(patch || {})) {
       if (c === "record") p.record = !!v;
       else if (c === "reach") p.reach = normReach(v);
+      else if (c === "realms") p.realms = normRealms(v);
       else if (SWITCH.has(c) && (v === "allow" || v === "deny")) p[c] = v;
       else if (ASK.has(c) && (v === "ask" || v === "allow" || v === "deny")) p[c] = v;
     }
@@ -240,6 +241,74 @@
     s.reads.delete(key);
     await k.local.del(["os", "perm", ...toSegs(path)]).catch(() => {});
     await k.local.del(["os", "audit", ...toSegs(path)]).catch(() => {});
+  }
+
+  // ---- realms: where a program may speak, and who speaks as me ---------------------------------
+  // The gate knows the frame, so nothing is declared: inside its own path a program runs its own
+  // affairs unasked, since only that program acts on them. Anywhere else it is a guest: the system
+  // asks, for this once or for that realm until a day. A voice given as me is pressed by me: a
+  // program never holds it, except a helper of mine inside a realm I gave it.
+  const CIVIC_SEG = new Set([".ask", ".round", ".r", ".layer"]);
+  const REALM_DAYS = 40, REALM_MAX = 64, NO_MS = 10 * 60000;
+  const SPEAK = new Set(["matter.raise", "round.open", "round.add", "round.seat", "round.say", "round.close", "round.live", "layer.set"]);
+  const VOICE = new Set(["matter.answer", "matter.pass", "matter.undo", "matter.way"]);
+  function normRealms(v) {
+    return (Array.isArray(v) ? v : []).map((r) => ({ at: toSegs(r && r.at), until: Number(r && r.until) || 0 })).filter((r) => r.at.length && r.until > Date.now()).slice(-REALM_MAX);
+  }
+  const plain = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const within = (segs, root) => root.length <= segs.length && root.every((x, i) => x === segs[i]);
+  /** null = nothing civic here; else what it touches: { kind: "raw" | "speak" | "voice", at: [segs], ref, o }. */
+  function civicOf(k, op, args) {
+    const ref = op === "call" ? String(args[0] || "").trim() : op, list = op === "call" ? (Array.isArray(args[1]) ? args[1] : [args[1]]) : args;
+    if (op === "call" && (SPEAK.has(ref) || VOICE.has(ref))) {
+      const o = Object.assign({}, plain(list[0]), ref === "matter.raise" ? plain(list[1]) : {});
+      if (ref === "matter.way" && !o.save && !o.drop && !o.flush) return null;
+      const at = [o.at, o.path, o.up, ...[].concat(o.matter ? [o.matter] : []), ...(Array.isArray(o.agenda) ? o.agenda : []), ...(Array.isArray(o.matters) ? o.matters : []), ...(Array.isArray(o.paths) ? o.paths : [])].filter((x) => x != null && x !== "").map(toSegs).filter((x) => x.length);
+      for (const s of Array.isArray(o.seats) ? o.seats : o.seat ? [o.seat] : []) { const p = plain(s).round || plain(s).path || plain(s).realm; if (p) at.push(toSegs(p)); }
+      return { kind: VOICE.has(ref) ? "voice" : "speak", at, ref, o, vague: !!(o.pile || o.piles || o.batch || o.save || o.drop || o.flush) };
+    }
+    if (op === "call" && /^(matter|round|layer|people|relation|topic)\./.test(ref)) return null;
+    const p0 = plain(list[0]), cand = [list[0], op === "moveTree" || ref === "db.move" ? list[1] : null, op === "call" && Array.isArray(args[1]) ? args[1] : null, p0.path, p0.to, p0.from, ...(Array.isArray(p0.paths) ? p0.paths : [])];
+    const at = cand.filter((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))).map(toSegs).filter((s) => s.some((x) => CIVIC_SEG.has(x)));
+    return at.length ? { kind: "raw", at, ref, o: p0 } : null;
+  }
+  const say3 = (en, tw, cn) => (window.LT.Lang && LT.Lang.t ? LT.Lang.t(en, tw, cn) : en);
+  const lang1 = (v) => (typeof v === "string" ? v : v && typeof v === "object" ? String(v[String((window.LT.Lang && LT.Lang.code && LT.Lang.code()) || "en").toLowerCase()] || v.en || Object.values(v)[0] || "") : "");
+  async function civicOk(k, app, pol, c) {
+    if (comesWith(app.key)) return true;
+    const own = c.at.length > 0 && !c.vague && c.at.every((s) => within(s, app.path));
+    if (c.kind === "raw") {
+      if (own && !c.at.some((s) => s.includes(".r"))) return true;
+      throw denied("civic");
+    }
+    const helper = !!(LT.Mi && LT.Mi.isAgent && LT.Mi.isAgent(k, app.path));
+    const table = c.kind === "voice" && own && LT.Round && LT.Round.onTable ? (await Promise.all(c.at.map((p) => LT.Round.onTable(k, p)))).some(Boolean) : false;
+    if (own && !table) return true;
+    const realms = normRealms(pol.realms), far = c.at.filter((s) => !within(s, app.path));
+    if (!c.vague && (c.kind === "speak" || helper) && !table && far.length && far.every((s) => realms.some((r) => within(s, r.at)))) return true;
+    const s = st(k), spot = (far[0] || c.at[0] || []).filter(Boolean), cut = spot.findIndex((x) => x.startsWith(".")), realm = cut > 0 ? spot.slice(0, cut) : spot, no = app.key + "\n" + c.kind + "\n" + realm.join("/");
+    if (!s.civicNo) s.civicNo = new Map();
+    if ((s.civicNo.get(no) || 0) > Date.now()) return false;
+    const busy = app.key + "\ncivic"; if (s.asking.has(busy)) return null; // each one is its own question, never answered by another's press
+    const one = c.kind === "voice" && c.at[0] ? await k.call("matter.get", { path: c.at[0] }).catch(() => null) : null;
+    const what = c.kind === "voice" ? lang1(one && one.text) || c.ref : lang1(c.o.title) || lang1(c.o.text) || lang1(plain(c.o.body).text) || c.ref;
+    const act = c.kind === "voice" && one ? lang1(((one.acts || []).find((x) => x.id === c.o.act) || {}).label) || String(c.o.act || "") : "";
+    const more = c.at.length > 1 && c.kind === "voice" ? " ×" + c.at.length : "";
+    const text = "“" + app.name + "” → /" + realm.join("/") + "\n" + String(what).slice(0, 160) + more + (act ? "\n✓ " + act.slice(0, 60) : "");
+    const stand = !c.vague && realm.length && (c.kind === "speak" || helper) && far.length;
+    const choices = [{ id: "once", label: c.kind === "voice" ? say3("Sign", "簽署", "签署") : say3("This once", "這一次", "这一次") }].concat(stand ? [{ id: "here", label: say3("Here, " + REALM_DAYS + " days", "此處 " + REALM_DAYS + " 天內", "此处 " + REALM_DAYS + " 天内") }] : [], [{ id: "no", label: say3("No", "不要", "不要") }]);
+    const id = app.key.replace(/\//g, "-") + "-civic-" + (s.civicN = (s.civicN || 0) + 1); let ext = null; const extP = new Promise((r) => { ext = r; });
+    if (!s.pendingAsks) s.pendingAsks = new Map();
+    s.pendingAsks.set(id, { id, app: app.path.slice(), name: app.name, cap: "civic", label: LABEL.civic, need: text, ts: Date.now(), resolve: (v) => ext(v === "allow" ? "once" : v === "deny" ? "no" : v) });
+    if (k.emit) k.emit("gate.ask", { id, app: app.path.slice(), cap: "civic", open: true });
+    const p = (async () => {
+      const ui = window.LT && LT.ui, pick = await Promise.race([ui && typeof ui.choice === "function" ? ui.choice(text, choices) : new Promise(() => {}), extP]);
+      if (pick === "here" && stand) { await setPolicy(k, app.path, { realms: realms.filter((r) => !within(r.at, realm)).concat({ at: realm, until: Date.now() + REALM_DAYS * 864e5 }) }); return true; }
+      if (pick === "once") return true;
+      if (pick === "no") { s.civicNo.set(no, Date.now() + NO_MS); return false; }
+      return null;
+    })().finally(() => { s.asking.delete(busy); s.pendingAsks.delete(id); if (k.emit) k.emit("gate.ask", { id, app: app.path.slice(), cap: "civic", open: false }); });
+    s.asking.set(busy, p); return p;
   }
 
   // ---- reach ---------------------------------------------------------------------------------
@@ -586,7 +655,7 @@
     const s = st(k);
     const rec = s.pendingAsks && s.pendingAsks.get(String(id || ""));
     if (!rec) return false;
-    rec.resolve(allow ? "allow" : "deny");
+    rec.resolve(allow === "here" ? "here" : allow ? "allow" : "deny");
     return true;
   }
   async function hideFabAllowed(k, app) {
@@ -641,6 +710,12 @@
         record(k, app, pol, { op: label, cap: "reach", at, ok: false, err: "outside " + mode + " reach" });
         throw denied("reach");
       }
+    }
+    const civic = civicOf(k, String(op || ""), a);
+    if (civic) {
+      let yes = false, why = "denied";
+      try { yes = await civicOk(k, app, pol, civic); if (yes === null) why = "dismissed"; } catch (e) { if (e.kind !== "civic") throw e; }
+      if (!yes) { record(k, app, pol, { op: label, cap: "civic", at: civic.at[0] ? "/" + civic.at[0].join("/") : "", ok: false, err: why }); throw denied("civic"); }
     }
     const ok = await allowed(k, app, pol, cap);
     if (!ok) {
@@ -1138,6 +1213,9 @@
           return `<div class="lt-gate-row"><div class="nm">${m === "read" ? "Read reach" : "Write reach"}<i>Paths, comma separated · * everything · @workspace own folder</i></div>`
             + `<input type="text" data-reach="${m}" value="${esc(list ? list.join(", ") : "*")}" style="flex:1;min-width:0;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--lt-border,#dadce0);background:var(--lt-surface-2,#f7f8fa);color:inherit"></div>`;
         }).join("");
+        const own = normRealms(p.realms);
+        if (own.length) capsEl.insertAdjacentHTML("beforeend", own.map((r, i) => `<div class="lt-gate-row"><div class="nm">/${esc(r.at.join("/"))}<i>${esc(LABEL.civic)} · ${Math.ceil((r.until - Date.now()) / 864e5)}d</i></div><button type="button" data-realm="${i}">×</button></div>`).join(""));
+        for (const b of capsEl.querySelectorAll("[data-realm]")) b.onclick = async () => { own.splice(+b.dataset.realm, 1); await setPolicy(k, segs, { realms: own }); paintCaps(); };
         for (const inp of capsEl.querySelectorAll("[data-cap]")) {
           inp.onchange = async () => {
             const c = inp.dataset.cap;

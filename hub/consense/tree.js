@@ -73,7 +73,43 @@ LT.registerApp("consense/tree", function (kernel, LT, target) {
       const on = () => requestAnimationFrame(draw); if (scroller) scroller.addEventListener("scroll", on, { passive: true });
       return { show, draw, facet: (r) => face.get(r || ref), find: (v) => { q = v; node.clear(); return show("").catch(fail); }, refresh: () => { const keep = [...node.keys()].filter((r) => node.get(r).open).slice(0, 40); return Promise.all(keep.map((r) => fetch(r, true).catch(() => {}))).then(draw); }, close() { dead = true; if (scroller) scroller.removeEventListener("scroll", on); } };
     }
-    return { mount, CSS, T, bySay };
+    /**
+     * Find one realm among any number: what is under my hand first, then a word, then at most seven
+     * choices a step, each the question that tells them apart best. o: { at, lens, onPick(at, label) }.
+     * Only a real place is ever picked; a side or a season narrows the way and is shown as such.
+     */
+    function finder(host, o) {
+      const F = { find: zh("Find a place or thing", "找地方或東西", "找地方或东西"), rest: zh("others", "其他", "其他"), here: zh("Here", "就這裡", "就这里"), says: zh("says so itself", "自稱", "自称") };
+      const pathOf = (r) => String(r || "").split("~")[0].split("/").filter(Boolean), names = new Map(); let ref = o.at && o.at.length ? "/" + o.at.join("/") : "", q = "", gen = 0, dead = false, timer = 0, facet = "";
+      host.innerHTML = `<style>.fd{display:grid;gap:8px;min-width:0}.fd-c{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px}.fd button.it{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px;min-height:54px;padding:7px 10px;border:2px solid transparent;border-radius:16px;background:var(--lt-surface-2,#f7f8fa);text-align:start;overflow:hidden}.fd button.it u{position:absolute;inset:auto auto 0 0;height:3px;background:#5b7fd4;opacity:.7}.fd .it b,.fd .it small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fd .it b{font-size:15px;font-weight:600}.fd .it small{font-size:12.5px;color:var(--lt-muted)}.fd .tl{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;color:#fff;font-weight:650}.fd-r{display:grid;gap:6px}.fd-q{display:flex;gap:6px;align-items:center;overflow-x:auto;scrollbar-width:none}</style><div class="fd"><input class="cs-in" type="search" autocomplete="off" aria-label="${esc(F.find)}" placeholder="${esc(F.find)}"><div data-w></div><div data-o></div></div>`;
+      const inp = host.querySelector("input"), W = host.querySelector("[data-w]"), O = host.querySelector("[data-o]");
+      const tile = (l, k) => `<span class="tl" style="background:hsl(${kit.hue(k)} 45% 45%)">${esc([...String(l || "?")][0].toUpperCase())}</span>`;
+      const item = (x, sub, bar) => `<button type="button" class="it" data-ref="${esc(x.ref)}" data-at="${esc(pathOf(x.ref).join("/"))}">${tile(tx(x.label), x.ref)}<span style="min-width:0"><b>${esc(tx(x.label))}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>${bar ? `<u style="width:${Math.max(3, Math.min(100, bar * 100))}%"></u>` : ""}</button>`;
+      const say = () => { const at = pathOf(ref); o.onPick(at, names.get("/" + at.join("/")) || at[at.length - 1] || "", ref); };
+      const go = (r, l) => { if (l) names.set(r, l); ref = r; q = inp.value = ""; facet = ""; say(); paint().catch(fail); };
+      const wire = () => { for (const b of O.querySelectorAll("[data-ref]")) b.onclick = () => go(b.dataset.ref, b.querySelector("b").textContent); };
+      async function paint() {
+        const g = ++gen;
+        if (q) {
+          const r = await kernel.call("layer.find", { q, from: ref || undefined, limit: 12 }).catch(() => null); if (g !== gen || dead) return; const l = (r && r.items) || [];
+          W.innerHTML = ""; O.className = "fd-r"; O.innerHTML = l.map((x) => { const up = (x.crumbs || []).slice(0, -1).map((c) => tx(c.label)).join(" › "); return item(x, [up, [].concat(x.why || []).includes("claimed") ? F.says : ""].filter(Boolean).join(" · ")); }).join("") || `<p class="cs-note" style="padding:10px 0">—</p>`; wire(); return;
+        }
+        const [nx, tr] = await Promise.all([kernel.call("layer.next", { ref: ref || undefined, facet: facet || undefined, lens: o.lens }).catch(() => null), kernel.call("layer.tree", { ref: ref || undefined, limit: 7 }).catch(() => null)]); if (g !== gen || dead) return;
+        let kids = (nx && nx.choices) || []; if (!kids.length) kids = (tr && tr.kids) || [];
+        // Where nothing has been asked yet the index is silent: what I may reach there still counts.
+        if (kids.length < 7 && !ref.includes("~")) { const t = await kernel.call("relation.table", { at: pathOf(ref) }).catch(() => null), own = new Set(["contact", "profile", "activity", "key"]), have = new Set(kids.map((k) => k.ref)); if (g !== gen || dead) return; for (const c of (t && t.cols) || []) { const p = [].concat(c.path), r = "/" + p.join("/"); if (p.length > pathOf(ref).length && !(p.length === 1 && own.has(p[0])) && !have.has(r)) kids = kids.concat({ ref: r, label: c.label }); } }
+        for (const c of (tr && tr.crumbs) || []) names.set(c.ref, tx(c.label)); const cr = (tr && tr.crumbs) || pathOf(ref).map((x, i, a) => ({ ref: "/" + a.slice(0, i + 1).join("/"), label: x }));
+        W.innerHTML = ref ? `<div class="cs-crumb"><button type="button" data-to="" aria-label="${esc(T.all)}">${ctx.ic("back", 18)}</button>${cr.map((c, i) => `${i ? "<i>›</i>" : ""}<button type="button" data-to="${esc(c.ref)}">${esc(names.get(c.ref) || tx(c.label))}</button>`).join("")}</div>` : ""; for (const b of W.querySelectorAll("[data-to]")) b.onclick = () => go(b.dataset.to);
+        const fs = ((tr && tr.facets) || []).filter((f) => tx(f.label)), on = (nx && nx.facet) || "";
+        O.className = ""; O.innerHTML = (fs.length > 1 ? `<div class="fd-q" style="padding-bottom:8px">${fs.map((f) => `<button type="button" class="cs-chip" data-fa="${esc(f.id)}" aria-pressed="${f.id === on}">${esc(tx(f.label))}</button>`).join("")}</div>` : "") + `<div class="fd-c">${kids.slice(0, 9).map((k) => item(k, k.n ? big(k.n) : "", k.share)).join("")}${nx && nx.rest ? `<button type="button" class="it" data-rest>${tile("…", "rest")}<span><b>${esc(F.rest)}</b><small>${big(nx.rest)}</small></span></button>` : ""}</div>`; wire();
+        for (const b of O.querySelectorAll("[data-fa]")) b.onclick = () => { facet = b.dataset.fa; paint().catch(fail); };
+        const more = O.querySelector("[data-rest]"); let after = nx && nx.next; if (more) more.onclick = async () => { const m = await kernel.call("layer.next", { ref: ref || undefined, facet: on || undefined, lens: o.lens, limit: 24, after }).catch(() => null); if (g !== gen || !m) return; more.insertAdjacentHTML("beforebegin", (m.choices || []).map((k) => item(k, k.n ? big(k.n) : "", k.share)).join("")); after = m.next; if (after) more.querySelector("small").textContent = big(m.rest || 0); else more.remove(); wire(); };
+      }
+      inp.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { q = inp.value.trim(); paint().catch(fail); }, 120); };
+      inp.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); const b = O.querySelector("[data-ref]"); if (b && q) b.click(); else if (inp.value.trim().startsWith("/")) go("/" + pathOf(inp.value.trim()).join("/")); } };
+      const p = paint().catch(fail); return { ready: p, set: (at) => { ref = at.length ? "/" + at.join("/") : ""; return paint(); }, name: (r) => names.get(r), close() { dead = true; clearTimeout(timer); } };
+    }
+    return { mount, finder, CSS, T, bySay };
   }
   return { title: "Lines", make };
 });

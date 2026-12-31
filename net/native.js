@@ -29,9 +29,18 @@
       this.bufferedAmount = 0;
       this.bufferedAmountLowThreshold = 0;
       this.onopen = null;
-      this.onmessage = null;
+      this._onmessage = null;
+      this._rxQ = [];
       this.onclose = null;
       this._low = new Set();
+    }
+    get onmessage() { return this._onmessage; }
+    set onmessage(fn) {
+      this._onmessage = fn;
+      if (fn && this._rxQ.length) {
+        const q = this._rxQ.splice(0);
+        for (const ev of q) { try { fn(ev); } catch {} }
+      }
     }
     send(buf) {
       if (this.readyState !== "open") return false;
@@ -42,12 +51,16 @@
       return true;
     }
     _deliver(m) {
-      if (!this.onmessage) return;
       let u8;
       if (!m.bin) u8 = U.unb64(m.b64 || "");
       else if (m.bin.byteOffset === 0 && m.bin.byteLength === m.bin.buffer.byteLength) u8 = m.bin;
       else u8 = new Uint8Array(m.bin);
-      this.onmessage({ data: u8.buffer });
+      const ev = { data: u8.buffer };
+      if (!this._onmessage) {
+        if (this._rxQ.length < 64) this._rxQ.push(ev);
+        return;
+      }
+      this._onmessage(ev);
     }
     _drain(pending) {
       this.bufferedAmount = Math.max(0, pending | 0);

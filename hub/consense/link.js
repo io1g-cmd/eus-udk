@@ -1228,7 +1228,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       }
       return null;
     }
-    function maybeNotifyIncoming(key, fromPub, text, isGroup) {
+    function maybeNotifyIncoming(key, fromPub, text, isGroup, claim) {
       const st = stateCache;
       if (!st || isTalkOff(st, fromPub) || (st.muted && st.muted[key])) return;
       const wt = parseWt(text);
@@ -1236,7 +1236,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       const title = isGroup && st.groups[key] ? st.groups[key].name : displayName(fromPub, "");
       const body = isGroup ? displayName(fromPub, "") + ": " + previewText(text) : previewText(text);
       kernel.call("notify.push", {
-        id: "cs-" + key.slice(0, 16) + "-" + Date.now(),
+        id: claim && claim.hash ? "msg-" + String(claim.pub || "").slice(0, 12) + "-" + String(claim.hash).slice(0, 24) : "cs-" + key.slice(0, 16) + "-" + Date.now(),
         kind: "chat",
         app: appName,
         thread: noticeThread(key),
@@ -1273,7 +1273,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         if (wt && (wt.wt === "gupd" || wt.wt === "gleave") && wt.gid === info.gid) {
           reconcileGroupFromOwner(info.gid).catch(() => {});
         }
-        if (ev.notify && dir === "in") maybeNotifyIncoming(info.gid, info.senderPub, rawMsg.text, true);
+        if (ev.notify && dir === "in") maybeNotifyIncoming(info.gid, info.senderPub, rawMsg.text, true, ev.claim);
         return;
       }
 
@@ -1287,7 +1287,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
         peopleDirty = true;
         notifySoon();
       }
-      if (ev.notify && info.dir === "in") maybeNotifyIncoming(info.peerPub, info.peerPub, rawMsg.text, false);
+      if (ev.notify && info.dir === "in") maybeNotifyIncoming(info.peerPub, info.peerPub, rawMsg.text, false, ev.claim);
     }
 
     const pendingWatchBlobs = new Set();

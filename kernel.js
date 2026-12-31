@@ -555,7 +555,7 @@
           meta.carry = (Array.isArray(meta.carry) ? meta.carry : []).filter((x) => !(x.kind === e.kind && x.ref === e.ref)).concat([e]).slice(-C.MAX_ENTRIES);
           if (!meta.kind && obj(o).kind) meta.kind = String(obj(o).kind);
           if (!meta.mime && obj(o).mime) meta.mime = String(obj(o).mime);
-          if (!(Number(meta.size) > 0) && Number(obj(o).size) > 0) meta.size = Number(obj(o).size) | 0;
+          if (!(Number(meta.size) > 0) && Number.isFinite(Number(obj(o).size)) && Number(obj(o).size) > 0) meta.size = Math.floor(Number(obj(o).size));
           await k.ledger.claim(k.id, segs, hash, await k.blobs.putJSON(meta));
           return { path: segs, hash, source: e, here: C.get(e.kind) ? C.get(e.kind).cls : undefined };
         },
@@ -706,7 +706,20 @@
         await this.trust.writePolicyDoc(doc, seedOpts);
       }
       await this._followMoves().catch((e) => console.warn("moves", e));
+      await this._installBundledApps().catch((e) => console.warn("bundled apps", e));
       await this._seedFoundation();
+    }
+    async _installBundledApps() {
+      const apps = window.LT && Array.isArray(window.LT._bundledApps) ? window.LT._bundledApps : [];
+      if (!apps.length) return;
+      const cur = await this.listInstall().catch(() => []);
+      const have = new Set(cur.map((e) => e.path.join("\n")));
+      for (const a of apps) {
+        const key = toSegs(a.path).join("\n");
+        if (!key || have.has(key)) continue;
+        await this.install({ name: a.name, path: a.path, shelf: a.shelf || undefined });
+        have.add(key);
+      }
     }
     /** Programs that moved keep their place in this person's menu; what I signed at the old path goes. */
     async _followMoves() {

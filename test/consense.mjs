@@ -482,11 +482,16 @@ try {
   await tab(phone, "table");
   await phone.locator(".rt-add").click();
   await phone.locator("input[name=title]").fill("Night gate");
-  await phone.locator("select[name=rule]").selectOption("half");
+  await phone.locator("[data-where] input[type=search]").fill("north historymap");
+  await phone.locator(".fd-r [data-at=\"historymap/north-river\"]").click();
+  await phone.locator("[data-pass=half]").click();
   await phone.locator(".cs-sheet form").evaluate((f) => f.requestSubmit());
   await phone.waitForFunction(() => window.__S.calls.some((c) => c[0] === "round.open"), null, { timeout: 4000 });
   const opened = await lastCall(phone, "round.open");
   ok(opened && opened[1].title === "Night gate" && opened[1].rule && opened[1].rule.pass === "half" && opened[1].who && "up" in opened[1], "create sends rule/who/up/agenda");
+  ok(opened[1].at.join("/") === "historymap/north-river", "a word finds a place several levels down");
+  ok(((await lastCall(phone, "matter.raise")) || [0, [{}]])[1][0].text === "Night gate", "a new table carries a question that can be answered");
+  ok(opened[1].agenda.length === 1, "and the question is on its agenda");
   if (await phone.locator("[data-back]").count()) await phone.locator("[data-back]").click();
   await phone.locator(".rt-c").first().waitFor({ timeout: 5000 }).catch(() => {});
   if (await phone.locator(".rt-c").count()) await phone.locator(".rt-c").first().click();

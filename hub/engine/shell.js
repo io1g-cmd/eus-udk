@@ -86,6 +86,13 @@ function makeNotify() {
         ? note
         : { title: String(note || ""), body: bodyArg != null ? String(bodyArg) : "" };
       const id = nid(n.id) || (String(U.now()) + "-" + U.uid());
+      // Two programs may tell of the same signed message; the first one is the notice.
+      if (id.startsWith("msg-")) {
+        const told = api._told || (api._told = new Set());
+        if (told.has(id)) return id;
+        told.add(id);
+        if (told.size > 500) told.delete(told.values().next().value);
+      }
       const body = {
         id,
         title: String(n.title || ""),

@@ -299,19 +299,46 @@
     return { url, headers: raw ? { Accept: "application/vnd.ipld.raw" } : {} };
   }
 
-  /** Stable identity for a lane's endpoint — credentials excluded: same kind+at means same login slot. */
-  function laneKey(lane) {
+  function _entryHost(entryOrUrl) {
+    if (!entryOrUrl) return "";
+    const raw = typeof entryOrUrl === "string" ? entryOrUrl : String((entryOrUrl && entryOrUrl.ref) || "");
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      return u.host ? u.host.toLowerCase() : "";
+    } catch { return ""; }
+  }
+
+  /** Stable identity for a lane's endpoint — credentials excluded: same kind+at means same login slot.
+   *  When `entryOrUrl` names a URL host, scopes standdown to that host so one 429/5xx host never
+   *  silences unrelated hosts sharing the same generic http/https lane. */
+  function laneKey(lane, entryOrUrl) {
     const kind = String((lane && lane.kind) || "");
-    return kind + "|" + U.canon(stripAtSecrets(lane && lane.at));
+    const base = kind + "|" + U.canon(stripAtSecrets(lane && lane.at));
+    const host = _entryHost(entryOrUrl);
+    return host ? base + "|" + host : base;
   }
 
-  function laneIsDown(lane) {
-    const st = _laneStanddown.get(laneKey(lane));
-    return !!(st && st.until > U.now());
+  function laneIsDown(lane, entryOrUrl, opts) {
+    const now = U.now();
+    const base = laneKey(lane);
+    const baseSt = _laneStanddown.get(base);
+    if (baseSt && baseSt.until > now) return true;
+    if (opts && opts.laneOnly) return false;
+    if (entryOrUrl != null) {
+      const st = _laneStanddown.get(laneKey(lane, entryOrUrl));
+      return !!(st && st.until > now);
+    }
+    // No specific host requested (status/probe): true if any host under this lane is backed off
+    const pre = base + "|";
+    for (const [k, st] of _laneStanddown) {
+      if (k.startsWith(pre) && st && st.until > now) return true;
+    }
+    return false;
   }
 
-  function laneFail(lane) {
-    const key = laneKey(lane);
+  function laneFail(lane, entryOrUrl) {
+    const key = laneKey(lane, entryOrUrl);
     let st = _laneStanddown.get(key);
     if (!st) st = { fails: 0, until: 0 };
     st.fails++;
@@ -319,8 +346,8 @@
     _laneStanddown.set(key, st);
   }
 
-  function laneSuccess(lane) {
-    _laneStanddown.delete(laneKey(lane));
+  function laneSuccess(lane, entryOrUrl) {
+    _laneStanddown.delete(laneKey(lane, entryOrUrl));
   }
 
   function laneStanddownReset() {
@@ -330,7 +357,12 @@
   function laneStatus(lanes) {
     const now = U.now();
     return (Array.isArray(lanes) ? lanes : []).map((l) => {
-      const st = _laneStanddown.get(laneKey(l));
+      const base = laneKey(l);
+      let st = _laneStanddown.get(base);
+      const pre = base + "|";
+      for (const [k, v] of _laneStanddown) {
+        if (k.startsWith(pre) && v && v.until > now && (!st || v.until > st.until)) st = v;
+      }
       const downFor = st && st.until > now ? st.until - now : 0;
       return {
         kind: l.kind,
@@ -563,8 +595,9 @@
     if (prefer === "peer" || prefer === "peers") return "peers";
     if (prefer === "ipfs") return "ipfs";
     if (o.cellular || o.lowBattery) return "ipfs";
-    const largeN = route.largeBytes | 0 || RAW_BLOCK;
-    if ((o.size | 0) >= largeN && o.public) return "ipfs";
+    const largeN = (Number.isFinite(Number(route.largeBytes)) && Number(route.largeBytes) > 0) ? Math.floor(Number(route.largeBytes)) : RAW_BLOCK;
+    const sz = Number.isFinite(Number(o.size)) && Number(o.size) > 0 ? Math.floor(Number(o.size)) : 0;
+    if (sz >= largeN && o.public) return "ipfs";
     return "peers";
   }
 

@@ -8,7 +8,7 @@
     "linetree.js", "sys/paths.js", "sys/lang.js", "core/util.js", "core/trust.js", "core/carry.js",
     "core/pathdb.js", "core/node.js", "core/wire.js", "core/ui.js", "core/qr.js", "core/sign.js", "core/mapkit.js", "core/place.js",
   ];
-  const SANDBOX = "allow-scripts allow-forms allow-modals allow-downloads";
+  const SANDBOX = "allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock";
   const ALLOW = "camera 'none'; microphone 'none'; geolocation 'none'; fullscreen 'none'";
   const BOOT_TIMEOUT_MS = 20000;
 

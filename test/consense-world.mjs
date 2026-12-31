@@ -49,7 +49,7 @@ export function world(S, o) {
   const groups = (f) => { const h = f ? [...f].reduce((s, c) => s * 31 + c.charCodeAt(0) >>> 0, 7) : 0, n0 = f ? S.sizes.get(f) || 200 : 0; return { h, n0 }; }; S.sizes = new Map();
   let undo = [];
   const rounds = (at) => Array.from({ length: at.length > 2 ? 2 : 9 }, (_, i) => { const t = at.length ? at[0] : top[i % 6], p = at.length > 1 ? at.slice(0, 2) : [t, Object.keys(sub).filter((x) => x.startsWith(t + "/"))[i % SUB[t].length].split("/")[1]], k = KIND.find((x) => x.in === t); return { path: [...p, ".round", "r" + i], title: k.text, at: p, atLabel: lab(p), state: ["live", "open", "open", "soon", "done"][i % 5], opens: now + 36e5 * (i % 5 === 3 ? 5 : -5), closes: now + 36e5 * (i % 5 === 4 ? -9 : 4 + i * 9), items: 3 + i % 6, done: i % 4, here: 3 + i * 11, of: [9, 63, 5210, 482000][i % 4], kids: i % 3 ? 0 : 128 }; });
-  return (name, p) => {
+  const api = (name, p) => {
     p = p || {}; const at = p.ref ? RF(p.ref).at : [].concat(p.at || []);
     if (name === "layer.tree") {
       const F = RF(p.ref), [a, b] = range(F.at), ref = p.ref || "", fs = (F.facets || []).filter(Boolean), f = fs.find((x) => x[0] === p.facet) || fs[0], kids = new Map(); let total = 0, lt = 0;
@@ -57,6 +57,8 @@ export function world(S, o) {
       let all = [...kids.values()].filter((x) => x.n).sort((x, y) => y.n - x.n); if (p.q) all = all.filter((x) => Object.values(x.label).join(" ").toLowerCase().includes(p.q.toLowerCase())); const off = +p.after || 0, cr = F.at.map((_, i) => ({ ref: "/" + F.at.slice(0, i + 1).join("/"), label: lab(F.at.slice(0, i + 1)) })); let base = "/" + F.at.join("/"); for (const x of F.ch) { base += "~" + x.f + "=" + x.v; cr.push({ ref: base, label: x.d[2][x.v] }); }
       return { self: { ref, declared: !!fs.length }, facets: ref && fs.length > 1 ? fs.map((x) => ({ id: x[0], label: x[1] })) : [], facet: ref && f ? f[0] : undefined, crumbs: cr, total, late: lt, claimed: ref === "/historymap" ? 37 : 0, kids: all.slice(off, off + p.limit), loose: 0, next: off + p.limit < all.length ? String(off + p.limit) : null };
     }
+    if (name === "layer.next") { const r = api("layer.tree", { ref: p.ref, facet: p.facet, limit: 500 }), a = +p.after || 0, l = p.limit || 7, k = r.kids.slice(a, a + l); return { facet: r.facet, choices: k.map((x) => ({ ref: x.ref, label: x.label, n: x.n, share: x.n / Math.max(1, r.total) })), rest: Math.max(0, r.kids.length - a - l), next: a + l < r.kids.length ? String(a + l) : null, exact: true }; }
+    if (name === "layer.find") { const q = String(p.q || "").toLowerCase().split(/\s+/), out = []; for (const x of [...Object.keys(TOP), ...Object.keys(sub)]) { const s = x.split("/"), words = s.map((_, i) => Object.values(lab(s.slice(0, i + 1))).join(" ")).join(" ").toLowerCase(); if (q.every((y) => words.includes(y))) out.push({ ref: "/" + x, path: s, label: lab(s), crumbs: s.map((_, i) => ({ ref: "/" + s.slice(0, i + 1).join("/"), label: lab(s.slice(0, i + 1)) })), n: 1, why: [] }); } return { items: out.slice(0, p.limit), next: null }; }
     if (name === "matter.view") { const [a, b] = range(at); if (at.length > 0 && a === b) return { at, crumbs: at.map((_, i) => ({ path: at.slice(0, i + 1), label: at[i] })), total: 0, late: 0, kids: [], piles: [], next: null }; const kid = new Map(), tt = RF(p.ref).test; let total = 0, lt = 0; for (let r = a; r < b; r++) { if (!tt(r)) continue; let n = 0, l = 0; for (let k = r * K; k < r * K + K; k++) { n += count[k]; l += late[k]; } total += n; lt += l; if (at.length < 3) { const q = realms[r].p.slice(0, at.length + 1), key = q.join("/"); let x = kid.get(key); if (!x) kid.set(key, x = { path: q, label: lab(q), n: 0, late: 0 }); x.n += n; x.late += l; } } const all = piles(at, p.sort, p.ref), off = +p.after || 0, lim = p.limit || 20; return { at, crumbs: at.map((_, i) => ({ path: at.slice(0, i + 1), label: lab(at.slice(0, i + 1)) })), total, late: lt, kids: [...kid.values()].filter((x) => x.n), piles: all.slice(off, off + lim).map(pile), next: off + lim < all.length ? String(off + lim) : null }; }
     const find = (key) => { const [q, k, rf] = key.split("|"), [a, b] = range(q.split("/")); return { a, b, k: +k, t: RF(rf).test }; };
     if (name === "matter.list") { const f = find(p.pile), off = +p.after || 0, items = []; let seen = 0; for (let r = f.a; r < f.b && items.length < p.limit; r++) { if (!f.t(r)) continue; const n = count[r * K + f.k]; for (let i = Math.max(0, off - seen); i < n && items.length < p.limit; i++) items.push(matter(f.k, r, i)); seen += n; } return { items, next: items.length === p.limit ? String(off + p.limit) : null }; }
@@ -77,7 +79,8 @@ export function world(S, o) {
       if (name === "sense.forget") { S.forgot = true; return {}; }
       return null;
     }
-    if (name === "matter.pass" || name === "matter.raise") return { n: 1 };
+    if (name === "matter.pass") return { n: 1 };
+    if (name === "matter.raise") return { id: "new", path: [...p[1].at, ".ask", "new"], at: p[1].at };
     if (name === "relation.map") {
       const f = p.focus || "", { h, n0 } = groups(f), nodes = [], links = [];
       if (p.q) { for (let i = 0; i < 24; i++) nodes.push({ id: "p" + i, kind: "person", label: names[i % 12] + (i > 11 ? " " + i : ""), pub: pub(i), n: 1, live: i % 3 ? 0 : 1, tags: [TAG[i % 4].label], vouch: i % 6 }); }
@@ -98,6 +101,6 @@ export function world(S, o) {
     if (name === "round.get") { const q = [].concat(p.path), l = rounds(q.slice(0, 1)), r = l.find((x) => x.path.join() === q.join()) || Object.assign({}, l[0], { path: q }), t = topOf[range(r.at)[0]], ks = by[t]; return Object.assign({}, r, { rule: { pass: "two-thirds", by: "person" }, live: r.state === "live", mayClose: r.state !== "done", up: { title: L("World council", "世界圓桌"), round: rounds([])[1].path }, kidsN: r.kids, kids: r.kids ? Array.from({ length: 6 }, (_, i) => ({ path: [...r.path, "k" + i], title: L("Circle " + (i + 1), "第 " + (i + 1) + " 圈"), of: 40 + i * 13, here: 9, items: 3, done: i % 4, status: ["counted", "counted", "claimed", "contradicting", "counted", "missing"][i], result: i < 5 ? KIND[3].a[i % 2].label : null })) : [], who: names.slice(0, 8).map((n, i) => ({ pub: pub(i), name: n, here: i % 3 !== 0 })), said: [{ name: "Wing", text: "The river towns should speak first." }, { name: "Peter", text: "Then try it for forty days." }], agenda: ks.slice(0, 3).map((k, i) => { const m = matter(k, range(r.at)[0], i), of = r.of, y = Math.round(of * [0.71, 0.4, 0.2][i]); return Object.assign(m, { tally: { of, got: Math.round(of * [0.9, 0.6, 0.3][i]), for: { [m.acts[0].id]: y, [m.acts[1].id]: Math.round(of * 0.12) }, need: i ? Math.ceil(of * 2 / 3) - y : 0, passed: i ? null : m.acts[0].id } }); }) }); }
     if (name.startsWith("round.")) return { path: rounds(at)[0].path, ok: true };
     return undefined;
-  };
+  }; return api;
   function big(n) { return Number(n).toLocaleString("en-US"); }
 }

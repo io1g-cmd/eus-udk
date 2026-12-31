@@ -1011,7 +1011,8 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Round: { mount, evaluateRule, normRule, topicSubjectFor, sha256Canon, _state: st },
+    /** Is this matter on the agenda of a table? Its answers are votes. */
+    Round: { mount, onTable: async (k, path) => { if (!st(k).loaded) await loadAll(k); const key = keyOf(toSegs(path)); for (const r of st(k).rounds.values()) if (((r.doc && r.doc.agenda) || []).some((x) => keyOf(toSegs(x)) === key)) return true; return false; }, evaluateRule, normRule, topicSubjectFor, sha256Canon, _state: st },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/round.js", __lt_core_round);
 })();

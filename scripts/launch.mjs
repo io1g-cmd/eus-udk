@@ -7,6 +7,7 @@
 //   --port <n>       HTTP/WS port on 127.0.0.1 (default: 17817 — keep it: the browser keeps identity and data per address)
 //   --p2p <path>     Custom P2P plugin module exporting createNativeHost(opts)
 //                    (default: foundation/native-host.js — zero-dep Node TCP+UDP)
+//   --pack <dir>     Serve a bundled hub pack directory under /__eus_pack/<slug>/ (repeatable)
 //   --no-open        Start daemon without opening a browser window
 //   --headless       Alias for --no-open (for always-on / server nodes)
 //   --loopback       Advertise 127.0.0.1/::1 in P2P candidates (default: true)
@@ -14,7 +15,7 @@ import http from "http";
 import crypto from "crypto";
 import { existsSync, readFileSync, statSync } from "fs";
 import { spawn } from "child_process";
-import { dirname, extname, join, resolve } from "path";
+import { basename, dirname, extname, join, resolve, sep } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { createRequire } from "module";
 
@@ -26,12 +27,38 @@ function flagVal(name) {
   const i = args.indexOf(name);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
+function flagVals(name) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === name && i + 1 < args.length) out.push(args[++i]);
+  }
+  return out;
+}
 
 const wantPort = Number(flagVal("--port") || 17817) || 17817;
 const p2pPluginPath = flagVal("--p2p");
 const noOpen = args.includes("--no-open") || args.includes("--headless");
 const loopback = !args.includes("--no-loopback");
 const token = crypto.randomBytes(24).toString("hex");
+
+// Generic bundled pack mounts (--pack <dir>): read-only static mount under /__eus_pack/<slug>/
+const packs = [];
+for (let pi = 0; pi < flagVals("--pack").length; pi++) {
+  const rawDir = flagVals("--pack")[pi];
+  const dir = resolve(process.cwd(), rawDir);
+  const manPath = join(dir, "manifest.json");
+  if (!existsSync(manPath) || !statSync(dir).isDirectory()) {
+    console.error("Pack missing manifest.json: " + dir);
+    process.exit(1);
+  }
+  let man;
+  try { man = JSON.parse(readFileSync(manPath, "utf8")); }
+  catch (e) { console.error("Invalid pack manifest.json: " + dir, e.message); process.exit(1); }
+  const prefix = Array.isArray(man.prefix) && man.prefix.length ? man.prefix.map(String) : ["hub"];
+  const safeBase = basename(dir).replace(/[^a-z0-9_-]/gi, "") || ("p" + pi);
+  const slug = `${safeBase}-${pi}`;
+  packs.push({ slug, dir, prefix });
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -47,6 +74,8 @@ const MIME = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
   ".wasm": "application/wasm",
+  ".bin": "application/octet-stream",
+  ".gz": "application/octet-stream",
   ".txt": "text/plain; charset=utf-8",
 };
 
@@ -321,6 +350,29 @@ const server = http.createServer((req, res) => {
     res.end(bridgeScript());
     return;
   }
+  if (packs.length && urlPath === "/__eus_packs.js") {
+    const entries = packs.map((p) => ({ prefix: p.prefix, dir: `/__eus_pack/${p.slug}` }));
+    const js = `(function(){window.LT=window.LT||{};var base=window.LT.BUNDLED_SOURCES||[{prefix:["hub","engine","knowledge"],dir:"packs/knowledge"}];window.LT.BUNDLED_SOURCES=base.concat(${JSON.stringify(entries)});})();`;
+    res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+    res.end(js);
+    return;
+  }
+  if (packs.length && urlPath.startsWith("/__eus_pack/")) {
+    const rest = urlPath.slice("/__eus_pack/".length);
+    const slash = rest.indexOf("/");
+    const slug = slash >= 0 ? rest.slice(0, slash) : rest;
+    const relPack = slash >= 0 ? rest.slice(slash + 1) : "";
+    const pack = packs.find((p) => p.slug === slug);
+    if (!pack || !relPack) { res.writeHead(404); res.end("Not found"); return; }
+    const fullPack = resolve(pack.dir, relPack);
+    const normRel = fullPack.slice(pack.dir.length + 1).replace(/\\/g, "/");
+    if ((fullPack !== pack.dir && !fullPack.startsWith(pack.dir + sep)) || SECRET.test(normRel) || !existsSync(fullPack) || statSync(fullPack).isDirectory()) {
+      res.writeHead(404); res.end("Not found"); return;
+    }
+    res.writeHead(200, { "content-type": MIME[extname(fullPack).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache" });
+    res.end(readFileSync(fullPack));
+    return;
+  }
   const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
   const full = resolve(root, rel);
   if (!full.startsWith(root) || SECRET.test(full.slice(root.length + 1).replace(/\\/g, "/")) || !existsSync(full) || statSync(full).isDirectory()) {
@@ -330,7 +382,7 @@ const server = http.createServer((req, res) => {
   }
   if (rel === "index.html") {
     const html = readFileSync(full, "utf8");
-    const tag = '<script src="/__eus_native_bridge.js"></script>\n';
+    const tag = '<script src="/__eus_native_bridge.js"></script>\n' + (packs.length ? '<script src="/__eus_packs.js"></script>\n' : "");
     const injected = html.replace(/<script\b/i, tag + "<script");
     res.writeHead(200, { "content-type": MIME[".html"], "cache-control": "no-store" });
     res.end(injected);
