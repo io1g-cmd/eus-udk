@@ -32,6 +32,9 @@ class IDBBackend {
     });
   }
   _os(mode) {
+    if (mode === "readwrite") {
+      try { return this._db.transaction(this._store, mode, { durability: "relaxed" }).objectStore(this._store); } catch {}
+    }
     return this._db.transaction(this._store, mode).objectStore(this._store);
   }
   static _p(req) {
@@ -43,50 +46,69 @@ class IDBBackend {
   static _range(lo, hi) {
     return lo == null ? undefined : IDBKeyRange.bound(lo, hi);
   }
-  get(key) {
+  putMany(entries) {
+    if (!this._wq) {
+      this._wq = [];
+      this._wp = Promise.resolve().then(() => {
+        const batch = this._wq;
+        this._wq = null;
+        this._wp = null;
+        const os = this._os("readwrite");
+        for (const [k, v] of batch) os.put(v, k);
+        return IDBBackend._done(os);
+      });
+    }
+    for (const e of entries) this._wq.push(e);
+    return this._wp;
+  }
+  async flush() { if (this._wp) await this._wp; }
+  async get(key) {
+    if (this._wq) for (let i = this._wq.length - 1; i >= 0; i--) if (this._wq[i][0] === key) return this._wq[i][1];
     return IDBBackend._p(this._os("readonly").get(key));
   }
   async hasKey(key) {
+    if (this._wq) for (let i = this._wq.length - 1; i >= 0; i--) if (this._wq[i][0] === key) return true;
     return (await IDBBackend._p(this._os("readonly").getKey(key))) !== undefined;
   }
   async firstKey(lo, hi) {
+    await this.flush();
     return (await IDBBackend._p(this._os("readonly").getKey(IDBBackend._range(lo, hi)))) ?? undefined;
   }
-  putMany(entries) {
-    const os = this._os("readwrite");
-    for (const [k, v] of entries) os.put(v, k);
-    return IDBBackend._done(os);
-  }
-  delKey(key) {
+  async delKey(key) {
+    await this.flush();
     const os = this._os("readwrite");
     os.delete(key);
     return IDBBackend._done(os);
   }
-  delSubtree(key, lo, hi) {
+  async delSubtree(key, lo, hi) {
+    await this.flush();
     const os = this._os("readwrite");
     os.delete(key);
     os.delete(IDBKeyRange.bound(lo, hi));
     return IDBBackend._done(os);
   }
-  clear() {
+  async clear() {
+    await this.flush();
     const os = this._os("readwrite");
     os.clear();
     return IDBBackend._done(os);
   }
-  count() {
+  async count() {
+    await this.flush();
     return IDBBackend._p(this._os("readonly").count());
   }
-  eachKey(lo, hi, cb) {
-    return new Promise((res, rej) => {
-      const req = this._os("readonly").openKeyCursor(IDBBackend._range(lo, hi));
-      req.onsuccess = () => {
-        const c = req.result;
-        if (!c) return res();
-        cb(c.key);
-        c.continue();
-      };
-      req.onerror = () => rej(req.error);
-    });
+  async eachKey(lo, hi, cb) {
+    await this.flush();
+    const ks = await IDBBackend._p(this._os("readonly").getAllKeys(IDBBackend._range(lo, hi)));
+    for (let i = 0; i < ks.length; i++) cb(ks[i]);
+  }
+  async entries(lo, hi) {
+    await this.flush();
+    const os = this._os("readonly"), rng = IDBBackend._range(lo, hi);
+    const [ks, vs] = await Promise.all([IDBBackend._p(os.getAllKeys(rng)), IDBBackend._p(os.getAll(rng))]);
+    const out = new Array(ks.length);
+    for (let i = 0; i < ks.length; i++) out[i] = [ks[i], vs[i]];
+    return out;
   }
   static _done(os) {
     const tx = os.transaction;
@@ -187,6 +209,9 @@ class MemBackend {
   }
   async eachKey(lo, hi, cb) {
     for (const k of this._range(lo, hi)) cb(k);
+  }
+  async entries(lo, hi) {
+    return this._range(lo, hi).map((k) => [k, this._m.get(k)]);
   }
   close() {}
 }
@@ -305,14 +330,19 @@ class LineTree {
     return out;
   }
 
+  async entries(path = "", hiOverride = null) {
+    const p = LineTree.toPath(path);
+    const lo = p || null;
+    const hi = hiOverride != null ? hiOverride : (p ? p + HI : null);
+    return this._be.entries(lo, hi);
+  }
+
   async count() {
     return this._be.count();
   }
 
   async eachPair(cb) {
-    const keys = [];
-    await this._be.eachKey(null, null, (k) => keys.push(k));
-    for (const k of keys) await cb(k, await this._be.get(k));
+    for (const [k, v] of await this._be.entries(null, null)) await cb(k, v);
   }
 
   close() {

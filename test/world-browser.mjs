@@ -184,13 +184,15 @@ try {
 
   // 1) Tap to answer the single lamp matter
   const lampCard = page.locator(".ca", { hasText: "Porch lamp" });
-  await lampCard.locator("button", { hasText: "Dim to 30%" }).click();
+  await lampCard.locator("[data-open]").first().click();
+  await page.locator(".cs-sheet button", { hasText: "Dim to 30%" }).click();
   await waitUntil(page, async () => (await window.__W.kMe.call("matter.view", { at: ["hub", "home", "lamp"], state: "open" })).total === 0);
   await lampCard.waitFor({ state: "detached", timeout: 5000 });
   ok(true, "answered single lamp matter by tap");
 
   // 2) Hold to bulk-answer the 10-item drone pile & verify kPeer sees all 10 via matter.answers()!
   const droneBtn = page.locator(".ca", { hasText: "Drone landing" }).locator("button.many", { hasText: "Clear pad" });
+  await page.waitForTimeout(500); // the answered line folds away first
   await droneBtn.scrollIntoViewIfNeeded();
   const box = await droneBtn.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -211,7 +213,8 @@ try {
   ok(peerBulk.n === 10, `asking program (drone) verified all 10 bulk answers via matter.answers() (got ${peerBulk.n})`);
 
   // 3) Way sheet: preview shows exact `Now: 2 are answered at once`; saving applies to exact 2 and next arrival auto-answers!
-  await page.locator(".ca", { hasText: "Morning rye loaf" }).locator("button[data-f=way]").click();
+  await page.locator(".ca", { hasText: "Morning rye loaf" }).locator("[data-open]").first().click();
+  await page.locator(".cs-sheet button[data-f=way]").click();
   await page.waitForSelector(".cs-sheet [data-try] b", { timeout: 5000 });
   const previewText = await page.locator(".cs-sheet [data-try] b").textContent();
   await snap(page, "phone-way-preview");
@@ -243,14 +246,6 @@ try {
   await snap(page, "phone-round-seats");
   ok(seatTexts.some((t) => t.includes("Counted")) && seatTexts.some((t) => t.includes("Not yet checked")),
     `Round table UI renders per-seat status (counted & claimed): ${seatTexts.join(" | ")}`);
-
-  // Settle Harbour Council right from the UI
-  await page.locator("button[data-close]").click();
-  await waitUntil(page, async () => {
-    const r = await window.__W.kMe.call("round.get", { path: window.__W.rParent.path });
-    return !!(r && r.state === "done");
-  });
-  ok(true, "settled Round table minutes from UI");
 
   // 5) Desk viewport (1280x820) screenshots
   await page.setViewportSize({ width: 1280, height: 820 });

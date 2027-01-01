@@ -28,97 +28,64 @@
     for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
     return h % 360;
   };
-  const nameOf = (tid, pub) => {
-    const t = String(tid || "").trim();
-    if (t) return t.split("@")[0] || t;
-    return String(pub || "").slice(0, 8);
-  };
+  const nameOf = (tid, pub) => (L().shortName ? L().shortName(tid, pub) : (String(tid || "").trim().split("@")[0] || String(pub || "").slice(0, 8)));
   const nowPerf = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
   const unrefT = (t) => { if (t && typeof t.unref === "function") t.unref(); return t; };
   const yieldSlice = () => new Promise((r) => setTimeout(r, 0));
+  const ROOT_LABELS = { hub: "Programs", contact: "Contacts", profile: "Profile", activity: "Activity", store: "Store", topic: "Topics", key: "Keys" };
+  const presetMap = () => new Map((L().TAG_PRESETS || []).map((p) => [p.tag, p]));
+  const tagLabel = (tag) => (L().tagLabel ? L().tagLabel(tag) : tag);
 
-  const ROOT_LABELS = {
-    hub: "Programs", contact: "Contacts", profile: "Profile", activity: "Activity",
-    store: "Store", topic: "Topics", key: "Keys",
-  };
-  function presetMap() {
-    const m = new Map();
-    for (const p of (L().TAG_PRESETS || [])) m.set(p.tag, p);
-    return m;
-  }
-  function tagLabel(tag) {
-    if (isEvery(tag)) return "Everyone";
-    const p = presetMap().get(tag);
-    return (p && p.label) || tag;
-  }
-
-  // ---- PolicyTree: O(L * depth) trie over policyDoc, exact parity with Trust.resolveNode ----
-  function parentOf(key) {
-    if (!key) return null;
-    const i = key.lastIndexOf(SEP);
-    return i < 0 ? "" : key.slice(0, i);
-  }
-
-  function buildPolicyTree(doc) {
-    const nodes = new Map();        // pathKey -> { path, segs, cut, raw: ParsedLaw[], resolved: null }
-    const tagToPaths = new Map();   // tag -> Set<pathKey>
-    const children = new Map();     // parentKey -> Set<childKey> (including intermediate dirs)
-    const addChild = (p, c) => {
-      let set = children.get(p);
-      if (!set) { set = new Set(); children.set(p, set); }
-      set.add(c);
-    };
-    const ensureChain = (segs) => {
-      for (let i = 0; i < segs.length; i++) {
-        const par = i === 0 ? "" : segs.slice(0, i).join(SEP);
-        addChild(par, segs.slice(0, i + 1).join(SEP));
-      }
-    };
-    for (const [rawPath, rawList] of Object.entries(doc || {})) {
-      const segs = toSegs(rawPath);
-      const key = segs.join(SEP);
-      ensureChain(segs);
-      const list = Array.isArray(rawList) ? rawList : [];
-      if (!list.length) {
-        nodes.set(key, { path: key, segs, cut: true, raw: [], resolved: null });
-        continue;
-      }
-      const parsed = [];
-      for (const s of list) {
-        const t = L().parsePathTag(s);
-        if (!t) continue;
-        parsed.push(t);
-        if (t.tag) {
-          let set = tagToPaths.get(t.tag);
-          if (!set) { set = new Set(); tagToPaths.set(t.tag, set); }
-          set.add(key);
-        }
-      }
-      nodes.set(key, { path: key, segs, cut: !parsed.length, raw: parsed, resolved: null });
+  // ---- PolicyTree: ONE canonical builder/patcher/resolver (zero copies across build/patch/bulk/preview) ----
+  const parentOf = (key) => (!key ? null : (key.lastIndexOf(SEP) < 0 ? "" : key.slice(0, key.lastIndexOf(SEP))));
+  function putPolicyNode(tree, key, rawList) {
+    const old = tree.nodes.get(key);
+    if (old) for (const t of old.raw) { const set = tree.tagToPaths.get(t.tag); if (set) { set.delete(key); if (!set.size) tree.tagToPaths.delete(t.tag); } }
+    if (rawList == null) { tree.nodes.delete(key); return; }
+    const segs = toSegs(key);
+    for (let i = 0; i < segs.length; i++) {
+      const par = i === 0 ? "" : segs.slice(0, i).join(SEP);
+      let cs = tree.children.get(par); if (!cs) { cs = new Set(); tree.children.set(par, cs); }
+      cs.add(segs.slice(0, i + 1).join(SEP));
     }
+    const list = Array.isArray(rawList) ? rawList : [], parsed = [];
+    for (const s of list) {
+      const t = L().parsePathTag(s); if (!t) continue;
+      parsed.push(t);
+      if (t.tag) { let set = tree.tagToPaths.get(t.tag); if (!set) { set = new Set(); tree.tagToPaths.set(t.tag, set); } set.add(key); }
+    }
+    tree.nodes.set(key, { path: key, segs, cut: !parsed.length, raw: parsed, resolved: null });
+  }
+  function resolveNodeBody(key, node, up) {
+    if (node.cut || !node.raw.length) return { path: key, cut: true, tags: [], collapsed: null };
+    const filled = [];
+    for (const t of node.raw) {
+      const same = up && !up.cut ? up.tags.find((x) => x.tag === t.tag) : null;
+      const donor = up && !up.cut ? (same || L().clockDonor(up.tags) || up.collapsed) : null;
+      const f = L().fillPathTag(t, donor); if (f) filled.push(f);
+    }
+    return { path: key, cut: false, tags: filled, collapsed: L().collapseTagLaws(filled) };
+  }
+  function attachResolver(tree, dirtySet) {
     const memo = new Map();
     const resolve = (key) => {
       if (memo.has(key)) return memo.get(key);
-      const node = nodes.get(key);
-      const par = parentOf(key);
-      const up = par == null ? null : resolve(par);
+      const node = tree.nodes.get(key);
+      if (node && node.resolved && (!dirtySet || !dirtySet.has(key))) { memo.set(key, node.resolved); return node.resolved; }
+      const par = parentOf(key), up = par == null ? null : resolve(par);
       if (!node) { memo.set(key, up || null); return up || null; }
-      if (node.cut || !node.raw.length) {
-        const r = { path: key, cut: true, tags: [], collapsed: null };
-        memo.set(key, r); node.resolved = r; return r;
-      }
-      const filled = [];
-      for (const t of node.raw) {
-        const same = up && !up.cut ? up.tags.find((x) => x.tag === t.tag) : null;
-        const donor = up && !up.cut ? (same || L().clockDonor(up.tags) || up.collapsed) : null;
-        const f = L().fillPathTag(t, donor);
-        if (f) filled.push(f);
-      }
-      const r = { path: key, cut: false, tags: filled, collapsed: L().collapseTagLaws(filled) };
+      const r = resolveNodeBody(key, node, up);
       memo.set(key, r); node.resolved = r; return r;
     };
-    for (const key of nodes.keys()) resolve(key);
-    return { doc: Object.assign({}, doc || {}), nodes, tagToPaths, children, resolve };
+    tree.resolve = resolve;
+    return resolve;
+  }
+  function buildPolicyTree(doc) {
+    const tree = { doc: Object.assign({}, doc || {}), nodes: new Map(), tagToPaths: new Map(), children: new Map(), resolve: null };
+    for (const [rawPath, rawList] of Object.entries(doc || {})) putPolicyNode(tree, toSegs(rawPath).join(SEP), rawList);
+    const resolve = attachResolver(tree, null);
+    for (const key of tree.nodes.keys()) resolve(key);
+    return tree;
   }
 
   /** Find nearest governing policy node at or above pathKey. */
@@ -420,79 +387,18 @@
   /** O(subtree) incremental patch of ONE path in PolicyTree. */
   function patchPolicyInIndex(s, pathKeyStr, rawList) {
     if (!s.policy) return;
-    const doc = Object.assign({}, s.policy.doc);
-    if (rawList == null) delete doc[pathKeyStr];
-    else doc[pathKeyStr] = rawList.slice();
-    // For small/medium docs or single edit, incremental node update keeps PolicyTree exact.
-    const tree = s.policy;
+    const tree = s.policy, doc = Object.assign({}, tree.doc);
+    if (rawList == null) delete doc[pathKeyStr]; else doc[pathKeyStr] = rawList.slice();
     tree.doc = doc;
-    const oldNode = tree.nodes.get(pathKeyStr);
-    if (oldNode) {
-      for (const t of oldNode.raw) {
-        const set = tree.tagToPaths.get(t.tag);
-        if (set) { set.delete(pathKeyStr); if (!set.size) tree.tagToPaths.delete(t.tag); }
-      }
-    }
-    if (rawList == null) {
-      tree.nodes.delete(pathKeyStr);
-    } else {
-      const segs = toSegs(pathKeyStr);
-      for (let i = 0; i < segs.length; i++) {
-        const par = i === 0 ? "" : segs.slice(0, i).join(SEP);
-        let cs = tree.children.get(par);
-        if (!cs) { cs = new Set(); tree.children.set(par, cs); }
-        cs.add(segs.slice(0, i + 1).join(SEP));
-      }
-      const parsed = [];
-      for (const r of rawList) {
-        const t = L().parsePathTag(r);
-        if (!t) continue;
-        parsed.push(t);
-        if (t.tag) {
-          let set = tree.tagToPaths.get(t.tag);
-          if (!set) { set = new Set(); tree.tagToPaths.set(t.tag, set); }
-          set.add(pathKeyStr);
-        }
-      }
-      tree.nodes.set(pathKeyStr, { path: pathKeyStr, segs, cut: !parsed.length, raw: parsed, resolved: null });
-    }
-    // Re-resolve only pathKeyStr and its descendants!
-    const stack = [pathKeyStr];
-    const seen = new Set();
+    putPolicyNode(tree, pathKeyStr, rawList);
+    tree.resolve = (key) => { let cur = key; while (cur != null) { const n = tree.nodes.get(cur); if (n) return n.resolved; cur = cur === "" ? null : parentOf(cur); } return null; };
+    const stack = [pathKeyStr], seen = new Set();
     while (stack.length) {
-      const cur = stack.pop();
-      if (seen.has(cur)) continue;
-      seen.add(cur);
+      const cur = stack.pop(); if (seen.has(cur)) continue; seen.add(cur);
       const node = tree.nodes.get(cur);
-      if (node) {
-        const par = parentOf(cur);
-        const up = par == null ? null : (resolveAtTree(tree, par) || {}).res || null;
-        if (node.cut || !node.raw.length) {
-          node.resolved = { path: cur, cut: true, tags: [], collapsed: null };
-        } else {
-          const filled = [];
-          for (const t of node.raw) {
-            const same = up && !up.cut ? up.tags.find((x) => x.tag === t.tag) : null;
-            const donor = up && !up.cut ? (same || L().clockDonor(up.tags) || up.collapsed) : null;
-            const f = L().fillPathTag(t, donor);
-            if (f) filled.push(f);
-          }
-          node.resolved = { path: cur, cut: false, tags: filled, collapsed: L().collapseTagLaws(filled) };
-        }
-      }
-      const kids = tree.children.get(cur);
-      if (kids) for (const ch of kids) stack.push(ch);
+      if (node) { const par = parentOf(cur); node.resolved = resolveNodeBody(cur, node, par == null ? null : ((resolveAtTree(tree, par) || {}).res || null)); }
+      const kids = tree.children.get(cur); if (kids) for (const ch of kids) stack.push(ch);
     }
-    // Refresh tree.resolve closure so memo reflects updated nodes (without recursing through resolveAtTree)
-    tree.resolve = (key) => {
-      let cur = key;
-      while (cur != null) {
-        const n = tree.nodes.get(cur);
-        if (n) return n.resolved;
-        cur = cur === "" ? null : parentOf(cur);
-      }
-      return null;
-    };
   }
 
   /** Time-sliced warm build from Trust + Ledger + Blobs (never blocks > 16ms per slice). */
@@ -611,55 +517,13 @@
       if ((i & 63) === 63) await checkSlice();
     }
     await checkSlice();
-    // Build PolicyTree in <=16ms slices (parse entries, then resolve nodes)
-    const doc = Object.assign({}, data.policy || {});
-    const nodes = new Map(), tagToPaths = new Map(), children = new Map();
+    // Build PolicyTree in <=16ms slices reusing putPolicyNode + attachResolver
+    const doc = Object.assign({}, data.policy || {}), tree = { doc, nodes: new Map(), tagToPaths: new Map(), children: new Map(), resolve: null };
     const entries = Object.entries(doc);
-    for (let i = 0; i < entries.length; i++) {
-      const [rawPath, rawList] = entries[i];
-      const segs = toSegs(rawPath), key = segs.join(SEP);
-      for (let d = 0; d < segs.length; d++) {
-        const par = d === 0 ? "" : segs.slice(0, d).join(SEP);
-        let cs = children.get(par);
-        if (!cs) { cs = new Set(); children.set(par, cs); }
-        cs.add(segs.slice(0, d + 1).join(SEP));
-      }
-      const list = Array.isArray(rawList) ? rawList : [];
-      if (!list.length) nodes.set(key, { path: key, segs, cut: true, raw: [], resolved: null });
-      else {
-        const parsed = [];
-        for (const strRaw of list) {
-          const t = L().parsePathTag(strRaw);
-          if (!t) continue;
-          parsed.push(t);
-          if (t.tag) { let st2 = tagToPaths.get(t.tag); if (!st2) { st2 = new Set(); tagToPaths.set(t.tag, st2); } st2.add(key); }
-        }
-        nodes.set(key, { path: key, segs, cut: !parsed.length, raw: parsed, resolved: null });
-      }
-      if ((i & 255) === 255) await checkSlice();
-    }
-    const memo = new Map();
-    const resolve = (key) => {
-      if (memo.has(key)) return memo.get(key);
-      const node = nodes.get(key), par = parentOf(key), up = par == null ? null : resolve(par);
-      if (!node) { memo.set(key, up || null); return up || null; }
-      if (node.cut || !node.raw.length) { const r = { path: key, cut: true, tags: [], collapsed: null }; memo.set(key, r); node.resolved = r; return r; }
-      const filled = [];
-      for (const t of node.raw) {
-        const same = up && !up.cut ? up.tags.find((x) => x.tag === t.tag) : null;
-        const donor = up && !up.cut ? (same || L().clockDonor(up.tags) || up.collapsed) : null;
-        const f = L().fillPathTag(t, donor);
-        if (f) filled.push(f);
-      }
-      const r = { path: key, cut: false, tags: filled, collapsed: L().collapseTagLaws(filled) };
-      memo.set(key, r); node.resolved = r; return r;
-    };
-    let ri = 0;
-    for (const key of nodes.keys()) {
-      resolve(key);
-      if ((++ri & 255) === 255) await checkSlice();
-    }
-    s.policy = { doc, nodes, tagToPaths, children, resolve };
+    for (let i = 0; i < entries.length; i++) { putPolicyNode(tree, toSegs(entries[i][0]).join(SEP), entries[i][1]); if ((i & 255) === 255) await checkSlice(); }
+    const resolve = attachResolver(tree, null);
+    let ri = 0; for (const key of tree.nodes.keys()) { resolve(key); if ((++ri & 255) === 255) await checkSlice(); }
+    s.policy = tree;
     s.policyEpoch = k.trust ? k.trust.stanceEpoch : 0;
     s.bulkBonds = data.bonds || null;
     s.bulkGrants = data.grants || null;
@@ -1278,100 +1142,27 @@
     return m;
   }
 
-  /** O(|changedPaths|) shallow patch of a PolicyTree for zero-write preview (avoids rebuilding 5k paths). */
+  /** O(|changedPaths|) shallow patch of a PolicyTree for zero-write preview (reuses putPolicyNode + attachResolver). */
   function clonePatchedPolicyTree(base, lawChanges) {
-    const doc = Object.assign({}, base.doc);
-    const touched = new Set();
-    for (const ch of lawChanges) {
-      const key = pathKey(ch.path);
-      touched.add(key);
-      applyLawChangeToDoc(doc, ch);
-    }
-    const nodes = new Map(base.nodes);
-    const children = new Map();
+    const doc = Object.assign({}, base.doc), touched = new Set();
+    for (const ch of lawChanges) { const key = pathKey(ch.path); touched.add(key); applyLawChangeToDoc(doc, ch); }
+    const children = new Map(), tagToPaths = new Map();
     for (const [k, v] of base.children) children.set(k, new Set(v));
-    const tagToPaths = new Map();
     for (const [k, v] of base.tagToPaths) tagToPaths.set(k, new Set(v));
-
-    for (const key of touched) {
-      const old = nodes.get(key);
-      if (old) {
-        for (const t of old.raw) {
-          const set = tagToPaths.get(t.tag);
-          if (set) { set.delete(key); if (!set.size) tagToPaths.delete(t.tag); }
-        }
-      }
-      const rawList = Object.prototype.hasOwnProperty.call(doc, key) ? doc[key] : null;
-      if (rawList == null) {
-        nodes.delete(key);
-      } else {
-        const segs = toSegs(key);
-        for (let i = 0; i < segs.length; i++) {
-          const par = i === 0 ? "" : segs.slice(0, i).join(SEP);
-          let cs = children.get(par);
-          if (!cs) { cs = new Set(); children.set(par, cs); }
-          cs.add(segs.slice(0, i + 1).join(SEP));
-        }
-        const parsed = [];
-        for (const s of rawList) {
-          const t = L().parsePathTag(s);
-          if (!t) continue;
-          parsed.push(t);
-          if (t.tag) {
-            let set = tagToPaths.get(t.tag);
-            if (!set) { set = new Set(); tagToPaths.set(t.tag, set); }
-            set.add(key);
-          }
-        }
-        nodes.set(key, { path: key, segs, cut: !parsed.length, raw: parsed, resolved: null });
-      }
-    }
-    const tree = { doc, nodes, tagToPaths, children, resolve: null };
-    const memo = new Map();
-    const resolve = (key) => {
-      if (memo.has(key)) return memo.get(key);
-      const node = nodes.get(key);
-      if (node && node.resolved && !dirtySet.has(key)) { memo.set(key, node.resolved); return node.resolved; }
-      const par = parentOf(key);
-      const up = par == null ? null : resolve(par);
-      if (!node) { memo.set(key, up || null); return up || null; }
-      if (node.cut || !node.raw.length) {
-        const r = { path: key, cut: true, tags: [], collapsed: null };
-        memo.set(key, r); node.resolved = r; return r;
-      }
-      const filled = [];
-      for (const t of node.raw) {
-        const same = up && !up.cut ? up.tags.find((x) => x.tag === t.tag) : null;
-        const donor = up && !up.cut ? (same || L().clockDonor(up.tags) || up.collapsed) : null;
-        const f = L().fillPathTag(t, donor);
-        if (f) filled.push(f);
-      }
-      const r = { path: key, cut: false, tags: filled, collapsed: L().collapseTagLaws(filled) };
-      memo.set(key, r); node.resolved = r; return r;
-    };
-    // Mark touched nodes and ONLY descendants with partial laws (complete child laws never depend on parent)
-    const dirtySet = new Set(touched);
-    const stack = [...touched];
+    const tree = { doc, nodes: new Map(base.nodes), tagToPaths, children, resolve: null };
+    for (const key of touched) putPolicyNode(tree, key, Object.prototype.hasOwnProperty.call(doc, key) ? doc[key] : null);
+    const dirtySet = new Set(touched), stack = [...touched];
     while (stack.length) {
-      const cur = stack.pop();
-      const kids = children.get(cur);
-      if (!kids) continue;
+      const cur = stack.pop(), kids = children.get(cur); if (!kids) continue;
       for (const ch of kids) {
-        const cn = nodes.get(ch);
-        if (cn && cn.raw.some((t) => t.partial)) {
-          dirtySet.add(ch);
-          nodes.set(ch, Object.assign({}, cn, { resolved: null }));
-        }
+        const cn = tree.nodes.get(ch);
+        if (cn && cn.raw.some((t) => t.partial)) { dirtySet.add(ch); tree.nodes.set(ch, Object.assign({}, cn, { resolved: null })); }
         if (children.has(ch)) stack.push(ch);
       }
     }
-    for (const key of dirtySet) if (nodes.has(key)) resolve(key);
-    tree.resolve = (key) => {
-      const n = nodes.get(key);
-      if (n && n.resolved) return n.resolved;
-      const hit = resolveAtTree(tree, key);
-      return hit ? hit.res : null;
-    };
+    const resolve = attachResolver(tree, dirtySet);
+    for (const key of dirtySet) if (tree.nodes.has(key)) resolve(key);
+    tree.resolve = (key) => { const n = tree.nodes.get(key); if (n && n.resolved) return n.resolved; const hit = resolveAtTree(tree, key); return hit ? hit.res : null; };
     return { tree, dirtySet };
   }
 
@@ -2536,6 +2327,127 @@
     throw new Error("relation.stance requires who or circle");
   }
 
+  // ---- 11. Piece C & D: places-of-life read (`relation.look`), real-law write, and empty presets ----
+  const OWN_ROOTS = new Set(["contact", "profile", "activity", "key", "store"]), MINE_SEG = "~";
+  const lawSummary = (l) => (!l || l.cut || !l.mode || l.mode === "X" ? null : { mode: l.mode, freq: l.freq | 0, xfer: l.xfer || "D", audit: l.audit || "O", intro: l.mode === "T" });
+  function presetsSummary() {
+    const roots = (L().USER_ROOTS || [["hub"], ["contact"], ["profile"], ["activity"], ["store"], ["topic"], ["key"]]).map((r) => toSegs(r).join("/"));
+    return ((L() && L().TAG_PRESETS) || []).map((pr) => {
+      let open = 0, read = 0, write = 0, intro = 0;
+      for (const rk of roots) {
+        const parsed = pr.laws && pr.laws[rk] ? L().parsePathTag(pr.laws[rk]) : null;
+        if (!parsed || !parsed.mode || parsed.mode === "X") continue;
+        open++; if ("SET".includes(parsed.mode)) read++; if ("RET".includes(parsed.mode)) write++; if (parsed.mode === "T") intro++;
+      }
+      return { tag: pr.tag, label: pr.label || pr.tag, open, read, write, intro, total: roots.length };
+    });
+  }
+  /** What lies under `at` as each place divides itself, most of my concern first, then wherever I hold a
+   *  rule; what is mine is one group at the end. Every screen and relation.look read this one list. */
+  async function placesView(k, p) {
+    const o = obj(p), at = toSegs(o.at), own = at[0] === MINE_SEG, limit = Math.max(1, Math.min(60, Math.floor(Number(o.limit) || 11))), s = await ensureIndex(k), mineAt = (c) => c.path.length === 1 && OWN_ROOTS.has(c.path[0]);
+    const ref = at.length ? "/" + at.join("/") : undefined, has = !own && !s.bulkMode && k._svc && k._svc.has("layer"), [nx, tr, t] = await Promise.all([has ? k.call("layer.next", { ref, facet: "path", limit }).catch(() => null) : null, has && ref ? k.call("layer.tree", { ref, limit: 1 }).catch(() => null) : null, tableView(k, { at: own ? [] : at, tags: ["everyone"] })]);
+    if (own) return { at, crumbs: [], cols: t.cols.filter(mineAt), rest: 0 };
+    const seen = new Set(), all = [], add = (c) => { const key = c.path.join("/"); if (!c.path.length || seen.has(key) || (!at.length && mineAt(c))) return; seen.add(key); all.push(c); };
+    for (const c of (nx && nx.choices) || []) { const path = Array.isArray(c.at) && c.at.length ? c.at : String(c.ref || "").includes("~") ? [] : toSegs(c.ref); add({ path, label: c.label, n: 1, wait: c.n }); }
+    for (const c of t.cols) add(c);
+    return { at, crumbs: ((tr && tr.crumbs) || []).map((c) => ({ ref: c.ref, label: c.label })), cols: all.slice(0, limit).concat(at.length ? [] : [{ path: [MINE_SEG], label: "My own data", n: 1, group: t.cols.filter(mineAt).map((c) => c.path) }]), rest: Math.max(0, all.length - limit) + ((nx && nx.rest) || 0) };
+  }
+  /** One circle that people I name fill for me: read it, try it ({dry}), sign it, or end it ({drop}). */
+  async function autoView(k, p) {
+    const o = obj(p), circle = String(o.circle || "").trim(), T = k.trust; if (!circle) throw new Error("relation.auto needs a circle");
+    if (o.drop) { await T.removeAutoRule(circle); return { rule: null, in: [], almost: [], tags: {} }; }
+    const now = (await T.autoRules()).find((r) => r.toTag === circle) || null, next = Array.isArray(o.arbiters) && o.arbiters.length ? { id: now ? now.id : circle, toTag: circle, arbiters: o.arbiters, n: o.n, fromTag: o.fromTag, maxSteps: o.maxSteps, at: o.at } : null;
+    const rule = next ? (o.dry ? T.normAutoRule(next) : await T.setAutoRule(next)) : now, vs = await T._ensureVouchStore(), tags = {};
+    for (const a of rule ? rule.arbiters : []) { const m = vs.bySrc.get(Array.isArray(a) ? a[0] : a), own = new Set(Object.keys(vs.bySrcRoots.get(Array.isArray(a) ? a[0] : a) || {})); if (m) for (const l of m.values()) for (const x of l) own.add(x); for (const x of own) tags[x] = (tags[x] || 0) + 1; }
+    return Object.assign(rule ? await T.autoStatus(rule) : { rule: null, in: [], almost: [] }, { tags });
+  }
+  async function buildLookCache(k, s, sn, atSegs) {
+    const realmList = [...(atSegs.length && atSegs[0] !== MINE_SEG ? [{ path: atSegs, label: atSegs.join("/") }] : []), ...(await placesView(k, { at: atSegs, limit: 12 })).cols].map((c) => ({ pk: c.path.join(SEP), path: c.path, label: c.label, ...(c.group ? { group: c.group } : {}) })), R = realmList.length;
+    const tagActive = new Map(), allTags = new Set([...s.tagMembers.keys(), ...((L() && L().TAG_PRESETS) || []).map((p) => p.tag)]);
+    for (const tag of allTags) {
+      const arr = new Uint8Array(R), tset = new Set([tag]);
+      for (let r = 0; r < R; r++) {
+        const rl = realmList[r];
+        if (rl.group) { arr[r] = rl.group.some((gp) => { const ef = effectAt(s.policy, gp.join(SEP), tset, null, false); return !!(ef && !ef.cut && ef.law); }) ? 1 : 0; }
+        else { const ef = effectAt(s.policy, rl.pk, tset, null, false); arr[r] = (ef && !ef.cut && ef.law) ? 1 : 0; }
+      }
+      tagActive.set(tag, arr);
+    }
+    const totalW = new Float64Array(R), relToSense = new Int32Array(s.count); relToSense.fill(-1); let anyW = 0;
+    for (let id = 0; id < s.count; id++) {
+      const sid = sn ? sn.pubToId.get(s.idToPub[id]) : undefined; if (sid === undefined || sn.hop[sid] < 1 || sn.weight[sid] <= 0) continue;
+      relToSense[id] = sid; const w = sn.weight[sid], tgs = s.idToTags[id]; anyW += w;
+      for (let r = 0; r < R; r++) for (let j = 0; j < tgs.length; j++) { const tl = tagActive.get(tgs[j]); if (tl && tl[r]) { totalW[r] += w; break; } }
+    }
+    for (let r = 0; r < R; r++) if (totalW[r] <= 0) totalW[r] = anyW;
+    return { epoch: s.policyEpoch, count: s.count, atKey: atSegs.join(SEP), realmList, tagActive, totalW, relToSense };
+  }
+  async function lookView(k, p) {
+    const o = obj(p), s = await ensureIndex(k), sn = L().Sense && typeof L().Sense.ensureFlow === "function" ? await L().Sense.ensureFlow(k) : null;
+    const atSegs = o.at ? toSegs(o.at) : [], atKey = atSegs.join(SEP);
+    if (!s._lookCache || s._lookCache.epoch !== s.policyEpoch || s._lookCache.count !== s.count || s._lookCache.atKey !== atKey) s._lookCache = await buildLookCache(k, s, sn, atSegs);
+    const { realmList, tagActive, totalW, relToSense } = s._lookCache, R = realmList.length;
+    const pubs = [...new Set((Array.isArray(o.pubs) ? o.pubs : (o.pub ? [o.pub] : [])).map(lc).filter((x) => PUB_RE.test(x)))].slice(0, 500);
+    const people = Object.create(null);
+    const vs = (!s.bulkMode && k.trust && typeof k.trust._ensureVouchStore === "function") ? await k.trust._ensureVouchStore() : null;
+    for (let pi = 0; pi < pubs.length; pi++) {
+      const pub = pubs[pi], id = s.pubToId.get(pub), tags = id !== undefined ? s.idToTags[id] : [], denied = !!(k.trust && k.trust._deniedFilter && k.trust._deniedFilter(pub)), cap = id !== undefined ? s.idToCap[id] : null;
+      const effTags = new Set(denied ? tags.filter((t) => k.trust && k.trust.isSystemTag(t)) : [...tags, "p:" + pub]);
+      const mine = Object.create(null), theirs = Object.create(null), trusted = Object.create(null), fitCounts = Object.create(null);
+      for (let r = 0; r < R; r++) {
+        const rl = realmList[r], ks = rl.path.join("/");
+        if (rl.group) {
+          let open = 0, sample = null;
+          for (const gp of rl.group) { const ef = effectAt(s.policy, gp.join(SEP), effTags, cap, denied); const ls = ef && !ef.cut ? lawSummary(ef.law) : null; if (ls) { open++; if (!sample) sample = ls; } }
+          mine[ks] = { open, of: rl.group.length, law: sample };
+          continue;
+        }
+        const gov = resolveAtTree(s.policy, rl.pk), ef = effectAt(s.policy, rl.pk, effTags, cap, denied), ls = ef && !ef.cut ? lawSummary(ef.law) : null;
+        let whyKind = "none", whyTag = null;
+        if (ls && ef.law) { whyTag = isThread(ef.law.tag) ? "p:" + pub : ef.law.tag; whyKind = (ef.exception || isThread(ef.law.tag)) ? "exception" : isEvery(ef.law.tag) ? "everyone" : (id !== undefined && s.idToVia[id] >= 0 ? "intro" : "circle"); }
+        else if (ef && ef.exception) { whyKind = "exception"; whyTag = "p:" + pub; } else if (gov && gov.res && gov.res.cut) whyKind = "cut";
+        mine[ks] = { law: ls, why: { kind: whyKind, tag: whyTag, from: gov && gov.at ? gov.at.split(SEP) : [] } };
+      }
+      const theirPol = k.port && typeof k.port.policyOf === "function" ? k.port.policyOf(pub) : null;
+      if (theirPol && Array.isArray(theirPol.paths) && L().indexPathEntries && L().resolveAt) {
+        const theirIdx = L().indexPathEntries(theirPol.paths);
+        for (let r = 0; r < R; r++) {
+          const rl = realmList[r]; if (rl.group) continue;
+          const res = L().resolveAt(theirIdx, rl.pk), ls = res && !res.cut ? lawSummary(res.collapsed) : null;
+          if (ls) theirs[rl.path.join("/")] = ls;
+        }
+      }
+      const wSum = new Float64Array(R), cnt = new Int32Array(R), nearByR = Array.from({ length: R }, () => []);
+      const pushVoucher = (u, vTags) => {
+        const sid = relToSense[u]; if (sid < 0) return;
+        const w = sn.weight[sid], uTags = s.idToTags[u], uPub = s.idToPub[u], uName = s.idToName[u];
+        for (const t of (vTags || uTags)) fitCounts[t] = (fitCounts[t] || 0) + 1;
+        for (let r = 0; r < R; r++) {
+          let deals = false; for (let j = 0; j < uTags.length; j++) { const tl = tagActive.get(uTags[j]); if (tl && tl[r]) { deals = true; break; } }
+          if (!deals) continue;
+          wSum[r] += w; cnt[r]++;
+          const nb = nearByR[r];
+          if (nb.length < 5) nb.push({ pub: uPub, name: uName, w });
+          else { let mi = 0; for (let m = 1; m < 5; m++) if (nb[m].w < nb[mi].w) mi = m; if (w > nb[mi].w) nb[mi] = { pub: uPub, name: uName, w }; }
+        }
+      };
+      const liveV = vs && vs.byTarget.get(pub);
+      if (liveV && liveV.size) { for (const [uPub, vTags] of liveV) { const uid = s.pubToId.get(uPub); if (uid !== undefined) pushVoucher(uid, vTags); } }
+      else { const ins = id !== undefined ? s.vouchIn.get(id) : null; if (ins && ins.length) for (let i = 0; i < ins.length; i++) pushVoucher(ins[i], null); }
+      for (let r = 0; r < R; r++) {
+        const ks = realmList[r].path.join("/"), pct = totalW[r] > 0 ? Math.min(100, (wSum[r] / totalW[r]) * 100) : 0;
+        nearByR[r].sort((a, b) => b.w - a.w);
+        trusted[ks] = { pct: Math.round(pct * 10) / 10, count: cnt[r], near: nearByR[r] };
+      }
+      const chain = sn && L().Sense.buildPath ? L().Sense.buildPath(sn, sn.pubToId.get(pub)) : [];
+      const fitKeys = Object.keys(fitCounts).sort((a, b) => fitCounts[b] - fitCounts[a] || (a < b ? -1 : 1));
+      const fit = fitKeys.length ? { tag: fitKeys[0], label: tagLabel(fitKeys[0]), reason: "vouched", count: fitCounts[fitKeys[0]] } : (tags.length ? { tag: tags[0], label: tagLabel(tags[0]), reason: "current", count: 1 } : null);
+      people[pub] = { pub, name: id !== undefined ? s.idToName[id] : pub.slice(0, 8), tags: tags.slice(), mine, theirs, trusted, chain, fit };
+    }
+    return { realms: realmList.map(({ path, label, group }) => ({ path, label, ...(group ? { group } : {}) })), people };
+  }
+
   /** Single undoable call for ConSense, WorldTalk, games, ops & mi: set stance at realm(s) or circle membership. */
   async function setRelation(k, p) {
     const o = obj(p);
@@ -2555,6 +2467,24 @@
       if (o.add) next = [...new Set([...next, ...[].concat(o.add).map(String).filter(Boolean)])];
       if (o.remove) { const rm = new Set([].concat(o.remove).map(String)); next = next.filter((t) => !rm.has(t)); }
       changes.push({ pub: whoPub, tid: (id !== undefined ? s.idToTid[id] : "") || whoTid, tags: next });
+    }
+
+    // 1b. Optional multi-realm real-law write (`realms: { [path]: {mode, freq?, xfer?, body?, audit?, voice?, later?} | null }`, optional `saveAsCircle`)
+    if (o.realms && typeof o.realms === "object") {
+      const saveTag = o.saveAsCircle ? String(o.saveAsCircle).trim() : "";
+      const targetTag = saveTag || (whoPub ? "p:" + whoPub : circle);
+      const isPerson = !saveTag && !!whoPub;
+      for (const [rk, spec] of Object.entries(o.realms)) {
+        const segs = toSegs(rk); if (!segs.length) continue;
+        const patch = (!spec || spec.mode === null || spec.mode === "" || spec.mode === "none" || spec.mode === "X")
+          ? { mode: isPerson ? "X" : null }
+          : { mode: String(spec.mode).toUpperCase(), freq: spec.freq != null ? Number(spec.freq) : 3600, xfer: spec.body || spec.xfer || "D", audit: spec.voice || spec.audit || "O", ...(spec.later > 0 ? { later: Number(spec.later) } : {}) };
+        changes.push({ path: segs, tag: targetTag, keep: true, ...(isPerson ? { only: true } : {}), patch });
+      }
+      if (saveTag && whoPub) {
+        const id = s.pubToId.get(whoPub), cur = id !== undefined ? s.idToTags[id].filter((t) => !k.trust.isRuled(t)) : [];
+        changes.push({ pub: whoPub, tid: (id !== undefined ? s.idToTid[id] : "") || whoTid, tags: [...new Set([...cur, saveTag])] });
+      }
     }
 
     // 2. Realm stance edit (circle law or per-person exception)
@@ -2601,14 +2531,12 @@
     if (k.db && k.db.watch) {
       // Incremental watcher on contact/ for single-peer tag, policy, and vouch updates (never full rebuild!)
       s.unwatch.push(k.db.watch(["contact"], async (path, pub, rec) => {
-        if (!s.warm || s.bulkMode) return;
+        if (s.bulkMode) return;
         const segs = String(path || "").split(SEP);
         if (segs[0] !== "contact") return;
         // 1. Policy doc update: contact/<me>/tag
         if (segs.length === 4 && segs[2] === k.id.pubHex && segs[3] === "tag" && pub === k.id.pubHex) {
-          const doc = await k.trust.readPolicyDoc().catch(() => ({}));
-          s.policy = buildPolicyTree(doc);
-          s.policyEpoch = k.trust.stanceEpoch;
+          if (s.warm) { const doc = await k.trust.readPolicyDoc().catch(() => ({})); s.policy = buildPolicyTree(doc); s.policyEpoch = k.trust.stanceEpoch; s._lookCache = null; }
           if (k.emit) k.emit("relation", { t: "policy" });
           return;
         }
@@ -2617,16 +2545,17 @@
           const peerPub = lc(segs[5]);
           const tags = await k.trust.tagsOf(peerPub).catch(() => []);
           const info = await k.trust.peerInfo(peerPub).catch(() => null);
-          patchPersonInIndex(s, peerPub, (info && info.traceid) || segs[4], tags, Object.assign({}, info, { ts: rec && rec.ts }));
-          if (k.emit) k.emit("relation", { t: "peer", pub: peerPub });
+          const peerInfo = Object.assign({}, info, { ts: rec && rec.ts });
+          if (s.warm) { patchPersonInIndex(s, peerPub, (info && info.traceid) || segs[4], tags, peerInfo); s._lookCache = null; }
+          if (k.emit) k.emit("relation", { t: "peer", pub: peerPub, tid: (info && info.traceid) || segs[4], tags, info: peerInfo });
           return;
         }
         // 3. Peer vouch doc update: contact/<tid>/<pub>/vouch
         if (segs.length === 4 && segs[3] === "vouch" && lc(pub) === lc(segs[2]) && lc(pub) !== k.id.pubHex) {
           const doc = rec && rec.hash ? await k.blobs.getJSON(rec.hash).catch(() => null) : null;
           k.trust.updateVouch(pub, doc);
-          patchVouchInIndex(s, pub, doc && doc.people ? Object.keys(doc.people) : []);
-          if (k.emit) k.emit("relation", { t: "vouch", pub: lc(pub) });
+          if (s.warm) { patchVouchInIndex(s, pub, doc && doc.people ? Object.keys(doc.people) : []); s._lookCache = null; }
+          if (k.emit) k.emit("relation", { t: "vouch", pub: lc(pub), tid: segs[1], doc });
         }
       }));
     }
@@ -2658,6 +2587,10 @@
       health: () => healthView(k),
       circle: (p) => circleAct(k, p),
       stance: (p) => stanceView(k, p),
+      look: (p) => lookView(k, p),
+      places: (p) => placesView(k, p),
+      auto: (p) => autoView(k, p),
+      presets: () => presetsSummary(),
       set: (p) => setRelation(k, p),
       export: (p) => exportMembers(k, p),
       import: (p) => importMembers(k, p),
@@ -2676,7 +2609,11 @@
       find: { hint: "search & filter across all contacts {q?, where?, limit?, after?}", sig: "<json>", readOnly: true },
       circle: { hint: "one circle: add, remove, rename, drop, mergeInto/merge, bulk move, contains/rule (nested), share, dry? {tag, ...}", sig: "<json>" },
       stance: { hint: "foreign-policy read model for one person or circle in realm(s), with optional what-if {who|circle, at?, changes?}", sig: "<json>", readOnly: true },
-      set: { hint: "set foreign-policy stance or per-person exception with optional dry preview & undo {who|circle, at?, mode?, freq?, body?, voice?, later?, tags?, add?, remove?, clear?, dry?}", sig: "<json>" },
+      look: { hint: "places-of-life read model for up to 500 pubs {pubs, at?}: real laws, their readable laws, sense-weighted trusted %, short chain, fitting circle", sig: "<json>", readOnly: true },
+      places: { hint: "places of life under a path, as each divides itself; my own data is one group '~' {at?, limit?}", sig: "<json>", readOnly: true },
+      auto: { hint: "a circle filled by people I name: {circle} reads, {circle, arbiters:[pub], n, fromTag?, maxSteps?, dry?} tries or signs, {circle, drop:true} ends it -> {rule, in, almost, tags}", sig: "<json>" },
+      presets: { hint: "numeric open/read/write/intro counts per starter preset (empty beginning)", sig: "", readOnly: true },
+      set: { hint: "set foreign-policy stance, multi-realm real laws, saveAsCircle, or per-person exception with optional dry preview & undo {who|circle, at?, realms?, saveAsCircle?, mode?, freq?, body?, voice?, later?, tags?, add?, remove?, clear?, dry?}", sig: "<json>" },
       export: { hint: "export member list for a circle or all contacts {tag?, format?:'json'|'csv'}", sig: "<json>", readOnly: true },
       import: { hint: "import member list into a circle (JSON or CSV) {tag, members|csv, mode?:'add'|'replace', dry?}", sig: "<json>" },
       open: { hint: "the system's own relation panel; nothing changes until the person signs {who?: {tid,pub}|[..], circle?, at?: path|[paths], title?} -> {changed, batch}", sig: "<json>" },

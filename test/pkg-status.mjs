@@ -23,7 +23,7 @@ const CORE_FILES = [
   "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/boot.js",
   "core/ui.js", "core/camera.js", "core/sign.js", "core/qr.js",
   "core/gate.js", "core/sandbox.js", "core/mi.js", "core/topic.js", "core/activity.js", "core/pkg.js", "core/github.js",
-  "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js",
+  "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/pact.js", "core/lock.js", "core/bond.js",
   "vendor/noble-secp256k1-keccak.js", "core/outer.js", "core/wallet.js",
   "core/matter.js", "core/round.js", "core/devices.js", "core/mapkit.js", "core/place.js",
   "net/p2p.js", "net/greet.js", "net/live.js", "net/port.js", "kernel.js",
@@ -65,6 +65,81 @@ async function publishRemote(path, text, meta, opts = {}) {
   const e = await fan.db.endorse(path, c.hash, c.meta || "");
   for (const x of [c, e]) await me.ledger.merge(Object.assign({ path: path.join("\n") }, x));
   return { claim: c, bytes: bb, metaBytes: mb };
+}
+
+// One trusted word is enough to fetch a program, never to replace another's.
+{
+  const app = ["hub", "solo"], wait = (n) => new Promise((r) => setTimeout(r, n));
+  const solo = async (from, text, version, path = app, extraMeta = {}) => {
+    const body = U.utf8(text), c = await from.db.write(path, body, Object.assign({ kind: "app", size: body.length, name: "Solo", version }, extraMeta));
+    for (const h of [c.meta, c.hash]) await me.blobs.put(await from.blobs.get(h));
+    await me.ledger.merge(Object.assign({ path: path.join("\n") }, c));
+    await wait(5);
+    return c;
+  };
+  const runs = async (p = app) => { for (let i = 0; i < 4; i++) { await me.call("pkg.updates", { path: p }); await wait(10); } return (await me.call("pkg.status", { path: p })).items[0].runs.hash; };
+  const a1 = await solo(dev, "container.textContent='a1';", "1.0"); await me.call("pkg.act", { path: app, action: "install" }); ok(await runs() === a1.hash, "a program one trusted friend published installs");
+  await solo(fan, "container.textContent='b9';", "9.0"); ok(await runs() === a1.hash, "another trusted friend's version at the same path never replaces it by itself");
+  const a2 = await solo(dev, "container.textContent='a2';", "2.0"); ok(await runs() === a2.hash, "the one who published it may move it on");
+
+  // Attack 1: two publishers who agree on v1, then later differ (or one revokes) -> neither moves it alone!
+  const app2 = ["hub", "duo"];
+  const d1 = await solo(dev, "container.textContent='duo1';", "1.0", app2);
+  await solo(fan, "container.textContent='duo1';", "1.0", app2);
+  await me.call("pkg.act", { path: app2, action: "install" });
+  ok(await runs(app2) === d1.hash, "two-publisher program installs");
+  await solo(dev, "container.textContent='duo2a';", "2.0", app2);
+  await solo(fan, "container.textContent='duo2b';", "2.0", app2);
+  ok(await runs(app2) === d1.hash, "when two original publishers later differ, neither replaces it alone");
+  const d2Both = await solo(dev, "container.textContent='duo2ok';", "2.1", app2);
+  await solo(fan, "container.textContent='duo2ok';", "2.1", app2);
+  ok(await runs(app2) === d2Both.hash, "once both publishers agree again, program moves on");
+
+  // Attack 2: rollback then update -> original hands preserved, attacker still blocked, publisher can update again
+  await me.call("pkg.act", { path: app, action: "rollback" });
+  ok((await me.call("pkg.status", { path: app })).items[0].runs.hash === a1.hash, "rollback returns to a1");
+  await solo(fan, "container.textContent='b10';", "10.0");
+  await me.call("pkg.act", { path: app, action: "switch" }).catch(() => null);
+  ok((await me.call("pkg.status", { path: app })).items[0].runs.hash !== (await me.ledger.at(app)).find((x) => x.pub === fan.id.pubHex && x.ts)?.hash, "after rollback, rival friend still cannot hijack on update");
+  const a3 = await solo(dev, "container.textContent='a3';", "3.0");
+  ok(await runs() === a3.hash, "after rollback, original publisher can still move program on");
+
+  // Attack 3: restart (fresh pkg state / active reloaded from local store) -> rival still blocked!
+  const beforeRestart = (await me.call("pkg.status", { path: app })).items[0].runs.hash;
+  LT.Pkg._reset && LT.Pkg._reset(me);
+  await solo(fan, "container.textContent='b11';", "11.0");
+  ok(await runs() === beforeRestart, "after restart, rival still cannot replace installed program");
+
+  // Attack 4: shared library published by a 3rd trusted peer (outside app subtree) -> fetched on install, rival cannot hijack it!
+  const lib3 = await bootNode("pkg-lib3");
+  await me.call("people.link", [lib3.id.traceid, lib3.id.pubHex, "friend"]);
+  await lib3.call("people.link", [me.id.traceid, me.id.pubHex, "friend"]);
+  const extLibPath = ["hub", "extlib", "util.js"];
+  const ext1 = await solo(lib3, "export const x=1;", "1.0", extLibPath, { kind: "file", name: "util.js" });
+  const appNeed = ["hub", "needslib"];
+  const n1 = await solo(dev, "container.textContent='n1';", "1.0", appNeed, { need: ["../extlib/util.js"] });
+  await me.call("pkg.act", { path: appNeed, action: "install" });
+  const actNeed = (await me.local.get(["pkg", "active"]))[appNeed.join("\n")];
+  ok(actNeed && actNeed.hash === n1.hash && actNeed.files[extLibPath.join("\n")] === ext1.hash, "shared library published by a third trusted friend is included in closure");
+  await solo(fan, "export const x=666;", "9.0", extLibPath, { kind: "file", name: "util.js" });
+  const n2 = await solo(dev, "container.textContent='n2';", "2.0", appNeed, { need: ["../extlib/util.js"] });
+  ok(await runs(appNeed) === n2.hash, "app updates cleanly while external shared lib is protected");
+  const actNeed2 = (await me.local.get(["pkg", "active"]))[appNeed.join("\n")];
+  ok(actNeed2.files[extLibPath.join("\n")] !== (await me.ledger.at(extLibPath)).filter((x) => x.pub === fan.id.pubHex).sort((a, b) => b.ts - a.ts)[0].hash,
+    "rival friend cannot hijack third-party shared library in closure");
+
+  // Attack 5: publisher moves key to a new identity (lock/bond move) -> new key moves program on, old key cannot!
+  const devNew = await bootNode("pkg-devnew");
+  await me.call("people.link", [devNew.id.traceid, devNew.id.pubHex, "friend"]);
+  await devNew.call("people.link", [me.id.traceid, me.id.pubHex, "friend"]);
+  const ls = LT.Lock._state(me);
+  ls.pins.set(dev.id.pubHex, { rootId: "move-test", pacts: new Map(), openLines: new Map(), orphans: new Map(), rivals: new Set(), lines: new Map(), knownBeforeOutcome: true, carry: { to: devNew.id.pubHex, done: true, steps: { bond: true, tags: true, laws: true } }, manualApproved: { to: devNew.id.pubHex, ts: Date.now() } });
+  const oldRev = await solo(dev, "container.textContent='stolen-old';", "3.9");
+  ok(await runs() !== oldRev.hash, "retired old key can no longer move program on after key move");
+  const a4New = await solo(devNew, "container.textContent='a4-newkey';", "4.0");
+  ok(await runs() === a4New.hash, "publisher's new key after identity move CAN move program on");
+  ls.pins.delete(dev.id.pubHex);
+  lib3.port.stop(); devNew.port.stop();
 }
 
 // Seed shared asset + two apps using the same shared asset

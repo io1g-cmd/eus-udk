@@ -585,21 +585,23 @@
     const emit = (args) => send(g, { t: "ev", sid, args });
     let off = null;
     try {
+      const okFrom = (pub) => !pub || !LT.Gate.hears || LT.Gate.hears(k, g.app.path, pub);
       if (m.kind === "on") {
         const ev = String(m.key || "");
-        off = k.on(ev, (data) => { if (LT.Gate.eventOk(k, g.app, ev)) emit([cleanEvent(ev, data)]); });
+        off = k.on(ev, (data) => { if (LT.Gate.eventOk(k, g.app, ev) && (ev !== "post" || okFrom(data && data.claim && data.claim.pub))) emit([cleanEvent(ev, data)]); });
       } else if (m.kind === "watch") {
         LT.Gate.reachOk(k, g.app.path, m.key, "read").then((ok) => {
           if (!ok || g.destroyed) return;
-          const unwatch = k.db.watch(m.key, (...a) => emit(a));
+          const unwatch = k.db.watch(m.key, (p, pub, r) => { if (okFrom(pub)) emit([p, pub, r]); });
           if (typeof unwatch === "function") g.subs.set(sid, unwatch);
         }).catch((e) => console.error("sandbox watch", g.app.name, e));
         return;
       } else if (m.kind === "frames") {
         if (LT.Gate.isOsFrame && LT.Gate.isOsFrame(g.app.name)) return;
-        off = k.frames.on(g.app.name, (peer, h, payload) => emit([
-          { pub: (peer && peer.pub) || "", traceid: (peer && (peer.traceid || peer.tid)) || "" }, h, payload,
-        ]));
+        off = k.frames.on(g.app.name, (peer, h, payload) => {
+          const pub = (peer && peer.pub) || "";
+          if (okFrom(pub)) emit([{ pub, traceid: (peer && (peer.traceid || peer.tid)) || "" }, h, payload]);
+        });
       }
     } catch (e) { console.error("sandbox sub", g.app.name, e); }
     if (typeof off === "function") g.subs.set(sid, off);

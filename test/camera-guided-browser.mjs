@@ -7,6 +7,7 @@ const root = new URL("..", import.meta.url);
 const camSrc = readFileSync(new URL("../core/camera.js", import.meta.url), "utf8");
 const wtSrc = readFileSync(new URL("../hub/worldtalk.js", import.meta.url), "utf8");
 const actSrc = readFileSync(new URL("../core/action.js", import.meta.url), "utf8");
+const socSrc = readFileSync(new URL("../core/social.js", import.meta.url), "utf8");
 const shotDir = "/tmp/linetree-desk-shots";
 mkdirSync(shotDir, { recursive: true });
 
@@ -165,7 +166,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => { document.body.innerHTML = '<div id="app" style="width:390px;height:844px"></div>'; });
   await page.addScriptTag({ content: camSrc });
-  const booted = await page.evaluate(async ({ wtSrc, actSrc, F, ME }) => {
+  const booted = await page.evaluate(async ({ wtSrc, actSrc, socSrc, F, ME }) => {
     const posts = [];
     const blobs = new Map();
     const feeds = new Map();
@@ -303,10 +304,10 @@ try {
     };
     window.__posts = posts;
     const box = document.getElementById("app");
-    const svcs = {}, svc0 = kernel.svc; kernel.svc = (ns, api, d) => { if (ns === "action") svcs.action = api; else if (svc0) svc0.call(kernel, ns, api, d); }; if (!kernel.listMenu) kernel.listMenu = async () => []; (0, eval)(actSrc); LT.Action.mount(kernel); const call0 = kernel.call; kernel.call = async (ref, arg) => (String(ref).startsWith("action.") ? svcs.action[String(ref).slice(7)](arg) : call0(ref, arg));
+    const svcs = {}, svc0 = kernel.svc; kernel.svc = (ns, api, d) => { if (ns === "action" || ns === "social") svcs[ns] = api; else if (svc0) svc0.call(kernel, ns, api, d); }; if (!kernel.listMenu) kernel.listMenu = async () => []; (0, eval)(actSrc); (0, eval)(socSrc); LT.Social.mount(kernel);  LT.Action.mount(kernel); const call0 = kernel.call; kernel.call = async (ref, arg) => { const [ns, fn] = String(ref).split("."); return svcs[ns] && svcs[ns][fn] ? svcs[ns][fn](...(Array.isArray(arg) ? arg : [arg])) : call0(ref, arg); };
     window.__app(kernel, box, LT);
     return true;
-  }, { wtSrc, actSrc, F, ME });
+  }, { wtSrc, actSrc, socSrc, F, ME });
   ok(booted, "worldtalk booted");
   await page.waitForSelector(".wt-row", { timeout: 8000 });
   await shot("chat-list");

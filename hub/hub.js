@@ -262,7 +262,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
 
   // ---- catalog ------------------------------------------------------------------------------
   async function readItem(path, parent) {
-    const meta = await kernel.db.meta(path).catch(() => null);
+    const one = { requireOwnIfSolo: false }, meta = await kernel.db.meta(path, one).catch(() => null);
     const ins = await kernel.db.inspect(path).catch(() => null);
     const latest = new Map();
     for (const c of (ins && ins.claims) || []) {
@@ -271,7 +271,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
     }
     const signers = [...latest.values()].filter((c) => c.hash);
     if (!signers.length || (meta && meta.kind === "dir")) return null;
-    const best = await kernel.trust.best(path).catch(() => null);
+    const best = await kernel.trust.best(path, one).catch(() => null);
     const versions = [];
     const seenH = new Map();
     for (const c of signers) {

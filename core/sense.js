@@ -19,21 +19,9 @@
   const isEvery = (t) => String(t || "") === "everyone";
   const nowPerf = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
   const yieldSlice = () => new Promise((r) => setTimeout(r, 0));
-  const nameOf = (tid, pub) => {
-    const t = String(tid || "").trim();
-    return t ? (t.split("@")[0] || t) : String(pub || "").slice(0, 8);
-  };
-  function presetRank() {
-    const m = new Map();
-    const list = (L() && L().TAG_PRESETS) || [];
-    for (let i = 0; i < list.length; i++) m.set(list[i].tag, { rank: i, label: list[i].label || list[i].tag });
-    return m;
-  }
-  function tagLabel(tag) {
-    if (isEvery(tag)) return "Everyone";
-    const e = presetRank().get(tag);
-    return (e && e.label) || tag;
-  }
+  const nameOf = (tid, pub) => (L().shortName ? L().shortName(tid, pub) : (String(tid || "").trim().split("@")[0] || String(pub || "").slice(0, 8)));
+  const presetRank = () => (L().presetRank ? L().presetRank() : new Map());
+  const tagLabel = (tag) => (L().tagLabel ? L().tagLabel(tag) : tag);
 
   // ---- Per-kernel compact integer-interned trust graph & flow state -------------------------
   const S = new WeakMap();
@@ -466,18 +454,13 @@
   }
 
   // ---- STEP 2: Helpers & sense.read ---------------------------------------------------------
-  function buildPath(s, id) {
+  function pathIds(s, id) {
     if (id === undefined || id < 0 || s.hop[id] <= 0) return [];
-    const chain = [];
-    let cur = id, guard = 0;
-    while (cur >= 0 && s.hop[cur] >= 1 && guard++ <= MAX_HOP + 1) {
-      chain.push({ pub: s.idToPub[cur], name: s.idToName[cur] });
-      if (s.hop[cur] === 1) break;
-      cur = s.parent[cur];
-    }
-    chain.reverse();
-    return chain;
+    const out = []; let cur = id, guard = 0;
+    while (cur >= 0 && s.hop[cur] >= 1 && guard++ <= MAX_HOP + 1) { out.push(cur); if (s.hop[cur] === 1) break; cur = s.parent[cur]; }
+    return out.reverse();
   }
+  const buildPath = (s, id) => pathIds(s, id).map((x) => ({ pub: s.idToPub[x], name: s.idToName[x] }));
 
   function primaryCircle(s, id, ranks) {
     if (id === undefined || id < 0) return "";
@@ -813,19 +796,6 @@
   }
 
   // ---- STEP 3: sense.walk (unlimited drill-down) --------------------------------------------
-  function pathIds(s, id) {
-    if (id === undefined || id < 0 || s.hop[id] <= 0) return [];
-    const out = [];
-    let cur = id, guard = 0;
-    while (cur >= 0 && s.hop[cur] >= 1 && guard++ <= MAX_HOP + 1) {
-      out.push(cur);
-      if (s.hop[cur] === 1) break;
-      cur = s.parent[cur];
-    }
-    out.reverse();
-    return out;
-  }
-
   function makeGroupNode(id, label, list, toShare, fixedHop) {
     let minHop = fixedHop != null ? fixedHop : 99, wSum = 0;
     const actsW = {};
@@ -1034,124 +1004,61 @@
   }
 
   // ---- STEP 4: LT.Sense.test (standing ways) + LT.Like bridge -------------------------------
-  function cmpNum(val, op, target) {
-    if (!Number.isFinite(val) || !Number.isFinite(target)) return null;
-    if (op === "<") return val < target;
-    if (op === "<=") return val <= target;
-    if (op === ">") return val > target;
-    if (op === ">=") return val >= target;
-    if (op === "==" || op === "=") return val === target;
-    if (op === "!=") return val !== target;
-    return null;
-  }
-
+  const cmpNum = (v, op, t) => (!Number.isFinite(v) || !Number.isFinite(t) ? null : op === "<" ? v < t : op === "<=" ? v <= t : op === ">" ? v > t : op === ">=" ? v >= t : (op === "==" || op === "=") ? v === t : op === "!=" ? v !== t : null);
   function matterToSel(matter) {
-    const m = obj(matter);
-    const out = {};
-    if (Array.isArray(m.voices)) out.voices = m.voices;
-    else if (m.pile) out.pile = m.pile;
-    else if (m.path) out.path = m.path;
-    if (m.acts) out.acts = m.acts;
+    const m = obj(matter), out = {};
+    if (Array.isArray(m.voices)) out.voices = m.voices; else if (m.pile) out.pile = m.pile; else if (m.path) out.path = m.path;
+    for (const k of ["acts", "kind", "at", "facts"]) if (m[k]) out[k] = m[k];
     if (m.from || m.fromPub) out.from = m.from || m.fromPub;
-    if (m.kind) out.kind = m.kind;
-    if (m.at) out.at = m.at;
-    if (m.facts) out.facts = m.facts;
     return out;
   }
-
   async function testCond(k, cond, matter) {
     try {
       if (!Array.isArray(cond) || cond.length < 3 || !matter || typeof matter !== "object") return null;
-      const key = String(cond[0] || "");
-      const op = String(cond[1] || "");
-      const target = Number(cond[2]);
+      const key = String(cond[0] || ""), op = String(cond[1] || ""), target = Number(cond[2]);
       if (!key.startsWith("~") || !Number.isFinite(target)) return null;
-
       if (key === "~hop") {
-        const from = normFrom(matter.from || matter.fromPub);
-        if (!from || !from.pub) return null;
-        const s = await ensureFlow(k);
-        const id = s.pubToId.get(from.pub);
-        const h = id !== undefined ? s.hop[id] : -1;
-        if (h < 0) return (op === "<" || op === "<=" || op === "==" || op === "=") ? false : null;
-        return cmpNum(h, op, target);
+        const from = normFrom(matter.from || matter.fromPub); if (!from || !from.pub) return null;
+        const s = await ensureFlow(k), id = s.pubToId.get(from.pub), h = id !== undefined ? s.hop[id] : -1;
+        return h < 0 ? ((op === "<" || op === "<=" || op === "==" || op === "=") ? false : null) : cmpNum(h, op, target);
       }
-
       if (key === "~like") {
         if (!(L() && L().Like && typeof L().Like.predict === "function")) return null;
-        const actId = cond[3] != null ? String(cond[3]).trim() : "";
-        if (!actId) return null;
+        const actId = cond[3] != null ? String(cond[3]).trim() : ""; if (!actId) return null;
         const pred = await L().Like.predict(k, { matter, acts: normActs(matter.acts) }).catch(() => null);
-        if (!pred || !Array.isArray(pred.acts) || !pred.acts.length) return null;
-        const ent = pred.acts.find((x) => x && x.id === actId);
-        if (!ent || !Number.isFinite(Number(ent.p))) return null;
-        return cmpNum(Number(ent.p), op, target);
+        const ent = pred && Array.isArray(pred.acts) ? pred.acts.find((x) => x && x.id === actId) : null;
+        return ent && Number.isFinite(Number(ent.p)) ? cmpNum(Number(ent.p), op, target) : null;
       }
-
+      const res = await readView(k, matterToSel(matter)); if (!res) return null;
+      if (key === "~reached") return cmpNum(res.reached, op, target);
       if (key.startsWith("~share:")) {
-        const actId = key.slice(7).trim();
-        if (!actId) return null;
-        const res = await readView(k, matterToSel(matter));
-        if (!res || res.reached === 0) return null;
-        const a = (res.acts || []).find((x) => x.id === actId);
-        return cmpNum(a ? a.share : 0, op, target);
+        if (res.reached === 0) return null;
+        const actId = key.slice(7).trim(), a = actId && (res.acts || []).find((x) => x.id === actId);
+        return actId ? cmpNum(a ? a.share : 0, op, target) : null;
       }
-
       if (key.startsWith("~near:")) {
-        const actId = key.slice(6).trim();
-        if (!actId) return null;
-        const res = await readView(k, matterToSel(matter));
-        if (!res || !res.asker || !res.asker.pub) return null;
-        const ent = (res.near || []).find((x) => x.act === actId);
-        if (!ent || !ent.of) return null;
-        return cmpNum((ent.n / ent.of) * 100, op, target);
+        if (!res.asker || !res.asker.pub) return null;
+        const actId = key.slice(6).trim(), ent = actId && (res.near || []).find((x) => x.act === actId);
+        return ent && ent.of ? cmpNum((ent.n / ent.of) * 100, op, target) : null;
       }
-
-      if (key === "~reached") {
-        const res = await readView(k, matterToSel(matter));
-        if (!res) return null;
-        return cmpNum(res.reached, op, target);
-      }
-
       return null;
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
-
-  async function forgetView(k, p) {
-    if (L() && L().Like && typeof L().Like.forget === "function") return L().Like.forget(k, p);
-    return { ok: true };
-  }
-
-  async function modelView(k) {
-    if (L() && L().Like && typeof L().Like.info === "function") return L().Like.info(k);
-    return null;
-  }
+  const forgetView = (k, p) => (L() && L().Like && typeof L().Like.forget === "function" ? L().Like.forget(k, p) : Promise.resolve({ ok: true }));
+  const modelView = (k) => (L() && L().Like && typeof L().Like.info === "function" ? L().Like.info(k) : Promise.resolve(null));
 
   function mount(k) {
     const s = st(k);
-    if (k.db && k.db.watch) {
-      s.unwatch.push(k.db.watch(["contact"], async (path, pub, rec) => {
-        if (!s.warm || s.bulkMode) return;
-        const segs = String(path || "").split(SEP);
-        if (segs[0] !== "contact") return;
-        if (segs.length === 6 && segs[2] === s.mePub && segs[3] === (L().TO_SEG || "to") && lc(pub) === s.mePub) {
-          const peerPub = lc(segs[5]);
-          const tags = await k.trust.tagsOf(peerPub).catch(() => []);
-          const info = await k.trust.peerInfo(peerPub).catch(() => null);
-          patchPerson(s, peerPub, (info && info.traceid) || segs[4], tags, Object.assign({}, info, { ts: rec && rec.ts }));
-          return;
-        }
-        if (segs.length === 4 && segs[3] === "vouch" && lc(pub) === lc(segs[2]) && lc(pub) !== s.mePub) {
-          const doc = rec && rec.hash ? await k.blobs.getJSON(rec.hash).catch(() => null) : null;
-          patchVouchDoc(s, lc(pub), segs[1], doc);
-        }
-      }));
-    }
+    // Single contact watcher lives in core/relation.js — listen to its emitted delta events!
     if (k.on) {
+      s.unwatch.push(k.on("relation", (ev) => {
+        if (!s.warm || s.bulkMode || !ev) return;
+        if (ev.t === "peer" && ev.pub) patchPerson(s, ev.pub, ev.tid || "", ev.tags || [], ev.info || null);
+        else if (ev.t === "vouch" && ev.pub) patchVouchDoc(s, ev.pub, ev.tid || "", ev.doc || null);
+        else if (ev.t === "bond") { s.stanceEpoch = -1; s.flowDirty = true; }
+      }));
       k.on("identity", () => { for (const f of s.unwatch) try { f(); } catch {} S.delete(k); });
-      k.on("bond", () => { if (s.warm && !s.bulkMode) { s.stanceEpoch = -1; s.flowDirty = true; } });
+      if (!k._svc || !k._svc.has("relation")) k.on("bond", () => { if (s.warm && !s.bulkMode) { s.stanceEpoch = -1; s.flowDirty = true; } });
     }
 
     k.svc("sense", {
@@ -1170,7 +1077,7 @@
 
   window.LT = Object.assign(window.LT || {}, {
     Sense: {
-      mount, ensureFlow, loadBulk, computeFlow, read: readView, walk: walkView,
+      mount, ensureFlow, loadBulk, computeFlow, read: readView, walk: walkView, buildPath,
       test: testCond, forget: forgetView, model: modelView,
       patchPerson, patchBond, patchVouch, _state: st,
       /** The name this device knows somebody by, or "". */

@@ -1,38 +1,24 @@
-// core/round.js — people settling matters together at any realm level: <path>/.round/<id>.
-// Tallies are always computed by the reader over signatures they count.
-// Nesting security:
-//   (a) Parent tables fix and hash their child seats (`seats` + `seatsHash`), including each
-//       seat's realm, optional chair, and optional fixed voter rollHash. Unseated realms are ignored.
-//   (b) A child `.result` is `counted` only if the reader recomputes it from signed answers (or
-//       verified sub-seats), OR the reader's own anchored key grant accepts that chair's word;
-//       otherwise it is shown as `claimed` and NOT counted.
-//   (c) One voice per seat: two different results signed for one seat are `contradicting`, count
-//       as none, and produce a `core/rule.js` `once` proof.
-// Voters: one person one voice per table; late answers after closing do not count; answers
-// changed before closing count once.
+// core/round.js — round tables built on core/pact.js: every table is a hash-named pact + cases,
+// every answer is a signed pact line through bond.js's signer queue (lane per device, monotonic seq),
+// and every tally, seat, nested table and minute is computed by LT.Pact.decide from the SET of lines.
+// Closing writes a signed summary for people to read; it decides nothing.
+// Recognition uses existing relation tags; decided cases I recognise run their matter's `does` once
+// per device, keeping the lines they were done on as basis for LT.Pact.merge.
 (function __lt_core_round() {
-  const ROUND = ".round";
-  const RESULT = ".result";
-  const ROSTER = ".roster";
-  const ANS = ".r";
-  const ROUND_V = "eus.round/1";
-  const RESULT_V = "eus.round.result/1";
-  const ROSTER_V = "eus.roster/1";
-  const ROSTER_CHUNK_V = "eus.roster.chunk/1";
-  const ROSTER_CHUNK_SIZE = 500;
-  const PUB_RE = /^[0-9a-f]{64}$/;
-  const HASH_RE = /^[0-9a-f]{64}$/;
-  const ID_RE = /^[a-z0-9._-]{1,80}$/i;
+  const ROUND = ".round", RESULT = ".result", ROSTER = ".roster", LINE = ".l", ADD = ".add", LIVE = ".live";
+  const ROUND_V1 = "eus.round/1", ROUND_V2 = "eus.round/2", RESULT_V = "eus.round.result/1";
+  const ROSTER_V = "eus.roster/1", ROSTER_CHUNK_V = "eus.roster.chunk/1", ROSTER_CHUNK_SIZE = 500;
+  const PUB_RE = /^[0-9a-f]{64}$/, HASH_RE = /^[0-9a-f]{64}$/, ID_RE = /^[a-z0-9._-]{1,80}$/i;
   const BAD_SEG = new Set(["__proto__", "constructor", "prototype", ".", ".."]);
   const PASS_MODES = new Set(["each", "half", "two-thirds", "all"]);
-  const QUIET_MODES = new Set(["yes", "no", "none"]);
+  const NON_FOLLOW = new Set(["blocked", "ignored", "service"]);
 
-  const L = () => window.LT;
-  const U = () => L().U;
+  const L = () => window.LT, U = () => L().U, P = () => L().Pact;
   const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
   const lc = (v) => String(v == null ? "" : v).trim().toLowerCase();
   const str = (v, n) => String(v == null ? "" : v).trim().slice(0, n || 200);
   const keyOf = (segs) => segs.join("\n");
+  const pair = (w) => (Array.isArray(w) ? w : [w, 1]);
 
   function toSegs(p) {
     const raw = Array.isArray(p) ? p : String(p == null ? "" : p).split(/[\n/]/);
@@ -40,394 +26,313 @@
     for (const part of raw) {
       const s = String(part == null ? "" : part).trim();
       if (!s) continue;
-      if (BAD_SEG.has(s) || s.includes("\n") || s.includes("/") || s.includes("\0") || s.length > 120) {
-        throw new Error("invalid path segment");
-      }
+      if (BAD_SEG.has(s) || s.includes("\n") || s.includes("/") || s.includes("\0") || s.length > 120) throw new Error("invalid path segment");
       out.push(s);
     }
     return out;
   }
-  function checkUnder(path, root) {
-    return root.length <= path.length && root.every((s, i) => path[i] === s);
-  }
+  const checkUnder = (path, root) => root.length <= path.length && root.every((s, i) => path[i] === s);
   function langText(v, max) {
     if (typeof v === "string") return v.trim().slice(0, max || 200);
     if (v && typeof v === "object" && !Array.isArray(v)) {
-      const out = {};
-      let n = 0;
+      const out = {}; let n = 0;
       for (const [k, val] of Object.entries(v)) {
         if (n >= 12) break;
         if (!/^[a-z]{2}(-[a-z0-9]{2,8})?$/i.test(k) || typeof val !== "string") continue;
-        out[k.toLowerCase()] = val.trim().slice(0, max || 200);
-        n++;
+        out[k.toLowerCase()] = val.trim().slice(0, max || 200); n++;
       }
       if (n) return out;
     }
     return "";
   }
-  async function sha256Canon(v) {
-    return U().hex(await U().sha256(U().utf8(U().canon(v))));
-  }
+  const sha256Canon = async (v) => U().hex(await U().sha256(U().utf8(U().canon(v))));
+  const topicSubjectFor = (rp) => ("round-" + rp.join("-").replace(/[^a-z0-9._-]+/gi, "-").toLowerCase()).slice(0, 60);
+  const plainTitle = (v) => (typeof v === "string" ? v.trim() : (v && typeof v === "object" ? String(v.en || v["zh-tw"] || v["zh-cn"] || Object.values(v)[0] || "").trim() : ""));
+  /** All that a person answers to is in the name, and who opened it: a copy with one word changed is another table. */
+  const roundCoreOf = (d) => ({ pact: d.pact, title: d.title, agenda: d.agenda, rule: d.rule, seatsHash: d.seatsHash || "", chair: lc(d.chair), opens: d.opens || 0, closes: d.closes || 0, up: d.up || null, salt: d.salt || "" });
 
-  // ---- Merkle roster helpers (verifiable electorate for > 500 seats) ------------------------
-  async function rosterLeafHash(pub, weight) {
-    const tag = weight != null && weight !== 1 ? (pub + ":" + weight) : pub;
-    const raw = U().utf8(tag);
-    const buf = new Uint8Array(1 + raw.length);
-    buf[0] = 0x00;
-    buf.set(raw, 1);
-    return U().hex(await U().sha256(buf));
+  // ---- Merkle roster (verifiable electorate for large tables, 100k+ keys) -------------------
+  async function merkleParent(lHex, rHex) {
+    const l = U().unhex(lHex), r = U().unhex(rHex), b = new Uint8Array(1 + l.length + r.length);
+    b[0] = 1; b.set(l, 1); b.set(r, 1 + l.length);
+    return U().hex(await U().sha256(b));
   }
-  async function merkleParent(leftHex, rightHex) {
-    const l = U().unhex(leftHex), r = U().unhex(rightHex);
-    const buf = new Uint8Array(1 + l.length + r.length);
-    buf[0] = 0x01;
-    buf.set(l, 1);
-    buf.set(r, 1 + l.length);
-    return U().hex(await U().sha256(buf));
-  }
-  async function buildMerkleTree(leafHexes) {
-    if (!leafHexes.length) {
-      const empty = U().hex(await U().sha256(new Uint8Array([0x00])));
-      return { root: empty, levels: [[empty]] };
-    }
-    const levels = [leafHexes.slice()];
-    let cur = leafHexes;
+  async function buildMerkleTree(leaves) {
+    if (!leaves.length) { const e = U().hex(await U().sha256(new Uint8Array([0]))); return { root: e, levels: [[e]] }; }
+    const levels = [leaves.slice()]; let cur = leaves;
     while (cur.length > 1) {
-      const next = [];
-      for (let i = 0; i < cur.length; i += 2) {
-        const left = cur[i];
-        const right = i + 1 < cur.length ? cur[i + 1] : left;
-        next.push(await merkleParent(left, right));
-      }
-      levels.push(next);
-      cur = next;
+      const next = new Array(Math.ceil(cur.length / 2));
+      for (let i = 0; i < cur.length; i += 2) next[i >> 1] = await merkleParent(cur[i], i + 1 < cur.length ? cur[i + 1] : cur[i]);
+      levels.push(next); cur = next;
     }
     return { root: cur[0], levels };
   }
-  function extractMerkleProof(levels, index) {
+  function extractMerkleProof(levels, idx) {
     const proof = [];
-    let idx = index;
     for (let lv = 0; lv < levels.length - 1; lv++) {
-      const arr = levels[lv];
-      const isRight = (idx & 1) === 1;
-      const sibIdx = isRight ? idx - 1 : (idx + 1 < arr.length ? idx + 1 : idx);
-      proof.push({ side: isRight ? "L" : "R", hash: arr[sibIdx] });
-      idx = idx >>> 1;
+      const arr = levels[lv], isR = (idx & 1) === 1, sib = isR ? idx - 1 : (idx + 1 < arr.length ? idx + 1 : idx);
+      proof.push({ side: isR ? "L" : "R", hash: arr[sib] }); idx >>>= 1;
     }
     return proof;
   }
-  async function verifyMerkleProof(pub, weight, proof, expectedRoot) {
-    if (!PUB_RE.test(lc(pub)) || !HASH_RE.test(lc(expectedRoot)) || !Array.isArray(proof)) return false;
-    let cur = await rosterLeafHash(lc(pub), weight);
-    for (const step of proof) {
-      if (!step || !HASH_RE.test(lc(step.hash))) return false;
-      cur = step.side === "L" ? await merkleParent(lc(step.hash), cur) : await merkleParent(cur, lc(step.hash));
-    }
-    return cur === lc(expectedRoot);
-  }
 
   function normRule(raw) {
-    const r = obj(raw);
-    let pass = "half";
+    const r = obj(raw); let pass = "half";
     if (typeof r.pass === "string" && PASS_MODES.has(r.pass)) pass = r.pass;
-    else if (r.pass && typeof r.pass === "object" && Number.isFinite(Number(r.pass.n)) && Number(r.pass.n) >= 1) {
-      pass = { n: Math.floor(Number(r.pass.n)) };
-    }
+    else if (r.pass && typeof r.pass === "object" && Number.isFinite(Number(r.pass.n)) && Number(r.pass.n) >= 1) pass = { n: Math.floor(Number(r.pass.n)) };
     const min = {};
-    if (r.min && typeof r.min === "object") {
+    if (typeof r.min === "number" && Number.isFinite(r.min) && r.min >= 0) min.n = Math.floor(r.min);
+    else if (r.min && typeof r.min === "object") {
       if (r.min.n != null && Number.isFinite(Number(r.min.n)) && Number(r.min.n) >= 0) min.n = Math.floor(Number(r.min.n));
       if (r.min.share != null && Number.isFinite(Number(r.min.share))) min.share = Math.max(0, Math.min(1, Number(r.min.share)));
     }
     let by = "person";
     if (r.by === "person" || r.by === "realm") by = r.by;
     else if (typeof r.by === "string" && /^weight:[a-z0-9_.-]{1,40}$/i.test(r.by)) by = r.by;
-    const quiet = QUIET_MODES.has(r.quiet) ? r.quiet : "none";
-    const out = { pass, by, quiet };
-    if (Object.keys(min).length) out.min = min;
-    return out;
+    return Object.keys(min).length ? { pass, by, min } : { pass, by };
   }
-
+  function thresholdFor(rule, totalW) {
+    const r = normRule(rule), tot = Math.max(1, Math.floor(totalW || 1));
+    if (r.pass === "each") return 1;
+    if (r.pass === "two-thirds") return Math.max(1, Math.ceil((tot * 2) / 3));
+    if (r.pass === "all") return tot;
+    if (r.pass && typeof r.pass === "object") return Math.max(1, r.pass.n);
+    return Math.floor(tot / 2) + 1;
+  }
+  function minQuorumFor(rule, totalW) {
+    const r = normRule(rule); if (!r.min) return 0;
+    return Math.max(r.min.n || 0, r.min.share ? Math.ceil(r.min.share * totalW) : 0);
+  }
   function normWho(raw) {
-    const w = obj(raw);
-    const out = {};
+    const w = obj(raw), out = {};
     if (w.tag && str(w.tag, 48)) out.tag = str(w.tag, 48);
     if (w.role && str(w.role, 48)) out.role = str(w.role, 48);
-    if (Array.isArray(w.pubs)) {
-      out.pubs = [...new Set(w.pubs.map(lc).filter((p) => PUB_RE.test(p)))].sort();
-    }
-    if (w.roster) {
-      try { const rs = toSegs(w.roster); if (rs.length >= 2) out.roster = rs; } catch {}
-    }
+    if (Array.isArray(w.pubs)) out.pubs = [...new Set(w.pubs.map(lc).filter((p) => PUB_RE.test(p)))].sort();
+    if (w.roster) { try { const rs = toSegs(w.roster); if (rs.length >= 2) out.roster = rs; } catch {} }
     if (w.root && HASH_RE.test(lc(w.root))) out.root = lc(w.root);
     if (w.n != null && Number.isFinite(Number(w.n)) && Number(w.n) >= 0) out.n = Math.floor(Number(w.n));
     if (w.snapshot === true) out.snapshot = true;
     if (w.weights && typeof w.weights === "object" && !Array.isArray(w.weights)) {
       const wm = {};
-      for (const [k, v] of Object.entries(w.weights)) {
-        const p = lc(k), n = Number(v);
-        if (PUB_RE.test(p) && Number.isFinite(n) && n >= 0) wm[p] = n;
-      }
+      for (const [k, v] of Object.entries(w.weights)) { const p = lc(k), n = Math.floor(Number(v)); if (PUB_RE.test(p) && Number.isSafeInteger(n) && n >= 1) wm[p] = n; }
       if (Object.keys(wm).length) out.weights = wm;
     }
     return out;
   }
-
-  async function normSeat(raw) {
-    const o = obj(raw);
-    const at = toSegs(o.at);
-    if (!at.length) throw new Error("seat requires at path");
-    const id = str(o.id, 64) || at[at.length - 1];
-    if (!ID_RE.test(id)) throw new Error("invalid seat id");
-    const seat = { id, at };
-    if (o.round) seat.round = toSegs(o.round);
-    if (o.chair && PUB_RE.test(lc(o.chair))) seat.chair = lc(o.chair);
-    if (Array.isArray(o.roll) && o.roll.length) {
-      const roll = [...new Set(o.roll.map(lc).filter((p) => PUB_RE.test(p)))].sort();
-      seat.roll = roll;
-      seat.rollHash = await sha256Canon(roll);
-    } else if (o.rollHash && HASH_RE.test(lc(o.rollHash))) {
-      seat.rollHash = lc(o.rollHash);
-    }
-    return seat;
-  }
-
-  async function normSeats(list) {
-    if (!Array.isArray(list) || !list.length) return { seats: [], seatsHash: "" };
-    const seen = new Set();
-    const out = [];
-    for (const raw of list) {
-      const s = await normSeat(raw);
-      const k = keyOf(s.at);
-      if (seen.has(k)) throw new Error("duplicate seat realm: /" + s.at.join("/"));
-      seen.add(k);
-      out.push(s);
-    }
-    out.sort((a, b) => keyOf(a.at).localeCompare(keyOf(b.at)));
-    return { seats: out, seatsHash: await sha256Canon(out) };
-  }
-
   function parseRoundPath(pathStr) {
     const segs = String(pathStr || "").split("\n").filter(Boolean);
     const ri = segs.indexOf(ROUND);
     if (ri < 1 || ri + 1 >= segs.length) return null;
-    const at = segs.slice(0, ri);
-    const id = segs[ri + 1];
+    const at = segs.slice(0, ri), id = segs[ri + 1];
     if (!ID_RE.test(id)) return null;
-    if (segs.length === ri + 2) return { type: "round", at, id, path: segs };
-    if (segs.length === ri + 3 && segs[ri + 2] === RESULT) {
-      return { type: "result", at, id, roundPath: segs.slice(0, ri + 2), path: segs };
+    const roundPath = segs.slice(0, ri + 2);
+    if (segs.length === ri + 2) return { type: "round", at, id, path: segs, roundPath };
+    if (segs.length === ri + 3 && segs[ri + 2] === RESULT) return { type: "result", at, id, path: segs, roundPath };
+    if (segs.length === ri + 3 && segs[ri + 2] === LIVE) return { type: "live", at, id, path: segs, roundPath };
+    if (segs.length === ri + 4 && segs[ri + 2] === ADD) return { type: "add", at, id, path: segs, roundPath };
+    if (segs.length === ri + 5 && segs[ri + 2] === LINE && HASH_RE.test(segs[ri + 3]) && HASH_RE.test(segs[ri + 4])) {
+      return { type: "line", at, id, caseId: segs[ri + 3], lineHash: segs[ri + 4], path: segs, roundPath };
     }
     return null;
   }
-
-  function topicSubjectFor(roundPath) {
-    return ("round-" + roundPath.join("-").replace(/[^a-z0-9._-]+/gi, "-").toLowerCase()).slice(0, 60);
-  }
-  function plainTitle(v) {
-    if (typeof v === "string") return v.trim();
-    if (v && typeof v === "object") return String(v.en || v["zh-tw"] || v["zh-cn"] || Object.values(v)[0] || "").trim();
-    return "";
-  }
-
-  function roundState(doc, hasResult, now) {
+  function roundState(doc, hasResult, liveRoom, now) {
     if (hasResult) return "done";
     if (doc.opens && now < doc.opens) return "soon";
     if (doc.closes && now > doc.closes) return "done";
-    if (doc.live) return "live";
+    if (liveRoom || doc.live) return "live";
     return "open";
   }
 
-  function seatRuleRealm(at) {
-    return ("round/" + at.join("/").replace(/[^a-z0-9/_-]/gi, "_")).slice(0, 150);
-  }
-
-  async function signResultLine(k, at, seatKey, resultHash) {
-    const Rule = L().Rule;
-    if (!Rule || !Rule.linePayload) return null;
-    const lane = (await sha256Canon(seatKey)).slice(0, 16);
-    const line = { v: 1, by: k.id.pubHex, realm: seatRuleRealm(at), lane, seq: 1, body: { hash: resultHash } };
-    line.sig = U().hex(await k.id.sign(Rule.linePayload(line)));
-    return line;
-  }
-
-  async function buildOnceProof(lineA, lineB) {
-    const Rule = L().Rule;
-    if (!Rule || !lineA || !lineB) return null;
-    if (!Rule.lineShapeOk(lineA) || !Rule.lineShapeOk(lineB)) return null;
-    const chk = Rule.evalCheck(Rule.SHIPPED_RULE, 0, [lineA, lineB]);
-    if (!chk || !chk.violated) return null;
-    return Rule.buildProof({
-      rulePath: Rule.SHIPPED_PATH,
-      ruleBody: Rule.SHIPPED_RULE,
-      check: 0,
-      lines: [lineA, lineB],
-    }).catch(() => null);
-  }
-
-  // ---- deterministic rule evaluation --------------------------------------------------------
-  function evaluateRule(rule, tallyFor, got, of, closed) {
-    const r = normRule(rule);
-    const missing = Math.max(0, of - got);
-    const effective = Object.assign({}, tallyFor);
-    let effGot = got;
-
-    if (closed && missing > 0 && (r.quiet === "yes" || r.quiet === "no")) {
-      effective[r.quiet] = (effective[r.quiet] || 0) + missing;
-      effGot += missing;
-    }
-
-    if (r.pass === "each") {
-      return { for: effective, got, of, missing, threshold: 1, need: got > 0 ? 0 : 1, quorumMet: got > 0, passed: got > 0 ? "each" : null };
-    }
-
-    let quorumMet = true;
-    if (r.min) {
-      if (r.min.n != null && effGot < r.min.n) quorumMet = false;
-      if (r.min.share != null && (of <= 0 || effGot / of < r.min.share)) quorumMet = false;
-    }
-
-    const denom = of > 0 ? of : effGot;
-    let threshold = 1;
-    if (r.pass === "half") threshold = Math.floor(denom / 2) + 1;
-    else if (r.pass === "two-thirds") threshold = Math.ceil((denom * 2) / 3);
-    else if (r.pass === "all") threshold = Math.max(1, denom);
-    else if (r.pass && typeof r.pass === "object") threshold = Math.max(1, r.pass.n);
-
-    let bestAct = null, bestVal = 0, tie = false;
-    for (const [act, count] of Object.entries(effective)) {
-      if (count > bestVal) { bestVal = count; bestAct = act; tie = false; }
-      else if (count === bestVal && count > 0) tie = true;
-    }
-    const passed = quorumMet && !tie && bestAct !== null && bestVal >= threshold ? bestAct : null;
-    const need = passed ? 0 : Math.max(0, threshold - bestVal);
-    return { for: effective, got, of, missing, threshold, need, quorumMet, passed };
-  }
-
-  // ---- per-kernel state & index -------------------------------------------------------------
+  // ---- per-kernel state ---------------------------------------------------------------------
   const S = new WeakMap();
   function st(k) {
     let s = S.get(k);
     if (!s) {
       s = {
-        rounds: new Map(),      // roundPathKey -> { path, at, id, doc, author }
-        results: new Map(),     // roundPathKey -> { doc, pub, ts, hash }
-        allResults: new Map(),  // roundPathKey -> Map<hash, { doc, pub, ts, hash }> (detects contradictions!)
-        rosterCache: new Map(), // rosterPathKey|root -> { pubs, weights, levels, root, n }
-        loaded: false,
-        ready: null,
+        rounds: new Map(),      // roundKey -> { path, at, id, doc, author, readOnly }
+        pacts: new Map(),       // pactId -> pact
+        byPact: new Map(),      // pactId -> Set<roundKey>
+        linesByCase: new Map(), // caseId -> Map<lineHash, line>
+        linesByLane: new Map(), // (pub+lane) -> Map<lineHash, line>
+        extraAgenda: new Map(), // roundKey -> Map<matterKey, segs>
+        liveRoom: new Map(),    // roundKey -> room
+        results: new Map(),     // roundKey -> { doc, pub, ts, hash }
+        rosterCache: new Map(), // rosterKey|root -> { pubs, weightMap, levels, root, n, totalWeight }
+        summaryCache: new Map(),// roundKey -> { items, done, here, of, kids }
+        done: new Map(),        // caseId -> { caseId, pactId, roundPath, matterPath, out, op, basis, ts }
+        running: new Set(),     // in-flight caseIds for carry-out once guard
+        recognise: null,        // saved recognition rules array
+        localLane: "", localSeq: 0, localSignQ: Promise.resolve(),
+        loaded: false, ready: null,
       };
       S.set(k, s);
     }
     return s;
   }
+  const emitRound = (k, ev) => { if (k.emit) k.emit("round", ev); };
 
-  function emitRound(k, ev) { if (k.emit) k.emit("round", ev); }
+  // Sign a pact line via bond.js's signer queue (same lane-per-device, monotonic seq, backup-safe).
+  function signPactLine(k, body, persistFn) {
+    if (L().Bond && typeof L().Bond.signOwnLine === "function") {
+      return L().Bond.signOwnLine(k, P().REALM, body, persistFn);
+    }
+    const s = st(k);
+    const run = s.localSignQ.then(async () => {
+      if (!s.localLane) {
+        const b = new Uint8Array(12);
+        if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(b);
+        else for (let i = 0; i < 12; i++) b[i] = Math.floor(Math.random() * 256);
+        s.localLane = U().hex(b);
+      }
+      const seq = ++s.localSeq;
+      const draft = { v: 1, by: k.id.pubHex, realm: P().REALM, lane: s.localLane, seq, body: JSON.parse(JSON.stringify(body)) };
+      const line = Object.assign(draft, { sig: U().hex(await k.id.sign(L().Rule.linePayload(draft))) });
+      if (persistFn) await persistFn(line);
+      return line;
+    });
+    s.localSignQ = run.catch(() => {});
+    return run;
+  }
+
+  function agendaOf(s, entry) {
+    const out = [], seen = new Set();
+    for (const raw of (entry.doc.agenda || [])) { const sg = toSegs(raw), mk = keyOf(sg); if (!seen.has(mk)) { seen.add(mk); out.push(sg); } }
+    const ex = s.extraAgenda.get(keyOf(entry.path));
+    if (ex) for (const [mk, sg] of ex) if (!seen.has(mk)) { seen.add(mk); out.push(sg); }
+    return out;
+  }
+  function registerPact(s, pactId, pact, rk) {
+    if (!pactId || !pact) return;
+    s.pacts.set(pactId, pact);
+    if (rk) { let set = s.byPact.get(pactId); if (!set) { set = new Set(); s.byPact.set(pactId, set); } set.add(rk); }
+  }
+  function invalidateByPact(s, pactId) {
+    const set = s.byPact.get(pactId);
+    if (set) for (const rk of set) s.summaryCache.delete(rk);
+    for (const [rk, e] of s.rounds) {
+      if (e.doc.seats && e.doc.seats.some((stSeat) => stSeat.pactId === pactId)) s.summaryCache.delete(rk);
+    }
+  }
 
   async function ingestRoundClaim(k, pathStr, pub, rec) {
-    const s = st(k);
-    const parsed = parseRoundPath(pathStr);
-    if (!parsed) return;
-    if (!rec || !rec.hash) {
-      if (parsed.type === "round") s.rounds.delete(keyOf(parsed.path));
-      else if (parsed.type === "result") s.results.delete(keyOf(parsed.roundPath));
-      return;
-    }
+    const s = st(k), parsed = parseRoundPath(pathStr);
+    if (!parsed || !rec || !rec.hash) return;
     const doc = await k.blobs.getJSON(rec.hash).catch(() => null);
     if (!doc || typeof doc !== "object") return;
-    const signer = lc(pub);
-    if (parsed.type === "round" && doc.v === ROUND_V) {
-      const rk = keyOf(parsed.path);
-      s.rounds.set(rk, { path: parsed.path, at: parsed.at, id: parsed.id, doc, author: signer });
-      emitRound(k, { t: "update", path: parsed.path, at: parsed.at });
-    } else if (parsed.type === "result" && doc.v === RESULT_V) {
-      const rk = keyOf(parsed.roundPath);
-      const entry = { doc, pub: signer, ts: rec.ts || Date.now(), hash: rec.hash };
-      let byHash = s.allResults.get(rk);
-      if (!byHash) { byHash = new Map(); s.allResults.set(rk, byHash); }
-      byHash.set(rec.hash, entry);
-      const prev = s.results.get(rk);
+    const rk = keyOf(parsed.roundPath), signer = lc(pub);
+
+    if (parsed.type === "round") {
+      if (doc.v === ROUND_V2 && doc.pact && HASH_RE.test(doc.pactId || "")) {
+        if (P().shape(doc.pact) !== "") return;
+        if ((await sha256Canon(doc.pact)) !== doc.pactId) return;
+        if (lc(doc.chair) !== signer || (await sha256Canon(roundCoreOf(doc))) !== parsed.id) return;
+        if (!s.rounds.has(rk) || s.rounds.get(rk).readOnly) {
+          s.rounds.set(rk, { path: parsed.path, at: parsed.at, id: parsed.id, doc, author: signer, readOnly: false });
+          registerPact(s, doc.pactId, doc.pact, rk);
+          for (const seat of (doc.seats || [])) if (seat.pactId && seat.pact) registerPact(s, seat.pactId, seat.pact);
+          s.summaryCache.delete(rk);
+          emitRound(k, { t: "update", path: parsed.path, at: parsed.at });
+          maybeCarryOutRound(k, s.rounds.get(rk)).catch(() => {});
+        }
+      } else if (doc.v === ROUND_V1 && !s.rounds.has(rk)) {
+        // Old v1 rounds already stored open read-only.
+        s.rounds.set(rk, { path: parsed.path, at: parsed.at, id: parsed.id, doc, author: signer, readOnly: true });
+        s.summaryCache.delete(rk);
+      }
+      return;
+    }
+    if (parsed.type === "line") {
+      const h = await P().valid(doc);
+      if (!h || h !== parsed.lineHash || doc.body.of !== parsed.caseId) return;
+      let cm = s.linesByCase.get(parsed.caseId); if (!cm) { cm = new Map(); s.linesByCase.set(parsed.caseId, cm); }
+      if (cm.has(h)) return;
+      cm.set(h, doc);
+      const lk = doc.by + doc.lane;
+      let lm = s.linesByLane.get(lk); if (!lm) { lm = new Map(); s.linesByLane.set(lk, lm); }
+      lm.set(h, doc);
+      invalidateByPact(s, doc.body.pact);
+      s.summaryCache.delete(rk);
+      emitRound(k, { t: "vote", path: parsed.roundPath, at: parsed.at });
+      const entry = s.rounds.get(rk);
+      if (entry && !entry.readOnly) maybeCarryOutRound(k, entry, parsed.caseId).catch(() => {});
+      return;
+    }
+    if (parsed.type === "add" && doc.v === "eus.round.add/1" && Array.isArray(doc.matter)) {
+      const sg = toSegs(doc.matter);
+      let ex = s.extraAgenda.get(rk); if (!ex) { ex = new Map(); s.extraAgenda.set(rk, ex); }
+      ex.set(keyOf(sg), sg); s.summaryCache.delete(rk);
+      return;
+    }
+    if (parsed.type === "live" && doc.v === "eus.round.live/1" && doc.room) {
+      s.liveRoom.set(rk, str(doc.room, 80)); s.summaryCache.delete(rk);
+      return;
+    }
+    if (parsed.type === "result" && doc.v === RESULT_V) {
+      const prev = s.results.get(rk), entry = { doc, pub: signer, ts: rec.ts || Date.now(), hash: rec.hash };
       if (!prev || entry.ts >= prev.ts) s.results.set(rk, entry);
+      s.summaryCache.delete(rk);
       emitRound(k, { t: "close", path: parsed.roundPath, at: parsed.at });
     }
   }
 
   async function loadAll(k) {
-    const s = st(k);
-    const items = [];
+    const s = st(k), items = [];
     await k.ledger.each("", (c) => {
       if (!c.hash || !c.path || !c.path.includes("\n" + ROUND + "\n")) return;
-      const parsed = parseRoundPath(c.path);
-      if (parsed) items.push({ parsed, c });
+      if (parseRoundPath(c.path)) items.push(c);
     });
-    for (const { c } of items) await ingestRoundClaim(k, c.path, c.pub, c);
+    for (const c of items) await ingestRoundClaim(k, c.path, c.pub, c);
+    // Load locally stored carry-out records & recognition rules
+    if (k.local && typeof k.local.each === "function") {
+      await k.local.each(["round", "done"], (rec) => { if (rec && rec.caseId) s.done.set(rec.caseId, rec); }).catch(() => {});
+    }
+    if (k.local && typeof k.local.get === "function") {
+      const rules = await k.local.get(["round", "recognise"]).catch(() => null);
+      if (Array.isArray(rules)) s.recognise = rules;
+    }
     s.loaded = true;
   }
 
-  // ---- verifiable signed roster (Merkle root + chunks) --------------------------------------
+  // ---- Merkle roster creation, verification, and O(1) lookup --------------------------------
   async function createRoster(k, p) {
-    const o = obj(p);
-    const at = toSegs(o.at);
+    const o = obj(p), at = toSegs(o.at);
     if (!at.length) throw new Error("round.roster requires at path");
-    const tag = o.tag ? str(o.tag, 48) : "";
-    const weights = {};
+    const tag = o.tag ? str(o.tag, 48) : "", weights = {};
     if (o.weights && typeof o.weights === "object" && !Array.isArray(o.weights)) {
-      for (const [pub, w] of Object.entries(o.weights)) {
-        const lp = lc(pub), n = Number(w);
-        if (PUB_RE.test(lp) && Number.isFinite(n) && n >= 0) weights[lp] = n;
-      }
+      for (const [pub, w] of Object.entries(o.weights)) { const lp = lc(pub), n = Math.floor(Number(w)); if (PUB_RE.test(lp) && Number.isSafeInteger(n) && n >= 1) weights[lp] = n; }
     }
     const set = new Set();
     if (Array.isArray(o.pubs) && o.pubs.length) {
       for (const x of o.pubs) { const lp = lc(x); if (PUB_RE.test(lp)) set.add(lp); }
     } else if (tag) {
-      if (k.trust && typeof k.trust.tagMembers === "function") {
-        for (const pub of await k.trust.tagMembers(tag).catch(() => [])) {
-          const lp = lc(pub); if (PUB_RE.test(lp)) set.add(lp);
-        }
-      } else {
-        const dir = await k.trust.directory().catch(() => ({ people: [] }));
-        for (const row of dir.people || []) if ((row.tags || []).includes(tag)) set.add(lc(row.pub));
-      }
+      const list = k.trust && typeof k.trust.tagMembers === "function"
+        ? await k.trust.tagMembers(tag).catch(() => [])
+        : ((await k.trust.directory().catch(() => ({ people: [] }))).people || []).filter((r) => (r.tags || []).includes(tag)).map((r) => r.pub);
+      for (const pub of list) { const lp = lc(pub); if (PUB_RE.test(lp)) set.add(lp); }
       if (o.includeSelf !== false && k.id && PUB_RE.test(k.id.pubHex)) set.add(lc(k.id.pubHex));
-    } else {
-      throw new Error("round.roster requires tag or pubs");
-    }
-    const pubs = [...set].sort();
-    const hasWeights = Object.keys(weights).length > 0;
-    const leaves = [];
+    } else throw new Error("round.roster requires tag or pubs");
+    const pubs = [...set].sort(), hasW = Object.keys(weights).length > 0, weightMap = new Map(), leaves = new Array(pubs.length);
+    let totalWeight = 0;
     for (let i = 0; i < pubs.length; i++) {
-      leaves.push(await rosterLeafHash(pubs[i], hasWeights ? (weights[pubs[i]] != null ? weights[pubs[i]] : 1) : 1));
+      const w = hasW && weights[pubs[i]] != null ? weights[pubs[i]] : 1;
+      weightMap.set(pubs[i], w); totalWeight += w;
+      leaves[i] = await P().leafHash(pubs[i], w);
     }
     const { root, levels } = await buildMerkleTree(leaves);
     const id = str(o.id, 64) || (root.slice(0, 16) + "-" + String(U().tick()).slice(-6));
     if (!ID_RE.test(id)) throw new Error("invalid roster id");
-    const rosterPath = [...at, ROSTER, id];
-    const chunkHashes = [];
+    const rosterPath = [...at, ROSTER, id], chunkHashes = [];
     for (let ci = 0, off = 0; off < pubs.length; ci++, off += ROSTER_CHUNK_SIZE) {
-      const slice = pubs.slice(off, off + ROSTER_CHUNK_SIZE);
-      const chunkDoc = { v: ROSTER_CHUNK_V, i: ci, pubs: slice };
-      if (hasWeights) {
-        const cw = {};
-        for (const pb of slice) if (weights[pb] != null) cw[pb] = weights[pb];
-        if (Object.keys(cw).length) chunkDoc.weights = cw;
-      }
+      const slice = pubs.slice(off, off + ROSTER_CHUNK_SIZE), chunkDoc = { v: ROSTER_CHUNK_V, i: ci, pubs: slice };
+      if (hasW) { const cw = {}; for (const pb of slice) if (weights[pb] != null) cw[pb] = weights[pb]; if (Object.keys(cw).length) chunkDoc.weights = cw; }
       chunkHashes.push(await sha256Canon(chunkDoc));
       await k.db.writeJSON([...rosterPath, "c", String(ci)], chunkDoc);
     }
-    const header = {
-      v: ROSTER_V,
-      root,
-      n: pubs.length,
-      chunkSize: ROSTER_CHUNK_SIZE,
-      chunks: chunkHashes,
-      author: k.id.pubHex,
-      ts: Date.now(),
-    };
+    const header = { v: ROSTER_V, root, n: pubs.length, totalWeight, chunkSize: ROSTER_CHUNK_SIZE, chunks: chunkHashes, author: k.id.pubHex, ts: Date.now() };
     if (tag) header.tag = tag;
     await k.db.writeJSON(rosterPath, header);
-    st(k).rosterCache.set(keyOf(rosterPath) + "|" + root, { pubs, weights, levels, root, n: pubs.length, header });
-    return { path: rosterPath, root, n: pubs.length, chunks: chunkHashes.length, tag: tag || null };
+    st(k).rosterCache.set(keyOf(rosterPath) + "|" + root, { pubs, weights, weightMap, levels, root, n: pubs.length, totalWeight, header });
+    return { path: rosterPath, root, n: pubs.length, totalWeight, chunks: chunkHashes.length, tag: tag || null };
   }
 
   async function readRosterJson(k, segs) {
@@ -436,486 +341,374 @@
     const claims = await k.ledger.at(segs).catch(() => []);
     let best = null;
     for (const c of claims) if (c && c.hash && (!best || c.ts >= best.ts)) best = c;
-    if (!best) return null;
-    return k.blobs.getJSON(best.hash).catch(() => null);
+    return best ? k.blobs.getJSON(best.hash).catch(() => null) : null;
   }
 
   async function loadVerifiedRoster(k, rosterPath, expectedRoot) {
-    const segs = toSegs(rosterPath);
-    const wantRoot = lc(expectedRoot);
-    const cacheKey = keyOf(segs) + "|" + wantRoot;
-    const s = st(k);
-    if (s.rosterCache.has(cacheKey)) return s.rosterCache.get(cacheKey);
+    const segs = toSegs(rosterPath), wantRoot = lc(expectedRoot), ck = keyOf(segs) + "|" + wantRoot, s = st(k);
     const header = await readRosterJson(k, segs);
     if (!header || header.v !== ROSTER_V || !HASH_RE.test(lc(header.root)) || !Array.isArray(header.chunks)) return null;
     if (wantRoot && lc(header.root) !== wantRoot) return null;
-    const pubs = [];
-    const weights = {};
-    let hasWeights = false;
+    // Fast-verify chunks against cached or fresh chunks (catches local chunk tampering immediately!)
+    const cached = s.rosterCache.get(ck);
+    if (cached) {
+      let clean = true;
+      for (let ci = 0; ci < header.chunks.length; ci++) {
+        const ch = await readRosterJson(k, [...segs, "c", String(ci)]);
+        if (!ch || (await sha256Canon(ch)) !== header.chunks[ci]) { clean = false; break; }
+      }
+      if (clean) return cached;
+      s.rosterCache.delete(ck);
+      return null;
+    }
+    const pubs = [], weights = {}, weightMap = new Map(); let hasW = false, totalWeight = 0;
     for (let ci = 0; ci < header.chunks.length; ci++) {
       const ch = await readRosterJson(k, [...segs, "c", String(ci)]);
       if (!ch || ch.v !== ROSTER_CHUNK_V || ch.i !== ci || !Array.isArray(ch.pubs)) return null;
-      const chHash = await sha256Canon(ch);
-      if (chHash !== header.chunks[ci]) return null; // tampered chunk!
-      for (const pb of ch.pubs) {
-        const lp = lc(pb);
-        if (!PUB_RE.test(lp)) return null;
-        pubs.push(lp);
-      }
+      if ((await sha256Canon(ch)) !== header.chunks[ci]) return null;
+      for (const pb of ch.pubs) { const lp = lc(pb); if (!PUB_RE.test(lp)) return null; pubs.push(lp); }
       if (ch.weights && typeof ch.weights === "object") {
-        hasWeights = true;
-        for (const [pb, w] of Object.entries(ch.weights)) {
-          const lp = lc(pb), n = Number(w);
-          if (PUB_RE.test(lp) && Number.isFinite(n) && n >= 0) weights[lp] = n;
-        }
+        hasW = true;
+        for (const [pb, w] of Object.entries(ch.weights)) { const lp = lc(pb), n = Math.floor(Number(w)); if (PUB_RE.test(lp) && Number.isSafeInteger(n) && n >= 1) weights[lp] = n; }
       }
     }
     if (pubs.length !== Number(header.n)) return null;
-    // Verify sorted & unique, then recompute Merkle root
     for (let i = 1; i < pubs.length; i++) if (pubs[i] <= pubs[i - 1]) return null;
-    const leaves = [];
+    const leaves = new Array(pubs.length);
     for (let i = 0; i < pubs.length; i++) {
-      leaves.push(await rosterLeafHash(pubs[i], hasWeights ? (weights[pubs[i]] != null ? weights[pubs[i]] : 1) : 1));
+      const w = hasW && weights[pubs[i]] != null ? weights[pubs[i]] : 1;
+      weightMap.set(pubs[i], w); totalWeight += w;
+      leaves[i] = await P().leafHash(pubs[i], w);
     }
     const { root, levels } = await buildMerkleTree(leaves);
-    if (root !== lc(header.root)) return null; // Merkle root mismatch!
-    const verified = { pubs, weights, levels, root, n: pubs.length, header };
-    s.rosterCache.set(cacheKey, verified);
+    if (root !== lc(header.root)) return null;
+    const verified = { pubs, weights, weightMap, levels, root, n: pubs.length, totalWeight, header };
+    s.rosterCache.set(ck, verified);
     return verified;
   }
 
   async function rosterProof(k, p) {
-    const o = obj(p);
-    const pub = lc(o.pub || "");
+    const o = obj(p), pub = lc(o.pub || "");
     if (!PUB_RE.test(pub)) throw new Error("round.proof requires 64-hex pub");
-    let rosterPath = o.roster ? toSegs(o.roster) : null;
-    let expectedRoot = o.root ? lc(o.root) : "";
+    let rosterPath = o.roster ? toSegs(o.roster) : null, expectedRoot = o.root ? lc(o.root) : "";
     if (!rosterPath && o.path) {
-      const segs = toSegs(o.path);
-      const entry = st(k).rounds.get(keyOf(segs));
-      const doc = entry ? entry.doc : await k.db.resolveJSON(segs).catch(() => null);
-      if (doc && doc.v === ROUND_V && doc.who && doc.who.roster) {
-        rosterPath = toSegs(doc.who.roster);
-        expectedRoot = lc(doc.who.root || "");
-      } else {
-        rosterPath = segs;
-      }
+      const segs = toSegs(o.path), e = st(k).rounds.get(keyOf(segs));
+      const d = e ? e.doc : await k.db.resolveJSON(segs).catch(() => null);
+      if (d && d.roster) { rosterPath = toSegs(d.roster); expectedRoot = lc(d.rosterRoot || (d.pact && d.pact.roster) || ""); }
+      else if (d && d.who && d.who.roster) { rosterPath = toSegs(d.who.roster); expectedRoot = lc(d.who.root || ""); }
+      else rosterPath = segs;
     }
     if (!rosterPath) throw new Error("round.proof requires path or roster");
-    const verified = await loadVerifiedRoster(k, rosterPath, expectedRoot);
-    if (!verified) return { ok: false, reason: "roster unavailable or invalid" };
-    // Binary search in sorted pubs
-    let lo = 0, hi = verified.pubs.length - 1, idx = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const cur = verified.pubs[mid];
-      if (cur === pub) { idx = mid; break; }
-      if (cur < pub) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    if (idx < 0) return { ok: false, pub, root: verified.root, n: verified.n, reason: "not in roster" };
-    const weight = verified.weights[pub] != null ? verified.weights[pub] : 1;
-    const leaf = verified.levels[0][idx];
-    const proof = extractMerkleProof(verified.levels, idx);
-    return { ok: true, pub, weight, index: idx, leaf, proof, root: verified.root, n: verified.n };
+    const v = await loadVerifiedRoster(k, rosterPath, expectedRoot);
+    if (!v) return { ok: false, reason: "roster unavailable or invalid" };
+    let lo = 0, hi = v.pubs.length - 1, idx = -1;
+    while (lo <= hi) { const mid = (lo + hi) >>> 1; if (v.pubs[mid] === pub) { idx = mid; break; } if (v.pubs[mid] < pub) lo = mid + 1; else hi = mid - 1; }
+    if (idx < 0) return { ok: false, pub, root: v.root, n: v.n, reason: "not in roster" };
+    const weight = v.weightMap.get(pub) || 1;
+    return { ok: true, pub, weight, index: idx, leaf: v.levels[0][idx], proof: extractMerkleProof(v.levels, idx), root: v.root, n: v.n };
   }
-
   async function verifyProofApi(p) {
-    const o = obj(p);
-    const ok = await verifyMerkleProof(o.pub, o.weight != null ? Number(o.weight) : 1, o.proof, o.root);
-    return { ok, pub: lc(o.pub || ""), root: lc(o.root || "") };
+    const o = obj(p), pub = lc(o.pub || ""), root = lc(o.root || ""), w = o.weight != null ? Number(o.weight) : 1;
+    return { ok: await P().merkleOk(root, pub, w, o.proof), pub, root };
   }
 
-  // ---- eligible voters & strict single-person cutoff-enforced answer reader -----------------
-  async function resolveEligible(k, doc) {
-    const who = normWho(doc.who);
-    const rolesMap = k._svc && k._svc.has("key") ? await k.call("key.roles").catch(() => ({})) : {};
-    if (who.roster && who.root) {
-      const verified = await loadVerifiedRoster(k, who.roster, who.root);
-      if (!verified) return []; // Tampered or missing verifiable roster -> never silently fall back to local contacts!
-      const out = new Array(verified.pubs.length);
-      for (let i = 0; i < verified.pubs.length; i++) {
-        const pub = verified.pubs[i];
-        const roles = rolesMap[pub] || [];
-        let role = "";
-        if (pub === lc(doc.chair)) role = "chair";
-        else if (roles.includes("chair")) role = "chair";
-        else if (roles.includes("clerk")) role = "clerk";
-        else if (roles.length) role = roles[0];
-        const w = verified.weights[pub] != null ? verified.weights[pub] : (who.weights && who.weights[pub] != null ? who.weights[pub] : 1);
-        out[i] = { pub, name: pub === k.id.pubHex ? k.id.traceid : pub.slice(0, 8), role, weight: w };
-      }
+  // ---- Recognition (relation tags + default: signed, sit at, or follow place's owner) -------
+  function normRecRules(list) {
+    if (!Array.isArray(list)) return [];
+    return list.slice(0, 64).map((raw) => {
+      const r = obj(raw), out = {};
+      if (r.id) out.id = str(r.id, 64);
+      if (r.tag) out.tag = str(r.tag, 48);
+      if (r.about) { try { out.about = toSegs(r.about); } catch {} }
+      if (r.pactId && HASH_RE.test(lc(r.pactId))) out.pactId = lc(r.pactId);
+      if (r.deny === true) out.deny = true;
       return out;
-    }
-    const set = new Set();
-    if (Array.isArray(who.pubs) && who.pubs.length) {
-      for (const p of who.pubs) set.add(p);
-    } else if (who.role) {
-      for (const [pub, roles] of Object.entries(rolesMap || {})) {
-        if (Array.isArray(roles) && roles.includes(who.role)) set.add(lc(pub));
-      }
-      if (doc.chair && PUB_RE.test(lc(doc.chair))) set.add(lc(doc.chair));
-    } else if (who.tag) {
-      const dir = await k.trust.directory().catch(() => ({ people: [] }));
-      for (const p of dir.people || []) if ((p.tags || []).includes(who.tag)) set.add(lc(p.pub));
-      set.add(k.id.pubHex);
-    } else {
-      const dir = await k.trust.directory().catch(() => ({ people: [] }));
-      for (const p of dir.people || []) set.add(lc(p.pub));
-      set.add(k.id.pubHex);
-    }
-    const list = [...set].sort();
-    const out = [];
-    for (const pub of list) {
-      const roles = rolesMap[pub] || [];
-      let role = "";
-      if (pub === lc(doc.chair)) role = "chair";
-      else if (roles.includes("chair")) role = "chair";
-      else if (roles.includes("clerk")) role = "clerk";
-      else if (roles.length) role = roles[0];
-      const info = pub === k.id.pubHex ? { traceid: k.id.traceid } : await k.trust.peerInfo(pub).catch(() => ({}));
-      out.push({ pub, name: info.traceid || pub.slice(0, 8), role, weight: (who.weights && who.weights[pub] != null) ? who.weights[pub] : 1 });
-    }
-    return out;
+    }).filter((r) => r.tag || r.pactId);
   }
-
-  /**
-   * Read ONLY valid signer-bound answers `<matterPath>/.r/<pub>` up to `cutoffTs` (strict).
-   * - One person, one voice per table.
-   * - Answers signed AFTER closing (`ts > cutoffTs`) are ignored.
-   * - Answers changed BEFORE closing keep only the latest valid vote (counted once).
-   */
-  async function readMatterAnswers(k, matterPath, cutoffTs, eligMap) {
-    const base = [...matterPath, ANS];
-    const latestByPub = new Map();
-    // Single prefix pass: O(N) and ignores non-eligible pubs before any blob read (blocks fake-voter DoS!).
-    await k.ledger.each(base, (c) => {
-      const segs = String(c.path || "").split("\n");
-      if (segs.length !== base.length + 1) return;
-      const p = lc(segs[base.length]);
-      if (!PUB_RE.test(p) || lc(c.pub) !== p) return;
-      if (eligMap && !eligMap.has(p)) return;
-      if (cutoffTs && c.ts > cutoffTs) return;
-      const prev = latestByPub.get(p);
-      if (!prev || c.ts > prev.ts) latestByPub.set(p, c);
-    });
-    const out = new Map();
-    for (const [p, latest] of latestByPub.entries()) {
-      if (!latest.hash) continue;
-      const doc = await k.blobs.getJSON(latest.hash).catch(() => null);
-      if (!doc || typeof doc !== "object" || !doc.act || doc.undone) continue;
-      const ansTs = Number(doc.ts) || latest.ts || 0;
-      if (cutoffTs && ansTs > cutoffTs) continue;
-      out.set(p, { pub: p, act: String(doc.act), args: doc.args || {}, note: String(doc.note || ""), ts: ansTs });
+  async function getRecRules(k) {
+    const s = st(k);
+    if (s.recognise) return s.recognise;
+    const saved = k.local ? await k.local.get(["round", "recognise"]).catch(() => null) : null;
+    s.recognise = Array.isArray(saved) ? normRecRules(saved) : [];
+    return s.recognise;
+  }
+  async function saveRecRules(k, rules) {
+    const clean = normRecRules(rules);
+    st(k).recognise = clean;
+    if (k.local) await k.local.set(["round", "recognise"], clean).catch(() => {});
+    if (k.trust && typeof k.trust.activityHome === "function" && k.db) {
+      await k.db.writeJSON([...k.trust.activityHome(), "recognise"], { v: "eus.recognise/1", rules: clean, ts: Date.now() }).catch(() => {});
     }
-    return out;
+    return clean;
   }
-
-  async function isAnchoredChair(k, pub, realmSegs) {
-    if (!PUB_RE.test(lc(pub))) return false;
-    if (!k._svc || !k._svc.has("key")) return false;
-    const chk = await k.call("key.check", { pub: lc(pub), need: { role: "chair", on: realmSegs.join("/") } }).catch(() => null);
-    return !!(chk && chk.ok);
-  }
-
-  /**
-   * Evaluate ONE seated child realm for a parent `by: "realm"` round.
-   * Returns { seat, childEntry, status: counted|claimed|contradicting|missing, reason, resultDoc, proof }.
-   */
-  async function evaluateSeat(k, s, parentEntry, seat) {
-    const seatKey = keyOf(seat.at);
-    const parentPk = keyOf(parentEntry.path);
-    const parentAtKey = keyOf(parentEntry.at);
-
-    // Find candidate child rounds belonging to THIS seated realm (exact round path if fixed, else at === seat.at with up matching parent).
-    const candidates = [];
-    for (const entry of s.rounds.values()) {
-      if (seat.round) {
-        if (keyOf(entry.path) === keyOf(seat.round)) candidates.push(entry);
+  async function isRecognised(k, entry) {
+    if (!entry || entry.readOnly || !entry.doc || !entry.doc.pact) return { ok: false, why: "legacy" };
+    const me = lc(k.id.pubHex), pact = entry.doc.pact, pactId = entry.doc.pactId, s = st(k);
+    const rules = await getRecRules(k);
+    // 1. Explicit relation-tag or pactId rules (deny wins over allow).
+    let explicitAllow = "";
+    for (const r of rules) {
+      if (r.pactId && r.pactId === pactId) {
+        if (r.deny) return { ok: false, why: "deny:pact" };
+        explicitAllow = "rule:pact";
         continue;
       }
-      if (keyOf(entry.at) !== seatKey) continue;
-      const up = entry.doc && entry.doc.up ? toSegs(entry.doc.up) : null;
-      if (!up || (keyOf(up) !== parentPk && keyOf(up) !== parentAtKey)) continue;
-      candidates.push(entry);
-    }
-
-    // Collect ALL signed results across candidate child rounds for this seat.
-    const signedResults = [];
-    for (const ce of candidates) {
-      const rk = keyOf(ce.path);
-      const map = s.allResults.get(rk);
-      if (map) {
-        for (const r of map.values()) {
-          // If seat names a chair, only results signed by that chair or an anchored chair count as seat results.
-          if (seat.chair && r.pub !== seat.chair && !(await isAnchoredChair(k, r.pub, seat.at))) continue;
-          signedResults.push({ entry: ce, rec: r });
+      if (r.tag && (!r.about || !r.about.length || checkUnder(entry.at, r.about))) {
+        const rawMem = k.trust && typeof k.trust.tagMembers === "function"
+          ? await k.trust.tagMembers(r.tag).catch(() => [])
+          : ((await k.trust.directory().catch(() => ({ people: [] }))).people || []).filter((p) => (p.tags || []).includes(r.tag)).map((p) => p.pub);
+        const members = new Set([...rawMem].map(lc));
+        // Only who opened it counts: names on a list are written by the opener and may be borrowed.
+        const match = members.has(entry.author);
+        if (match) {
+          if (r.deny) return { ok: false, why: "deny:" + r.tag };
+          if (!explicitAllow) explicitAllow = "tag:" + r.tag;
         }
       }
     }
+    if (explicitAllow) return { ok: true, why: explicitAllow };
+    // 2. Until I say otherwise: what I signed myself, and what somebody decides about their own place. Being put on
+    //    a list, or knowing who opened it, is not my word.
+    if (entry.author === me) return { ok: true, why: "signed" };
+    for (const m of s.linesByCase.values()) for (const l of m.values()) if (l.body.pact === pactId && l.by === me) return { ok: true, why: "signed" };
+    const owner = k.trust && k.trust.pathAuthor ? lc(k.trust.pathAuthor(entry.at) || "") : "";
+    if (owner && owner === entry.author) return { ok: true, why: "owner" };
+    return { ok: false, why: "unrecognised" };
+  }
 
-    if (!signedResults.length) {
-      return {
-        seat,
-        childEntry: candidates[0] || null,
-        status: "missing",
-        reason: "no signed result for this seat",
-        resultDoc: null,
-        proof: null,
-      };
-    }
-
-    // Contradiction check (c): two DIFFERENT results signed for the same seat -> contradicting (0 voices) + rule.js `once` proof!
-    const distinct = new Map();
-    for (const sr of signedResults) {
-      const sigKey = await sha256Canon({ items: sr.rec.doc.items, chair: sr.rec.pub });
-      if (!distinct.has(sigKey)) distinct.set(sigKey, sr);
-    }
-    if (distinct.size >= 2) {
-      const pair = [...distinct.values()].slice(0, 2);
-      const lineA = pair[0].rec.doc.line || null;
-      const lineB = pair[1].rec.doc.line || null;
-      const proof = await buildOnceProof(lineA, lineB);
-      return {
-        seat,
-        childEntry: pair[0].entry,
-        status: "contradicting",
-        reason: "two different results signed for one seat",
-        resultDoc: null,
-        proof,
-      };
-    }
-
-    const { entry: childEntry, rec: resRec } = signedResults[0];
-    const rDoc = resRec.doc;
-
-    // Swapped roll check (a): if parent fixed seat.rollHash, child's eligible roll / seatsHash MUST match!
-    if (seat.rollHash) {
-      let actualRollHash = "";
-      if (normRule(childEntry.doc.rule).by === "realm") {
-        actualRollHash = childEntry.doc.seatsHash || "";
-      } else {
-        const el = await resolveEligible(k, childEntry.doc);
-        actualRollHash = await sha256Canon(el.map((e) => e.pub).sort());
-      }
-      if (actualRollHash !== seat.rollHash) {
-        return {
-          seat,
-          childEntry,
-          status: "contradicting",
-          reason: "voter roll does not match seated rollHash",
-          resultDoc: null,
-          proof: null,
-        };
-      }
-    }
-
-    // Reader-side verification (b): attempt full recomputation from locally held signed answers / sub-seats!
-    const childComp = await computeRoundTally(k, s, childEntry, rDoc.closedAt);
-    const rItems = Array.isArray(rDoc.items) ? rDoc.items : [];
-    const childRule = normRule(childEntry.doc.rule);
-
-    if (childRule.by === "realm") {
-      // Nested child: recomputed only if ALL child sub-seats that contributed are themselves `counted` and match!
-      const anyContra = (childComp.seatReports || []).some((sr) => sr.status === "contradicting");
-      const allCountedOrMissing = (childComp.seatReports || []).every((sr) => sr.status === "counted" || sr.status === "missing");
-      const allMatch = rItems.length === childComp.itemResults.length && rItems.every((ri, idx) => {
-        const ci = childComp.itemResults[idx];
-        return ci && ci.tally.passed === ri.outcome && ci.tally.answersHash === ri.answersHash;
-      });
-      if (!anyContra && allCountedOrMissing && allMatch && childComp.here > 0) {
-        return { seat, childEntry, status: "counted", reason: "recomputed from verified child seats", resultDoc: rDoc, proof: null };
-      }
-      if (anyContra || (allCountedOrMissing && childComp.here >= (rDoc.here || 0) && !allMatch)) {
-        return { seat, childEntry, status: "contradicting", reason: "child realm result disagrees with recomputed sub-seats", resultDoc: null, proof: null };
-      }
-    } else {
-      // Leaf person child: check if reader holds the signed ballots to recompute!
-      let heldAllClaimed = rItems.length > 0;
-      let disagrees = false;
-      for (let idx = 0; idx < rItems.length; idx++) {
-        const ri = rItems[idx];
-        const ci = childComp.itemResults[idx];
-        if (!ci) { heldAllClaimed = false; break; }
-        if (ci.tally.got < (ri.got || 0)) { heldAllClaimed = false; break; }
-        if (ci.tally.answersHash !== ri.answersHash || ci.tally.passed !== ri.outcome) {
-          disagrees = true;
-          break;
+  // ---- Pact tallying (100% via LT.Pact.decide!) ---------------------------------------------
+  async function collectLinesFor(s, pact, what, by, seenPacts) {
+    const visited = seenPacts || new Set(), c = await P().open(await sha256Canon(pact), what, by || undefined);
+    const out = new Map(), laneKeys = new Set();
+    const cm = s.linesByCase.get(c.id);
+    if (cm) for (const [h, l] of cm) { out.set(h, l); laneKeys.add(l.by + l.lane); }
+    if (Array.isArray(pact.who)) {
+      for (const w of pact.who) {
+        const subId = pair(w)[0], sub = s.pacts.get(subId);
+        if (sub && !visited.has(subId)) {
+          visited.add(subId);
+          for (const l of await collectLinesFor(s, sub, what, by, visited)) { out.set(await P().nameOf(l), l); laneKeys.add(l.by + l.lane); }
         }
       }
-      if (disagrees) {
-        return { seat, childEntry, status: "contradicting", reason: "signed result disagrees with recomputed signed answers", resultDoc: null, proof: null };
-      }
-      if (heldAllClaimed) {
-        return { seat, childEntry, status: "counted", reason: "recomputed from signed answers", resultDoc: rDoc, proof: null };
-      }
     }
+    // Include all other lines seen on each participating hand's lane so pact.js `when(l)` catches backdating!
+    for (const lk of laneKeys) {
+      const lm = s.linesByLane.get(lk);
+      if (lm) for (const [h, l] of lm) out.set(h, l);
+    }
+    return [...out.values()];
+  }
 
-    // Reader does NOT hold underlying answers: count ONLY if reader's own anchor trusts this chair's key grant!
-    if (await isAnchoredChair(k, resRec.pub, seat.at)) {
-      return { seat, childEntry, status: "counted", reason: "accepted via anchored chair key grant", resultDoc: rDoc, proof: null };
+  async function buildOnceProof(pairLines) {
+    const Rule = L().Rule;
+    if (!Rule || !Array.isArray(pairLines) || pairLines.length < 2) return null;
+    const chk = Rule.evalCheck(Rule.SHIPPED_RULE, 0, pairLines);
+    if (!chk || !chk.violated) return null;
+    return Rule.buildProof({ rulePath: Rule.SHIPPED_PATH, ruleBody: Rule.SHIPPED_RULE, check: 0, lines: pairLines }).catch(() => null);
+  }
+
+  async function computePactTally(k, s, entry) {
+    const doc = entry.doc, pact = doc.pact, pactId = doc.pactId, agenda = agendaOf(s, entry);
+    // Load verified Merkle roster once if present locally (if present AND tampered -> of=0; if absent -> inline Merkle proofs still work!)
+    let verifiedRoster = null, rosterTampered = false;
+    if (pact.roster && doc.roster) {
+      const hdr = await readRosterJson(k, toSegs(doc.roster));
+      if (hdr) {
+        verifiedRoster = await loadVerifiedRoster(k, doc.roster, pact.roster);
+        if (!verifiedRoster) rosterTampered = true;
+      }
     }
-    return {
-      seat,
-      childEntry,
-      status: "claimed",
-      reason: "ballots not held and chair not anchored by reader",
-      resultDoc: rDoc,
-      proof: null,
+    const ofTotal = rosterTampered ? 0 : P().total(pact);
+    const get = async (id, pub) => {
+      if (typeof id === "string" && id.startsWith("roster:")) {
+        if (rosterTampered) return 0;
+        if (verifiedRoster && verifiedRoster.root === id.slice(7)) return verifiedRoster.weightMap.get(pub) || 0;
+        return 0;
+      }
+      return s.pacts.get(id) || null;
     };
-  }
+    get.k = k;
 
-  async function computeRoundTally(k, s, entry, closedAtOverride) {
-    const doc = entry.doc;
-    const rule = normRule(doc.rule);
-    const agenda = Array.isArray(doc.agenda) ? doc.agenda.map(toSegs) : [];
-    const resRec = s.results.get(keyOf(entry.path));
-    const closedAt = closedAtOverride || (resRec && resRec.doc && resRec.doc.closedAt) || 0;
-    const cutoffTs = doc.closes && closedAt ? Math.min(doc.closes, closedAt) : (doc.closes || closedAt || 0);
-    const closed = !!resRec || (!!doc.closes && Date.now() > doc.closes);
+    const participated = new Set(), itemResults = [], seatMap = new Map();
+    for (const seat of (doc.seats || [])) seatMap.set(seat.pactId || seat.id, { seat, status: "missing", outcome: null, proof: null, splits: [] });
 
-    if (rule.by === "realm") {
-      // ONLY seated child realms count! Unseated child realms are completely ignored.
-      const seats = Array.isArray(doc.seats) ? doc.seats : [];
-      const seatReports = [];
-      for (const seat of seats) seatReports.push(await evaluateSeat(k, s, entry, seat));
-      const countedSeats = seatReports.filter((sr) => sr.status === "counted" && sr.resultDoc);
-      const totalRealms = seats.length;
-
-      const itemResults = [];
-      for (let idx = 0; idx < agenda.length; idx++) {
-        const mPath = agenda[idx];
-        const mKey = keyOf(mPath);
-        const tallyFor = {};
-        const voiceRecords = [];
-        const dissent = [];
-        let got = 0;
-        for (const sr of countedSeats) {
-          const items = Array.isArray(sr.resultDoc.items) ? sr.resultDoc.items : [];
-          const hit = items.find((it) => keyOf(toSegs(it.path || [])) === mKey) || items[idx];
-          if (!hit || !hit.outcome) continue;
-          tallyFor[hit.outcome] = (tallyFor[hit.outcome] || 0) + 1;
-          got++;
-          voiceRecords.push({
-            seat: sr.seat.id,
-            realm: keyOf(sr.seat.at),
-            outcome: hit.outcome,
-            for: hit.for || {},
-            got: hit.got || 0,
-            of: hit.of || 0,
-            answersHash: hit.answersHash || "",
-          });
-        }
-        const ev = evaluateRule(rule, tallyFor, got, totalRealms, closed);
-        for (const vr of voiceRecords) {
-          if (ev.passed && vr.outcome !== ev.passed) dissent.push({ realm: vr.realm, act: vr.outcome, note: "" });
-        }
-        const answersHash = await sha256Canon(voiceRecords);
-        itemResults.push({ path: mPath, tally: Object.assign(ev, { answersHash }), dissent });
-      }
-      const who = seatReports.map((sr) => ({
-        pub: sr.seat.chair || (sr.childEntry && lc(sr.childEntry.doc.chair || sr.childEntry.author)) || "",
-        name: sr.seat.id,
-        realm: sr.seat.at.slice(),
-        role: "realm",
-        here: sr.status === "counted",
-      }));
-      return { itemResults, who, here: countedSeats.length, of: totalRealms, seatReports };
-    }
-
-    // Person / weighted tally over direct signed answers (strict cutoff & one-person-one-voice).
-    const eligible = await resolveEligible(k, doc);
-    const eligMap = new Map(eligible.map((e) => [e.pub, e]));
-    const ofWeight = rule.by.startsWith("weight:")
-      ? eligible.reduce((sum, e) => sum + e.weight, 0)
-      : eligible.length;
-
-    const participated = new Set();
-    const itemResults = [];
     for (const mPath of agenda) {
-      const ansMap = await readMatterAnswers(k, mPath, cutoffTs, eligMap);
-      const tallyFor = {};
-      const validRecs = [];
-      let gotWeight = 0;
-      for (const [pub, ans] of ansMap.entries()) {
-        const el = eligMap.get(pub);
-        if (!el) continue; // ignore signatures outside eligible roll!
-        const w = rule.by.startsWith("weight:") ? el.weight : 1;
-        tallyFor[ans.act] = (tallyFor[ans.act] || 0) + w;
-        gotWeight += w;
-        participated.add(pub);
-        validRecs.push({ pub, act: ans.act, note: ans.note, ts: ans.ts, weight: w });
-      }
-      validRecs.sort((a, b) => a.pub.localeCompare(b.pub));
-      const ev = evaluateRule(rule, tallyFor, gotWeight, ofWeight, closed);
+      const c = await P().open(pactId, mPath, doc.closes || undefined);
+      const lines = await collectLinesFor(s, pact, mPath, doc.closes || undefined);
+      const res = rosterTampered
+        ? { out: null, votes: {}, from: {}, need: pact.n, open: [], splits: [] }
+        : await P().decide(pactId, pact, c, lines, get);
+      const got = Object.values(res.votes).reduce((a, b) => a + b, 0);
+      const quorumMet = !doc.minN || got >= doc.minN;
+      const isEach = doc.rule && doc.rule.pass === "each";
+      const passed = isEach ? (got > 0 ? "each" : null) : (quorumMet ? res.out : null);
+      const fromFlat = [];
+      for (const [act, list] of Object.entries(res.from || {})) for (const pk of list) { participated.add(pk); fromFlat.push([pk, act]); }
       const dissent = [];
-      for (const r of validRecs) {
-        if (ev.passed && ev.passed !== "each" && r.act !== ev.passed) {
-          dissent.push({ pub: r.pub, act: r.act, note: r.note });
+      if (passed && passed !== "each") {
+        const cm = s.linesByCase.get(c.id);
+        for (const [pk, act] of fromFlat) {
+          if (act === passed) continue;
+          let note = "";
+          if (cm) for (const l of cm.values()) if (l.by === pk && l.body.out === act && l.body.note) note = String(l.body.note);
+          dissent.push({ pub: pk, act, note });
         }
       }
-      const answersHash = await sha256Canon(validRecs);
-      itemResults.push({ path: mPath, tally: Object.assign(ev, { answersHash }), dissent });
+      const answersHash = await sha256Canon({ out: passed, votes: res.votes, from: fromFlat.sort() });
+      const missing = Math.max(0, ofTotal - got);
+      const need = passed ? 0 : Math.max(res.need || 0, doc.minN ? Math.max(0, doc.minN - got) : 0);
+      itemResults.push({
+        path: mPath, caseId: c.id, caseObj: c, lines,
+        tally: { for: res.votes, got, of: ofTotal, missing, threshold: pact.n, need, quorumMet, passed, answersHash, open: res.open, splits: res.splits },
+        dissent,
+      });
+
+      // Seat status directly from LT.Pact.decide on each seated child pact!
+      for (const seat of (doc.seats || [])) {
+        const sub = seat.pactId ? s.pacts.get(seat.pactId) : null;
+        if (!sub) continue;
+        const sc = await P().open(seat.pactId, mPath, doc.closes || undefined);
+        const sLines = await collectLinesFor(s, sub, mPath, doc.closes || undefined);
+        const sr = await P().decide(seat.pactId, sub, sc, sLines, get);
+        const cur = seatMap.get(seat.pactId);
+        if (sr.splits.length) {
+          cur.status = "contradicting"; cur.outcome = null; cur.splits = sr.splits;
+          cur.proof = await buildOnceProof(sr.splits[0]);
+        } else if (sr.out && cur.status !== "contradicting") {
+          cur.status = "counted"; cur.outcome = sr.out;
+        }
+      }
     }
-    const who = eligible.map((e) => ({ pub: e.pub, name: e.name, role: e.role, here: participated.has(e.pub) }));
-    return { itemResults, who, here: participated.size, of: eligible.length, seatReports: [] };
+
+    // Build `who` display array cleanly (for large rosters, list participating voters + capped sample)
+    const who = [];
+    if (Array.isArray(pact.who)) {
+      for (const w of pact.who) {
+        const pk = pair(w)[0];
+        const info = pk === k.id.pubHex ? { traceid: k.id.traceid } : await k.trust.peerInfo(pk).catch(() => ({}));
+        who.push({ pub: pk, name: info.traceid || pk.slice(0, 8), role: pk === doc.chair ? "chair" : (s.pacts.has(pk) ? "realm" : ""), here: participated.has(pk) });
+      }
+    } else if (verifiedRoster) {
+      for (const pk of participated) {
+        const info = pk === k.id.pubHex ? { traceid: k.id.traceid } : await k.trust.peerInfo(pk).catch(() => ({}));
+        who.push({ pub: pk, name: info.traceid || pk.slice(0, 8), role: pk === doc.chair ? "chair" : "", here: true });
+      }
+    }
+
+    const kids = (doc.seats || []).map((seat) => {
+      const sr = seatMap.get(seat.pactId || seat.id) || { status: "missing", outcome: null, proof: null };
+      const childEntry = seat.round ? s.rounds.get(keyOf(toSegs(seat.round))) : [...s.rounds.values()].find((r) => r.doc.pactId === seat.pactId);
+      const subPact = seat.pactId ? s.pacts.get(seat.pactId) : null;
+      return {
+        seat: seat.id,
+        path: childEntry ? childEntry.path.slice() : seat.at.slice(),
+        at: seat.at.slice(),
+        atLabel: seat.at[seat.at.length - 1] || seat.id,
+        title: childEntry ? childEntry.doc.title : seat.id,
+        state: childEntry ? roundState(childEntry.doc, s.results.has(keyOf(childEntry.path)), s.liveRoom.get(keyOf(childEntry.path)), Date.now()) : "soon",
+        status: sr.status, // counted | contradicting | missing
+        reason: sr.status === "contradicting" ? "equivocation proven by signatures" : sr.status === "counted" ? "decided by pact" : "not yet decided",
+        of: subPact ? P().total(subPact) : (seat.roll ? seat.roll.length : 0),
+        items: agenda.length,
+        done: sr.status === "counted" ? 1 : 0,
+        result: sr.status === "counted" ? sr.outcome : sr.status,
+        proof: sr.proof || null,
+      };
+    });
+
+    return { itemResults, who, here: participated.size, of: ofTotal, kids };
   }
 
-  async function canChair(k, entry) {
-    const me = k.id.pubHex;
-    if (lc(entry.doc.chair) === me || entry.author === me) return true;
-    if (k._svc && k._svc.has("key")) {
-      const r = await k.call("key.check", { pub: me, need: { role: ["chair", "clerk"], on: entry.at.join("/") } }).catch(() => ({ ok: false }));
-      if (r && r.ok) return true;
+  // ---- Carrying out `does` once per device when a recognised case decides -------------------
+  async function maybeCarryOutRound(k, entry, onlyCaseId) {
+    if (!entry || entry.readOnly || !k._svc || !k._svc.has("matter")) return [];
+    const rec = await isRecognised(k, entry);
+    if (!rec.ok) return [];
+    const s = st(k), { itemResults } = await computePactTally(k, s, entry), ran = [];
+    for (const ir of itemResults) {
+      if (onlyCaseId && ir.caseId !== onlyCaseId) continue;
+      if (!ir.tally.passed || ir.tally.passed === "each") continue;
+      if (s.done.has(ir.caseId) || s.running.has(ir.caseId)) continue;
+      const mat = await k.call("matter.get", { path: ir.path }).catch(() => null);
+      const actDef = mat && Array.isArray(mat.acts) ? mat.acts.find((a) => a.id === ir.tally.passed) : null;
+      if (!actDef || !actDef.does) continue;
+      s.running.add(ir.caseId);
+      try {
+        if (!L().Matter || typeof L().Matter.execDoes !== "function") continue;
+        await L().Matter.execDoes(k, actDef.does, mat);
+        const doneRec = {
+          caseId: ir.caseId, pactId: entry.doc.pactId, roundPath: entry.path.slice(),
+          matterPath: ir.path.slice(), out: ir.tally.passed, op: actDef.does.op,
+          basis: ir.lines.slice(), ts: Date.now(),
+        };
+        s.done.set(ir.caseId, doneRec);
+        if (k.local) await k.local.set(["round", "done", ir.caseId], doneRec).catch(() => {});
+        if (k.trust && typeof k.trust.activityHome === "function" && k.db) {
+          await k.db.writeJSON([...k.trust.activityHome(), "pact-done", ir.caseId], doneRec).catch(() => {});
+        }
+        emitRound(k, { t: "done", path: entry.path, at: entry.at, caseId: ir.caseId, out: ir.tally.passed });
+        ran.push(doneRec);
+      } catch {
+        // User declined confirmation or op failed: leave undone so user may confirm later.
+      } finally {
+        s.running.delete(ir.caseId);
+      }
     }
-    return false;
+    return ran;
   }
 
-  async function programAcceptance(k, at, by) {
+  async function programAcceptance(k, at, by, cache) {
     const Layer = L() && L().Layer;
     if (!Layer || typeof Layer.checkProgram !== "function") return null;
+    const ck = keyOf(at) + "|" + (Array.isArray(by) ? keyOf(by) : String(by || ""));
+    if (cache && cache.has(ck)) return cache.get(ck);
     const chk = await Layer.checkProgram(k, { at, program: by, can: "speak" }).catch(() => null);
-    if (!chk || !chk.hasRegister || chk.accepted) return null;
-    return { unaccepted: true, program: Array.isArray(by) ? by.slice() : toSegs(by), programReason: chk.reason || "not registered" };
+    const res = (!chk || !chk.hasRegister || chk.accepted)
+      ? null
+      : { unaccepted: true, program: Array.isArray(by) ? by.slice() : toSegs(by), programReason: chk.reason || "not registered" };
+    if (cache) cache.set(ck, res);
+    return res;
   }
 
   // ---- service API --------------------------------------------------------------------------
   async function listRounds(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const refStr = o.ref != null ? String(o.ref) : "";
-    const Layer = L() && L().Layer;
-    const roundPred = refStr.includes("~") && Layer && typeof Layer.matchRound === "function"
-      ? await Layer.matchRound(k, refStr) : null;
+    const s = st(k), o = obj(p), refStr = o.ref != null ? String(o.ref) : "", Layer = L() && L().Layer;
+    const roundPred = refStr.includes("~") && Layer && typeof Layer.matchRound === "function" ? await Layer.matchRound(k, refStr) : null;
     const at = o.at ? toSegs(o.at) : (refStr && !roundPred ? (Layer ? Layer.parse(refStr).path : toSegs(refStr)) : []);
-    const wantState = o.state ? String(o.state) : "";
-    const now = Date.now();
-    const out = [];
+    const wantState = o.state ? String(o.state) : "", now = Date.now(), progCache = new Map(), out = [];
     for (const entry of s.rounds.values()) {
       if (!roundPred && at.length && !checkUnder(entry.at, at)) continue;
-      const rk = keyOf(entry.path);
-      const hasResult = s.results.has(rk);
-      const state = roundState(entry.doc, hasResult, now);
+      const rk = keyOf(entry.path), state = roundState(entry.doc, s.results.has(rk), s.liveRoom.get(rk), now);
       if (wantState && state !== wantState) continue;
       if (roundPred && !roundPred({ at: entry.at, opens: entry.doc.opens || 0, closes: entry.doc.closes || 0, state })) continue;
-      const { itemResults, here, of, seatReports } = await computeRoundTally(k, s, entry);
-      const done = itemResults.filter((x) => x.tally.passed !== null).length;
-      const progFlag = await programAcceptance(k, entry.at, entry.doc.by);
+
+      let sum = s.summaryCache.get(rk);
+      if (!sum) {
+        if (entry.readOnly) {
+          const ag = entry.doc.agenda || [];
+          sum = { items: ag.length, done: 0, here: 0, of: (entry.doc.who && (entry.doc.who.n || (entry.doc.who.pubs && entry.doc.who.pubs.length))) || 0, kids: (entry.doc.seats || []).length };
+        } else {
+          const ag = agendaOf(s, entry);
+          // O(1) fast path when zero pact lines exist yet on this round!
+          const hasSeats = (entry.doc.seats || []).length > 0;
+          if (!hasSeats && !s.linesByCase.size) {
+            sum = { items: ag.length, done: 0, here: 0, lead: 0, of: P().total(entry.doc.pact), kids: 0 };
+          } else {
+            const t = await computePactTally(k, s, entry);
+            sum = { items: t.itemResults.length, done: t.itemResults.filter((x) => x.tally.passed !== null).length, here: t.here, lead: t.itemResults.length ? Math.min(...t.itemResults.map((x) => Math.max(0, ...Object.values(x.tally.for || {})))) : 0, of: t.of, kids: t.kids.length };
+          }
+        }
+        s.summaryCache.set(rk, sum);
+      }
+      const progFlag = entry.doc.by ? await programAcceptance(k, entry.at, entry.doc.by, progCache) : null;
       out.push(Object.assign({
-        path: entry.path.slice(),
-        title: entry.doc.title,
-        at: entry.at.slice(),
-        atLabel: entry.at.length ? entry.at[entry.at.length - 1] : "All",
-        state,
-        opens: entry.doc.opens || 0,
-        closes: entry.doc.closes || 0,
-        items: itemResults.length,
-        done,
-        here,
-        of,
-        up: entry.doc.up || null,
-        kids: seatReports.length,
-        ...(entry.doc.who && entry.doc.who.roster ? { roster: entry.doc.who.roster, rosterRoot: entry.doc.who.root } : {}),
+        path: entry.path.slice(), title: entry.doc.title, at: entry.at.slice(),
+        atLabel: entry.at.length ? entry.at[entry.at.length - 1] : "All", state,
+        opens: entry.doc.opens || 0, closes: entry.doc.closes || 0,
+        items: sum.items, done: sum.done, here: sum.here, of: sum.of, n: entry.doc.pact ? entry.doc.pact.n : 0, lead: sum.lead || 0,
+        up: entry.doc.up || null, kids: sum.kids,
+        ...(entry.doc.roster ? { roster: entry.doc.roster, rosterRoot: entry.doc.rosterRoot || (entry.doc.pact && entry.doc.pact.roster) } : {}),
+        ...(entry.readOnly ? { readOnly: true } : {}),
       }, progFlag || {}));
     }
     out.sort((a, b) => (b.opens || 0) - (a.opens || 0) || keyOf(a.path).localeCompare(keyOf(b.path)));
@@ -923,163 +716,170 @@
   }
 
   async function getRound(k, p) {
-    const s = st(k);
-    const segs = toSegs(obj(p).path || p);
-    const rk = keyOf(segs);
+    const s = st(k), segs = toSegs(obj(p).path || p), rk = keyOf(segs);
     let entry = s.rounds.get(rk);
     if (!entry) {
       const claims = await k.ledger.at(segs).catch(() => []);
-      let best = null;
-      for (const c of claims) if (c.hash && (!best || c.ts > best.ts)) best = c;
-      if (best) await ingestRoundClaim(k, rk, best.pub, best);
+      for (const c of claims) if (c.hash) await ingestRoundClaim(k, rk, c.pub, c);
       entry = s.rounds.get(rk);
     }
     if (!entry) return null;
-    const resSegs = [...segs, RESULT];
-    const rClaims = await k.ledger.at(resSegs).catch(() => []);
-    for (const c of rClaims) if (c.hash) await ingestRoundClaim(k, keyOf(resSegs), c.pub, c);
+    // Also ingest any result / line / add / live claims stored under this round path
+    await k.ledger.each(segs, async (c) => { if (c.hash && c.path !== rk) await ingestRoundClaim(k, c.path, c.pub, c); });
 
-    const resRec = s.results.get(rk);
-    const { itemResults, who, here, of, seatReports } = await computeRoundTally(k, s, entry);
-    const agenda = [];
-    let done = 0;
-    for (const ir of itemResults) {
-      if (ir.tally.passed !== null) done++;
-      const mat = k._svc && k._svc.has("matter")
-        ? await k.call("matter.get", { path: ir.path }).catch(() => null)
-        : null;
-      const base = mat || { id: ir.path[ir.path.length - 1], path: ir.path, at: ir.path.slice(0, -2), kind: "", app: { name: "round", path: entry.at }, text: "", facts: [], acts: [] };
-      agenda.push(Object.assign({}, base, { tally: ir.tally, dissent: ir.dissent }));
+    const resRec = s.results.get(rk), liveRoom = s.liveRoom.get(rk) || entry.doc.live || null;
+    const curState = roundState(entry.doc, !!resRec, liveRoom, Date.now());
+    const progFlag = entry.doc.by ? await programAcceptance(k, entry.at, entry.doc.by) : null;
+
+    if (entry.readOnly) {
+      return Object.assign({
+        path: entry.path.slice(), id: entry.id, title: entry.doc.title, at: entry.at.slice(),
+        atLabel: entry.at.length ? entry.at[entry.at.length - 1] : "All", state: curState, readOnly: true,
+        opens: entry.doc.opens || 0, closes: entry.doc.closes || 0, live: liveRoom, rule: normRule(entry.doc.rule),
+        seats: entry.doc.seats || [], seatsHash: entry.doc.seatsHash || "", up: null, chair: entry.doc.chair || entry.author,
+        items: (entry.doc.agenda || []).length, done: 0, agenda: [], who: [], here: 0,
+        of: (entry.doc.who && (entry.doc.who.n || (entry.doc.who.pubs && entry.doc.who.pubs.length))) || 0,
+        result: resRec ? resRec.doc : null, kids: [], kidsN: 0, said: [], discussion: [], talk: entry.doc.talk || null, mayClose: false,
+      }, progFlag || {});
     }
 
-    const kids = seatReports.map((sr) => {
-      const ce = sr.childEntry;
-      const out0 = sr.resultDoc && sr.resultDoc.items && sr.resultDoc.items[0] ? sr.resultDoc.items[0].outcome : "";
-      return {
-        seat: sr.seat.id,
-        path: ce ? ce.path.slice() : sr.seat.at.slice(),
-        at: sr.seat.at.slice(),
-        atLabel: sr.seat.at[sr.seat.at.length - 1] || sr.seat.id,
-        title: ce ? ce.doc.title : sr.seat.id,
-        state: ce ? roundState(ce.doc, !!sr.resultDoc, Date.now()) : "soon",
-        status: sr.status, // counted | claimed | contradicting | missing
-        reason: sr.reason,
-        of: sr.resultDoc ? sr.resultDoc.of : (sr.seat.roll ? sr.seat.roll.length : 0),
-        items: sr.resultDoc && Array.isArray(sr.resultDoc.items) ? sr.resultDoc.items.length : agenda.length,
-        done: sr.status === "counted" ? 1 : 0,
-        result: sr.status === "counted" ? (out0 || "counted") : sr.status,
-        resultDoc: sr.resultDoc || null,
-        proof: sr.proof || null,
-      };
-    });
+    const { itemResults, who, here, of, kids } = await computePactTally(k, s, entry);
+    const agenda = []; let done = 0;
+    for (const ir of itemResults) {
+      if (ir.tally.passed !== null) done++;
+      const mat = k._svc && k._svc.has("matter") ? await k.call("matter.get", { path: ir.path }).catch(() => null) : null;
+      const base = mat || { id: ir.path[ir.path.length - 1], path: ir.path, at: ir.path.slice(0, -2), kind: "", app: { name: "round", path: entry.at }, text: "", facts: [], acts: [] };
+      const doneRec = s.done.get(ir.caseId) || null;
+      agenda.push(Object.assign({}, base, { caseId: ir.caseId, tally: ir.tally, dissent: ir.dissent, carriedOut: doneRec }));
+    }
 
-    const talkPath = entry.doc.talk ? toSegs(entry.doc.talk) : null;
-    const subject = topicSubjectFor(entry.path);
-    const items = [];
-    const seenPost = new Set();
+    const talkPath = entry.doc.talk ? toSegs(entry.doc.talk) : null, subject = topicSubjectFor(entry.path), items = [], seenPost = new Set();
     if (k._svc && k._svc.has("topic")) {
-      if (talkPath && talkPath.length >= 3) {
-        const curDisc = await k.call("topic.list", { path: talkPath, scope: "all", sort: "new", limit: 30 }).catch(() => ({ items: [] }));
-        for (const c of curDisc.items || []) {
-          const pk = keyOf(c.path || []);
-          if (!seenPost.has(pk)) { seenPost.add(pk); items.push(c); }
-        }
-      }
-      const oldDisc = await k.call("topic.list", { path: ["topic", subject], scope: "all", sort: "new", limit: 30 }).catch(() => ({ items: [] }));
-      for (const c of oldDisc.items || []) {
-        const pk = keyOf(c.path || []);
-        if (!seenPost.has(pk)) { seenPost.add(pk); items.push(c); }
+      for (const tp of (talkPath && talkPath.length >= 3 ? [talkPath, ["topic", subject]] : [["topic", subject]])) {
+        const disc = await k.call("topic.list", { path: tp, scope: "all", sort: "new", limit: 30 }).catch(() => ({ items: [] }));
+        for (const c of disc.items || []) { const pk = keyOf(c.path || []); if (!seenPost.has(pk)) { seenPost.add(pk); items.push(c); } }
       }
       items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
     }
-    const said = items.map((c) => ({
-      pub: c.author ? c.author.pub : "",
-      name: (c.author && (c.author.tid || String(c.author.pub || "").slice(0, 8))) || "?",
-      text: c.text || "",
-      ts: c.ts || 0,
-    }));
-
+    const said = items.map((c) => ({ pub: c.author ? c.author.pub : "", name: (c.author && (c.author.tid || String(c.author.pub || "").slice(0, 8))) || "?", text: c.text || "", ts: c.ts || 0 }));
     let upObj = null;
     if (entry.doc.up && Array.isArray(entry.doc.up) && entry.doc.up.length) {
-      const upSegs = toSegs(entry.doc.up);
-      const upEntry = s.rounds.get(keyOf(upSegs));
+      const upSegs = toSegs(entry.doc.up), upEntry = s.rounds.get(keyOf(upSegs));
       upObj = upEntry
         ? { path: upEntry.at.slice(), round: upEntry.path.slice(), label: upEntry.at[upEntry.at.length - 1] || "Up", title: upEntry.doc.title }
         : { path: upSegs, round: null, label: upSegs[upSegs.length - 1] || "Up", title: "/" + upSegs.join("/") };
     }
-
-    const curState = roundState(entry.doc, !!resRec, Date.now());
-    const progFlag = await programAcceptance(k, entry.at, entry.doc.by);
+    const rec = await isRecognised(k, entry);
     return Object.assign({
-      path: entry.path.slice(),
-      id: entry.id,
-      title: entry.doc.title,
-      at: entry.at.slice(),
-      atLabel: entry.at.length ? entry.at[entry.at.length - 1] : "All",
-      state: curState,
-      opens: entry.doc.opens || 0,
-      closes: entry.doc.closes || 0,
-      live: entry.doc.live || null,
-      rule: normRule(entry.doc.rule),
-      seats: entry.doc.seats || [],
-      seatsHash: entry.doc.seatsHash || "",
-      up: upObj,
-      chair: entry.doc.chair || entry.author,
-      items: agenda.length,
-      done,
-      agenda,
-      who,
-      here,
-      of,
-      result: resRec ? resRec.doc : null,
-      kids,
-      kidsN: kids.length,
-      said,
-      discussion: items,
-      talk: talkPath,
-      mayClose: curState !== "done" && (await canChair(k, entry)),
-      ...(entry.doc.who && entry.doc.who.roster ? { roster: entry.doc.who.roster, rosterRoot: entry.doc.who.root } : {}),
+      path: entry.path.slice(), id: entry.id, pactId: entry.doc.pactId, pact: entry.doc.pact,
+      title: entry.doc.title, at: entry.at.slice(), atLabel: entry.at.length ? entry.at[entry.at.length - 1] : "All",
+      state: curState, opens: entry.doc.opens || 0, closes: entry.doc.closes || 0, live: liveRoom,
+      rule: normRule(entry.doc.rule), seats: entry.doc.seats || [], seatsHash: entry.doc.seatsHash || "",
+      up: upObj, chair: entry.doc.chair || entry.author, items: agenda.length, done, agenda, who, here, of,
+      result: resRec ? resRec.doc : null, kids, kidsN: kids.length, said, discussion: items, talk: talkPath,
+      mayClose: curState !== "done", recognised: rec.ok, recognitionWhy: rec.why,
+      ...(entry.doc.roster ? { roster: entry.doc.roster, rosterRoot: entry.doc.rosterRoot || entry.doc.pact.roster } : {}),
     }, progFlag || {});
   }
 
   async function openRound(k, p) {
-    const o = obj(p);
-    const at = toSegs(o.at);
+    const s = st(k), o = obj(p), at = toSegs(o.at);
     if (!at.length) throw new Error("round.open requires at path");
     const title = langText(o.title, 200);
     if (!title) throw new Error("round.open requires title");
     let agenda = Array.isArray(o.agenda) ? o.agenda.map(toSegs).filter((x) => x.length >= 3) : [];
-    // Support opening a round straight from a matter pile (table.js "Round table" flow).
     if (!agenda.length && o.pile && k._svc && k._svc.has("matter")) {
       const listed = await k.call("matter.list", { pile: o.pile, limit: 50 }).catch(() => ({ items: [] }));
       agenda = (listed.items || []).map((m) => m.path).filter((x) => Array.isArray(x) && x.length >= 3);
     }
-    const who = normWho(o.who);
-    // Verifiable electorate: auto-snapshot when snapshot:true or when a circle has > 500 members!
-    if (!who.roster && !who.pubs && who.tag) {
-      const tagM = k.trust && typeof k.trust.tagMembers === "function" ? await k.trust.tagMembers(who.tag).catch(() => []) : [];
-      if (who.snapshot || tagM.length > ROSTER_CHUNK_SIZE) {
-        const snap = await createRoster(k, { at, tag: who.tag, weights: who.weights });
-        who.roster = snap.path;
-        who.root = snap.root;
-        who.n = snap.n;
-        delete who.snapshot;
-      }
-    } else if (who.snapshot && who.pubs && who.pubs.length) {
-      const snap = await createRoster(k, { at, pubs: who.pubs, weights: who.weights, tag: who.tag });
-      who.roster = snap.path;
-      who.root = snap.root;
-      who.n = snap.n;
-      delete who.pubs;
-      delete who.snapshot;
-    }
-    const rule = normRule(o.rule);
-    const { seats, seatsHash } = await normSeats(o.seats);
+    const rule = normRule(o.rule), who = normWho(o.who);
     const opens = o.opens != null && Number.isFinite(Number(o.opens)) ? Math.floor(Number(o.opens)) : Date.now();
     const closes = o.closes != null && Number.isFinite(Number(o.closes)) ? Math.floor(Number(o.closes)) : 0;
     const up = o.up ? toSegs(o.up) : null;
-    const id = str(o.id, 64) || (String(window.LT.U.tick()).padStart(14, "0") + "-" + k.id.pubHex.slice(0, 12) + "-" + Math.random().toString(36).slice(2, 6).padEnd(4, "0"));
-    if (!ID_RE.test(id)) throw new Error("invalid round id");
+
+    // ALWAYS fix the electorate into a pact at opening (percentages become fixed integer `n`).
+    let pactRec, seats = [], seatsHash = "", roster = null, rosterRoot = "", totalW = 0;
+    if (rule.by === "realm" && Array.isArray(o.seats) && o.seats.length) {
+      const seen = new Set();
+      for (const raw of o.seats) {
+        const so = obj(raw), sat = toSegs(so.at), sid = str(so.id, 64) || sat[sat.length - 1];
+        if (!sat.length || !ID_RE.test(sid) || seen.has(keyOf(sat))) throw new Error("invalid or duplicate seat");
+        seen.add(keyOf(sat));
+        const seat = { id: sid, at: sat };
+        if (so.round) seat.round = toSegs(so.round);
+        if (so.chair && PUB_RE.test(lc(so.chair))) seat.chair = lc(so.chair);
+        if (so.pactId && HASH_RE.test(lc(so.pactId))) {
+          seat.pactId = lc(so.pactId);
+          if (so.pact) seat.pact = so.pact;
+        } else if (seat.round) {
+          let ce = s.rounds.get(keyOf(seat.round));
+          if (!ce) {
+            const cls = await k.ledger.at(seat.round).catch(() => []);
+            for (const c of cls) if (c.hash) await ingestRoundClaim(k, keyOf(seat.round), c.pub, c);
+            ce = s.rounds.get(keyOf(seat.round));
+          }
+          if (ce && ce.doc && ce.doc.pactId) {
+            seat.pactId = ce.doc.pactId; seat.pact = ce.doc.pact;
+          } else {
+            const whoSeat = seat.chair ? [seat.chair] : [k.id.pubHex];
+            const sub = await P().make({ about: sat, who: whoSeat, n: 1 });
+            seat.pactId = sub.id; seat.pact = sub.pact;
+          }
+        } else if (Array.isArray(so.roll) && so.roll.length) {
+          const roll = [...new Set(so.roll.map(lc).filter((x) => PUB_RE.test(x)))].sort();
+          const sub = await P().make({ about: sat, who: roll, n: thresholdFor({ pass: "half" }, roll.length) });
+          seat.roll = roll; seat.pactId = sub.id; seat.pact = sub.pact;
+        } else {
+          const whoSeat = seat.chair ? [seat.chair] : [k.id.pubHex];
+          const sub = await P().make({ about: sat, who: whoSeat, n: 1 });
+          seat.pactId = sub.id; seat.pact = sub.pact;
+        }
+        registerPact(s, seat.pactId, seat.pact);
+        seats.push(seat);
+      }
+      seats.sort((a, b) => keyOf(a.at).localeCompare(keyOf(b.at)));
+      seatsHash = await sha256Canon(seats);
+      const seatPactIds = [...new Set(seats.map((x) => x.pactId))];
+      totalW = seatPactIds.length;
+      pactRec = await P().make({ about: at, who: seatPactIds, n: thresholdFor(rule, totalW) });
+    } else if (who.roster && who.root) {
+      const vr = await loadVerifiedRoster(k, who.roster, who.root);
+      totalW = (vr && vr.totalWeight) || who.n || 1;
+      roster = who.roster; rosterRoot = who.root;
+      pactRec = await P().make({ about: at, roster: who.root, of: totalW, n: thresholdFor(rule, totalW) });
+    } else {
+      let pubs = [];
+      if (who.pubs && who.pubs.length) pubs = who.pubs;
+      else if (who.role) {
+        const rm = k._svc && k._svc.has("key") ? await k.call("key.roles").catch(() => ({})) : {};
+        const set = new Set();
+        for (const [pb, rs] of Object.entries(rm || {})) if (Array.isArray(rs) && rs.includes(who.role)) set.add(lc(pb));
+        set.add(k.id.pubHex); pubs = [...set].sort();
+      } else if (who.tag) {
+        const set = new Set([k.id.pubHex]);
+        const list = k.trust && typeof k.trust.tagMembers === "function"
+          ? await k.trust.tagMembers(who.tag).catch(() => [])
+          : ((await k.trust.directory().catch(() => ({ people: [] }))).people || []).filter((r) => (r.tags || []).includes(who.tag)).map((r) => r.pub);
+        for (const pb of list) if (PUB_RE.test(lc(pb))) set.add(lc(pb));
+        pubs = [...set].sort();
+      } else {
+        // Nobody named: it is mine alone. Who I know is never written out for others to read.
+        pubs = [k.id.pubHex];
+      }
+      if (who.snapshot || pubs.length > ROSTER_CHUNK_SIZE) {
+        const snap = await createRoster(k, { at, pubs, weights: who.weights, tag: who.tag });
+        roster = snap.path; rosterRoot = snap.root; totalW = snap.totalWeight;
+        pactRec = await P().make({ about: at, roster: snap.root, of: totalW, n: thresholdFor(rule, totalW) });
+      } else {
+        const useW = rule.by.startsWith("weight:") && who.weights;
+        const whoList = pubs.map((pb) => (useW && who.weights[pb] > 1 ? [pb, who.weights[pb]] : pb));
+        totalW = whoList.reduce((a, w) => a + pair(w)[1], 0);
+        pactRec = await P().make({ about: at, who: whoList, n: thresholdFor(rule, totalW) });
+      }
+    }
+
+    const salt = o.id ? str(o.id, 64) : (String(U().tick()) + "-" + k.id.pubHex.slice(0, 8) + "-" + Math.random().toString(36).slice(2, 6));
+    const id = await sha256Canon(roundCoreOf({ pact: pactRec.pact, title, agenda, rule, seatsHash, chair: k.id.pubHex, opens, closes, up, salt }));
     const path = [...at, ROUND, id];
     let talk = null;
     if (k._svc && k._svc.has("topic")) {
@@ -1087,173 +887,164 @@
       const rootPost = await k.call("topic.post", { kind: "note", about: at, subject: label.slice(0, 80), text: label }).catch(() => null);
       if (rootPost && Array.isArray(rootPost.path)) talk = rootPost.path.slice();
     }
+    const minN = minQuorumFor(rule, totalW);
     const by = Array.isArray(o._by) && o._by.length ? toSegs(o._by) : null;
     const doc = {
-      v: ROUND_V,
-      title,
-      agenda,
-      who,
-      rule,
-      seats,
-      seatsHash,
-      opens,
-      closes,
-      live: o.live ? str(o.live, 80) : null,
-      up,
-      talk,
-      chair: k.id.pubHex,
-      ...(by ? { by } : {}),
-      ts: Date.now(),
+      v: ROUND_V2, pactId: pactRec.id, pact: pactRec.pact, title, agenda, rule, seats, seatsHash,
+      opens, closes, live: o.live ? str(o.live, 80) : null, up, talk, salt, chair: k.id.pubHex,
+      ...(roster ? { roster, rosterRoot } : {}), ...(minN ? { minN } : {}), ...(by ? { by } : {}), ts: Date.now(),
     };
     await k.db.writeJSON(path, doc);
-    st(k).rounds.set(keyOf(path), { path, at, id, doc, author: k.id.pubHex });
+    const rk = keyOf(path);
+    s.rounds.set(rk, { path, at, id, doc, author: k.id.pubHex, readOnly: false });
+    registerPact(s, pactRec.id, pactRec.pact, rk);
     emitRound(k, { t: "open", path, at });
-    return { id, path, at, seatsHash, talk, ...(who.roster ? { roster: who.roster, rosterRoot: who.root, n: who.n } : {}) };
+    return { id, path, at, pactId: pactRec.id, pact: pactRec.pact, seats, seatsHash, talk, ...(roster ? { roster, rosterRoot, n: totalW } : {}) };
   }
 
-  /** Accept/add a child seat on a `by: "realm"` parent round before closing (updates seatsHash). */
-  async function seatChild(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const segs = toSegs(o.path);
-    const rk = keyOf(segs);
-    const entry = s.rounds.get(rk);
+  /** Sign and publish a `pact` answer line on a round case through bond.js's signer queue. */
+  async function answerRound(k, p) {
+    const s = st(k), o = obj(p), segs = toSegs(o.path), rk = keyOf(segs), entry = s.rounds.get(rk);
     if (!entry) throw new Error("round not found");
-    if (s.results.has(rk)) throw new Error("round already closed");
-    if (!(await canChair(k, entry))) throw new Error("chair or clerk role required");
-    const incoming = Array.isArray(o.seats) ? o.seats : (o.seat ? [o.seat] : []);
-    if (!incoming.length) throw new Error("round.seat requires seat");
-    const merged = (entry.doc.seats || []).concat(incoming);
-    const { seats, seatsHash } = await normSeats(merged);
-    const next = Object.assign({}, entry.doc, { seats, seatsHash, ts: Date.now() });
-    await k.db.writeJSON(segs, next);
-    s.rounds.set(rk, Object.assign({}, entry, { doc: next }));
-    emitRound(k, { t: "seat", path: segs, at: entry.at });
-    return { path: segs, seats, seatsHash };
+    if (entry.readOnly) throw new Error("legacy round is read-only");
+    const ag = agendaOf(s, entry), mPath = o.matter ? toSegs(o.matter) : ag[0];
+    if (!mPath) throw new Error("round.answer requires matter");
+    const act = str(o.act || o.out, 200);
+    if (!act) throw new Error("round.answer requires act");
+    const c = await P().open(entry.doc.pactId, mPath, entry.doc.closes || undefined);
+    const cm = s.linesByCase.get(c.id), was = [];
+    if (cm) for (const [h, l] of cm) if (l.by === k.id.pubHex) was.push(h);
+    let proofField = null;
+    if (entry.doc.pact.roster && entry.doc.roster) {
+      const pr = await rosterProof(k, { path: segs, pub: k.id.pubHex }).catch(() => null);
+      if (pr && pr.ok) proofField = { proof: pr.proof, w: pr.weight };
+    }
+    const body = {
+      pact: entry.doc.pactId, of: c.id, out: act, was: was.slice(0, 256),
+      ts: o.ts != null && Number.isFinite(Number(o.ts)) ? Math.floor(Number(o.ts)) : Date.now(),
+      ...(o.note ? { note: str(o.note, 500) } : {}),
+      ...(proofField || {}),
+    };
+    const line = await signPactLine(k, body, async (ln) => {
+      const lh = await P().nameOf(ln);
+      await k.db.writeJSON([...entry.path, LINE, c.id, lh], ln);
+      let m = s.linesByCase.get(c.id); if (!m) { m = new Map(); s.linesByCase.set(c.id, m); }
+      m.set(lh, ln);
+      const lk = ln.by + ln.lane;
+      let lm = s.linesByLane.get(lk); if (!lm) { lm = new Map(); s.linesByLane.set(lk, lm); }
+      lm.set(lh, ln);
+      invalidateByPact(s, entry.doc.pactId);
+      s.summaryCache.delete(rk);
+    });
+    emitRound(k, { t: "vote", path: entry.path, at: entry.at });
+    await maybeCarryOutRound(k, entry, c.id);
+    return { ok: true, caseId: c.id, lineHash: await P().nameOf(line), line };
+  }
+
+  /** Hook called by core/matter.js when a user answers a matter: signs pact lines on every matching round. */
+  async function onMatterAnswer(k, mPath, ansDoc) {
+    const s = st(k); if (!s.loaded) await loadAll(k);
+    const mk = keyOf(toSegs(mPath));
+    for (const entry of s.rounds.values()) {
+      if (entry.readOnly) continue;
+      if (!agendaOf(s, entry).some((x) => keyOf(x) === mk)) continue;
+      await answerRound(k, { path: entry.path, matter: mPath, act: ansDoc.act, note: ansDoc.note, ts: ansDoc.ts }).catch(() => {});
+    }
   }
 
   async function addAgenda(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const segs = toSegs(o.path);
-    const rk = keyOf(segs);
-    const entry = s.rounds.get(rk);
+    const s = st(k), o = obj(p), segs = toSegs(o.path), rk = keyOf(segs), entry = s.rounds.get(rk);
     if (!entry) throw new Error("round not found");
-    if (s.results.has(rk)) throw new Error("round already closed");
-    if (!(await canChair(k, entry))) throw new Error("chair or clerk role required");
+    if (entry.readOnly) throw new Error("legacy round is read-only");
     const toAdd = Array.isArray(o.matters) ? o.matters.map(toSegs) : (o.matter ? [toSegs(o.matter)] : []);
     if (!toAdd.length) throw new Error("round.add requires matter path");
-    const existing = (entry.doc.agenda || []).map(toSegs);
-    const seen = new Set(existing.map(keyOf));
-    for (const m of toAdd) { const mk = keyOf(m); if (!seen.has(mk)) { existing.push(m); seen.add(mk); } }
-    const next = Object.assign({}, entry.doc, { agenda: existing, ts: Date.now() });
-    await k.db.writeJSON(segs, next);
-    s.rounds.set(rk, Object.assign({}, entry, { doc: next }));
+    for (const m of toAdd) {
+      const mh = await sha256Canon(m);
+      await k.db.writeJSON([...segs, ADD, mh], { v: "eus.round.add/1", matter: m, ts: Date.now() });
+      let ex = s.extraAgenda.get(rk); if (!ex) { ex = new Map(); s.extraAgenda.set(rk, ex); }
+      ex.set(keyOf(m), m);
+    }
+    s.summaryCache.delete(rk);
     emitRound(k, { t: "add", path: segs, at: entry.at });
-    return { path: segs, agenda: existing };
+    return { path: segs, agenda: agendaOf(s, entry) };
   }
 
   async function say(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const segs = toSegs(o.path);
-    const text = str(o.text, 4000);
+    const s = st(k), o = obj(p), segs = toSegs(o.path), text = str(o.text, 4000);
     if (!text) throw new Error("say requires text");
     if (!k._svc || !k._svc.has("topic")) throw new Error("topic service unavailable");
-    const rk = keyOf(segs);
-    let entry = s.rounds.get(rk);
-    if (!entry) {
-      const claims = await k.ledger.at(segs).catch(() => []);
-      let best = null;
-      for (const c of claims) if (c.hash && (!best || c.ts > best.ts)) best = c;
-      if (best) await ingestRoundClaim(k, rk, best.pub, best);
-      entry = s.rounds.get(rk);
-    }
-    const at = entry ? entry.at : segs.slice(0, -2);
+    const entry = s.rounds.get(keyOf(segs)), at = entry ? entry.at : segs.slice(0, -2);
     const talkPath = entry && entry.doc && entry.doc.talk ? toSegs(entry.doc.talk) : null;
-    let res;
-    if (o.parent) {
-      res = await k.call("topic.post", { kind: "note", parent: toSegs(o.parent), text });
-    } else if (talkPath && talkPath.length >= 3) {
-      res = await k.call("topic.post", { kind: "note", parent: talkPath, text });
-    } else {
-      const subject = topicSubjectFor(segs);
-      res = await k.call("topic.post", { kind: "note", subject, text });
-    }
+    const res = o.parent
+      ? await k.call("topic.post", { kind: "note", parent: toSegs(o.parent), text })
+      : (talkPath && talkPath.length >= 3
+        ? await k.call("topic.post", { kind: "note", parent: talkPath, text })
+        : await k.call("topic.post", { kind: "note", subject: topicSubjectFor(segs), text }));
     emitRound(k, { t: "say", path: segs, at });
     return res;
   }
 
+  /** Closing writes a signed summary for people to read; it decides nothing (LT.Pact.decide decides). */
   async function closeRound(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const segs = toSegs(o.path || p);
-    const rk = keyOf(segs);
-    const entry = s.rounds.get(rk);
+    const s = st(k), o = obj(p), segs = toSegs(o.path || p), rk = keyOf(segs), entry = s.rounds.get(rk);
     if (!entry) throw new Error("round not found");
-    if (!(await canChair(k, entry))) throw new Error("chair or clerk role required");
-    const closedAt = Date.now();
-    const { itemResults, here, of } = await computeRoundTally(k, s, entry, closedAt);
+    if (entry.readOnly) throw new Error("legacy round is read-only");
+    const closedAt = Date.now(), { itemResults, here, of } = await computePactTally(k, s, entry);
     const items = itemResults.map((ir) => ({
-      path: ir.path,
-      outcome: ir.tally.passed,
-      for: ir.tally.for,
-      got: ir.tally.got,
-      of: ir.tally.of,
-      missing: ir.tally.missing,
-      need: ir.tally.need,
-      dissent: ir.dissent,
-      answersHash: ir.tally.answersHash,
+      path: ir.path, caseId: ir.caseId, outcome: ir.tally.passed, for: ir.tally.for,
+      got: ir.tally.got, of: ir.tally.of, missing: ir.tally.missing, need: ir.tally.need,
+      dissent: ir.dissent, answersHash: ir.tally.answersHash,
     }));
     const resultDigest = await sha256Canon({ round: entry.path, items });
-    const seatKey = (entry.doc.up ? keyOf(toSegs(entry.doc.up)) : "") + "|" + keyOf(entry.at);
-    const line = await signResultLine(k, entry.at, seatKey, resultDigest);
     const resultDoc = {
-      v: RESULT_V,
-      round: entry.path.slice(),
-      at: entry.at.slice(),
-      title: entry.doc.title,
-      rule: normRule(entry.doc.rule),
-      chair: k.id.pubHex,
-      closedAt,
-      here,
-      of,
-      items,
-      resultDigest,
-      line,
-      next: str(o.next || "", 300),
+      v: RESULT_V, round: entry.path.slice(), pactId: entry.doc.pactId, at: entry.at.slice(),
+      title: entry.doc.title, rule: normRule(entry.doc.rule), by: k.id.pubHex, chair: entry.doc.chair || entry.author,
+      closedAt, here, of, items, resultDigest, next: str(o.next || "", 300),
     };
-    const resPath = [...entry.path, RESULT];
-    const claim = await k.db.writeJSON(resPath, resultDoc);
-    const rec = { doc: resultDoc, pub: k.id.pubHex, ts: closedAt, hash: claim.hash };
-    s.results.set(rk, rec);
-    let byHash = s.allResults.get(rk);
-    if (!byHash) { byHash = new Map(); s.allResults.set(rk, byHash); }
-    byHash.set(claim.hash, rec);
+    const claim = await k.db.writeJSON([...entry.path, RESULT], resultDoc);
+    s.results.set(rk, { doc: resultDoc, pub: k.id.pubHex, ts: closedAt, hash: claim.hash });
+    s.summaryCache.delete(rk);
     emitRound(k, { t: "close", path: entry.path, at: entry.at });
     return resultDoc;
   }
 
   async function liveRound(k, p) {
-    const s = st(k);
-    const o = obj(p);
-    const segs = toSegs(o.path || p);
-    const rk = keyOf(segs);
-    const entry = s.rounds.get(rk);
+    const s = st(k), o = obj(p), segs = toSegs(o.path || p), rk = keyOf(segs), entry = s.rounds.get(rk);
     if (!entry) throw new Error("round not found");
-    const room = entry.doc.live || ("round-" + entry.id);
+    const room = s.liveRoom.get(rk) || entry.doc.live || ("round-" + entry.id);
     if (k._svc && k._svc.has("media") && !o.dry) {
-      const { who } = await computeRoundTally(k, s, entry);
-      const peers = who.filter((w) => w.pub && w.pub !== k.id.pubHex).map((w) => ({ pub: w.pub }));
-      await k.call("media.call", { peers, video: !!o.video, title: String(entry.doc.title || "Round"), gid: room }).catch(() => {});
+      const { who } = await computePactTally(k, s, entry);
+      await k.call("media.call", { peers: who.filter((w) => w.pub && w.pub !== k.id.pubHex).map((w) => ({ pub: w.pub })), video: !!o.video, title: String(entry.doc.title || "Round"), gid: room }).catch(() => {});
     }
-    if (entry.doc.live !== room && (await canChair(k, entry))) {
-      const next = Object.assign({}, entry.doc, { live: room, ts: Date.now() });
-      await k.db.writeJSON(segs, next);
-      s.rounds.set(rk, Object.assign({}, entry, { doc: next }));
+    if (!entry.readOnly && s.liveRoom.get(rk) !== room) {
+      await k.db.writeJSON([...segs, LIVE], { v: "eus.round.live/1", room, ts: Date.now() });
+      s.liveRoom.set(rk, room); s.summaryCache.delete(rk);
     }
     emitRound(k, { t: "live", path: segs, at: entry.at });
     return { room, path: segs };
+  }
+
+  async function recogniseApi(k, p) {
+    const o = obj(p);
+    if (Array.isArray(o.set)) return { rules: await saveRecRules(k, o.set) };
+    if (o.add) { const cur = await getRecRules(k); return { rules: await saveRecRules(k, [...cur, o.add]) }; }
+    if (o.remove != null) {
+      const cur = await getRecRules(k);
+      const next = typeof o.remove === "number" ? cur.filter((_, i) => i !== o.remove) : cur.filter((r) => r.id !== o.remove && r.tag !== o.remove && r.pactId !== o.remove);
+      return { rules: await saveRecRules(k, next) };
+    }
+    if (o.path) { const e = st(k).rounds.get(keyOf(toSegs(o.path))); return isRecognised(k, e); }
+    return { rules: await getRecRules(k) };
+  }
+
+  async function mergeCaseApi(k, p) {
+    const s = st(k), o = obj(p), segs = toSegs(o.path), entry = s.rounds.get(keyOf(segs));
+    if (!entry || entry.readOnly) throw new Error("pact round not found");
+    const mPath = o.matter ? toSegs(o.matter) : agendaOf(s, entry)[0];
+    const c = await P().open(entry.doc.pactId, mPath, entry.doc.closes || undefined);
+    const lines = await collectLinesFor(s, entry.doc.pact, mPath, entry.doc.closes || undefined);
+    const acts = Array.isArray(o.acts) ? o.acts : (s.done.has(c.id) ? [s.done.get(c.id)] : []);
+    return P().merge(entry.doc.pactId, entry.doc.pact, c, lines, acts, async (id) => s.pacts.get(id) || null);
   }
 
   function mount(k) {
@@ -1268,37 +1059,42 @@
     s.ready = loadAll(k).catch((e) => console.warn("round load", e && e.message || e));
     const ready = (fn) => async (p) => { await st(k).ready; return fn(k, p); };
     k.svc("round", {
-      list: ready(listRounds),
-      get: ready(getRound),
-      open: ready(openRound),
-      seat: ready(seatChild),
-      add: ready(addAgenda),
-      say: ready(say),
-      close: ready(closeRound),
-      live: ready(liveRound),
-      roster: ready(createRoster),
-      proof: ready(rosterProof),
-      verifyProof: (p) => verifyProofApi(p),
+      list: ready(listRounds), get: ready(getRound), open: ready(openRound),
+      answer: ready(answerRound), add: ready(addAgenda), say: ready(say),
+      close: ready(closeRound), live: ready(liveRound),
+      roster: ready(createRoster), proof: ready(rosterProof), verifyProof: (p) => verifyProofApi(p),
+      recognise: ready(recogniseApi), merge: ready(mergeCaseApi),
     }, {
-      _hint: "group rounds at <path>/.round/<id>: reader-computed tallies, Merkle verifiable electorate (>500 seats), seated nested realms, rule.js once proofs, signed minutes",
-      list: { hint: "rounds under realm {at?, state?}", sig: "<json>", readOnly: true },
-      get: { hint: "one round with agenda tallies, participants, seated kids, discussion {path}", sig: "<json>", readOnly: true },
-      open: { hint: "open a round {at, title, agenda|pile, who, rule, seats?, opens?, closes?, live?, up?}", sig: "<json>" },
-      seat: { hint: "accept/fix child seat(s) before close {path, seat|seats}", sig: "<json>" },
-      add: { hint: "add matter(s) to agenda {path, matter|matters}", sig: "<json>" },
+      _hint: "round tables on core/pact.js: hash-bound pacts, signed pact lines via bond signer queue, reader-computed LT.Pact.decide tallies, tag-based recognition, once-per-device carry-out",
+      list: { hint: "rounds under realm {at?, state?, ref?}", sig: "<json>", readOnly: true },
+      get: { hint: "one round with pact tallies, seats, recognition, discussion {path}", sig: "<json>", readOnly: true },
+      open: { hint: "open a hash-bound pact round {at, title, agenda|pile, who, rule, seats?, opens?, closes?, live?, up?}", sig: "<json>" },
+      answer: { hint: "sign a pact line for a case on a round {path, matter?, act, note?}", sig: "<json>" },
+      add: { hint: "append matter(s) to agenda {path, matter|matters}", sig: "<json>" },
       say: { hint: "post discussion note via topic {path, text, parent?}", sig: "<json>" },
-      close: { hint: "close round and sign minutes + rule.js once line {path, next?}", sig: "<json>" },
+      close: { hint: "sign readable summary minutes (decides nothing) {path, next?}", sig: "<json>" },
       live: { hint: "attach or start live media room {path, video?}", sig: "<json>" },
-      roster: { hint: "sign a Merkle-committed voter roster for >500 seats {at, tag|pubs, weights?} -> {path, root, n, chunks}", sig: "<json>" },
-      proof: { hint: "compute Merkle membership proof for a voter {path|roster, pub}", sig: "<json>", readOnly: true },
-      verifyProof: { hint: "verify a voter Merkle membership proof offline {pub, weight?, proof, root}", sig: "<json>", readOnly: true },
+      roster: { hint: "sign Merkle-committed voter roster {at, tag|pubs, weights?}", sig: "<json>" },
+      proof: { hint: "compute Merkle membership proof {path|roster, pub}", sig: "<json>", readOnly: true },
+      verifyProof: { hint: "verify Merkle membership proof offline {pub, weight?, proof, root}", sig: "<json>", readOnly: true },
+      recognise: { hint: "read/write relation-tag recognition rules or check a round {set|add|remove|path}", sig: "<json>" },
+      merge: { hint: "reconcile acts done while apart via LT.Pact.merge {path, matter?, acts?}", sig: "<json>", readOnly: true },
     });
     return s.ready;
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    /** Is this matter on the agenda of a table? Its answers are votes. */
-    Round: { mount, onTable: async (k, path) => { if (!st(k).loaded) await loadAll(k); const key = keyOf(toSegs(path)); for (const r of st(k).rounds.values()) if (((r.doc && r.doc.agenda) || []).some((x) => keyOf(toSegs(x)) === key)) return true; return false; }, evaluateRule, normRule, topicSubjectFor, sha256Canon, _state: st },
+    Round: {
+      mount,
+      onAnswer: onMatterAnswer,
+      onTable: async (k, path) => {
+        if (!st(k).loaded) await loadAll(k);
+        const key = keyOf(toSegs(path));
+        for (const r of st(k).rounds.values()) if (agendaOf(st(k), r).some((x) => keyOf(x) === key)) return true;
+        return false;
+      },
+      normRule, topicSubjectFor, sha256Canon, _state: st,
+    },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/round.js", __lt_core_round);
 })();

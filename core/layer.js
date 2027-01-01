@@ -119,6 +119,24 @@
     }
     return out;
   }
+  /** If a choice corresponds to ONE exact real path (path, seg, or part facet with no content filters), return that path array; else undefined. */
+  function exactPathForChoice(resolved, effLevel, val) {
+    if (!effLevel || !effLevel.by) return undefined;
+    const by = effLevel.by, filters = (resolved && resolved.filters) || [];
+    for (let i = 0; i < filters.length; i++) {
+      if (!filters[i].level || !filters[i].level.by || filters[i].level.by.seg === undefined) return undefined;
+    }
+    if (by.part) { const pp = parse(val); return !pp.choices.length && pp.path.length ? pp.path : undefined; }
+    if (by.seg !== undefined) {
+      const segs = new Map();
+      for (let i = 0; i < filters.length; i++) segs.set(filters[i].level.by.seg, String(filters[i].value));
+      segs.set(by.seg, String(val));
+      const maxS = Math.max(...segs.keys()), tail = [];
+      for (let i = 0; i <= maxS; i++) { if (!segs.has(i) || !segs.get(i)) return undefined; tail.push(segs.get(i)); }
+      return [...(resolved.curPath || []), ...tail];
+    }
+    return undefined;
+  }
 
   // ---- declaration normalization ------------------------------------------------------------
   function normBy(raw) {
@@ -884,6 +902,7 @@
             || (cd && cd.declared && cd.decl.label) || cn.seg;
           kidMap.set(cn.seg, {
             ref: "/" + cn.path.join("/"),
+            at: cn.path.slice(),
             label: lab,
             kind: cd && cd.declared ? cd.decl.kind : undefined,
             n,
@@ -916,6 +935,7 @@
               const cd = s.knownLayers.has(ck) ? await readDecl(k, cPath) : null;
               kd = {
                 ref: "/" + cPath.join("/"),
+                at: cPath.slice(),
                 label: (level && level.names && Object.prototype.hasOwnProperty.call(level.names, seg) && level.names[seg])
                   || (cd && cd.declared && cd.decl.label) || seg,
                 kind: cd && cd.declared ? cd.decl.kind : undefined,
@@ -967,7 +987,7 @@
           const inRes = await collectInLinks(k, ix, segs, [segs], buildRealmMask(ix, [segs]), stIdx, dir);
           for (const sl of inRes.accepted.keys()) { n++; if (ix._get(sl, "late") === 1) lt++; w = Math.max(w, ix._get(sl, "weight")); }
         }
-        if (n > 0) kids.push({ ref: "/" + segs.join("/"), label: pd.decl.label || segs[segs.length - 1], kind: pd.decl.kind, n, late: lt, weight: w, more: true, object: true });
+        if (n > 0) kids.push({ ref: "/" + segs.join("/"), at: segs.slice(), label: pd.decl.label || segs[segs.length - 1], kind: pd.decl.kind, n, late: lt, weight: w, more: true, object: true });
       }
       const res = { total, late, claimed: 0, kids, loose: Math.max(0, total - held), exact: true, placed: total };
       if (s.treeCache.size > 128) s.treeCache.clear();
@@ -1000,8 +1020,9 @@
         const lab = (level.names && Object.prototype.hasOwnProperty.call(level.names, pt.ref) && level.names[pt.ref])
           || pt.label || (pd.declared && pd.decl.label) || (pp.path.length ? pp.path[pp.path.length - 1] : pt.ref);
         const pNode = ix.nodes.get(keyOf(pp.path));
+        const atPath = !pp.choices.length && pp.path.length ? pp.path.slice() : undefined;
         kids.push({
-          ref: kidRef, label: lab, kind: pd.declared ? pd.decl.kind : undefined,
+          ref: kidRef, ...(atPath ? { at: atPath } : {}), label: lab, kind: pd.declared ? pd.decl.kind : undefined,
           n, late: lt, weight: w,
           more: pd.declared || !!(pNode && pNode.children.size > 0) || n > 0,
           object: true,
@@ -1137,8 +1158,10 @@
     const kids = [];
     for (const [val, b] of buckets.entries()) {
       const kidRef = resolved.ref + "~" + encodeURIComponent(activeFacet.id) + "=" + encodeURIComponent(val);
+      const atPath = exactPathForChoice(resolved, effLevel, val);
       kids.push({
         ref: kidRef,
+        ...(atPath ? { at: atPath } : {}),
         label: levelName(ix, dir, effLevel, val),
         n: b.n,
         late: b.late,
@@ -2708,6 +2731,7 @@
               || (cd && cd.declared && cd.decl.label) || cn.seg;
             kidMap.set(cn.seg, {
               ref: "/" + cn.path.join("/"),
+              at: cn.path.slice(),
               label: lab,
               kind: cd && cd.declared ? cd.decl.kind : undefined,
               object: !!(cd && cd.declared),
@@ -2737,6 +2761,7 @@
                 const cd = s.knownLayers.has(ck) ? await readDecl(k, cPath) : null;
                 kd = {
                   ref: "/" + cPath.join("/"),
+                  at: cPath.slice(),
                   label: (effLevel.names && Object.prototype.hasOwnProperty.call(effLevel.names, seg) && effLevel.names[seg])
                     || (cd && cd.declared && cd.decl.label) || seg,
                   kind: cd && cd.declared ? cd.decl.kind : undefined,
@@ -2779,6 +2804,7 @@
           heldN += n; placedW += relW;
           buckets.push({
             ref: "/" + segs.join("/"),
+            at: segs.slice(),
             label: pd.decl.label || segs[segs.length - 1],
             kind: pd.decl.kind,
             object: true,
@@ -2828,7 +2854,8 @@
           const pd = await readDecl(k, pp.path);
           const lab = (effLevel.names && Object.prototype.hasOwnProperty.call(effLevel.names, pt.ref) && effLevel.names[pt.ref])
             || pt.label || (pd.declared && pd.decl.label) || (pp.path.length ? pp.path[pp.path.length - 1] : pt.ref);
-          buckets.push({ ref: kidRef, label: lab, kind: pd.declared ? pd.decl.kind : undefined, object: true, n, late: lt, relW });
+          const atPath = !pp.choices.length && pp.path.length ? pp.path.slice() : undefined;
+          buckets.push({ ref: kidRef, ...(atPath ? { at: atPath } : {}), label: lab, kind: pd.declared ? pd.decl.kind : undefined, object: true, n, late: lt, relW });
         }
         const looseW = Math.max(0, totalN - placedN);
         candidates.push({
@@ -2920,8 +2947,10 @@
         const looseW = Math.max(0, totalN - placedN);
         const list = [];
         for (const [val, b] of pf.buckets.entries()) {
+          const atPath = exactPathForChoice(resolved, pf.effLevel, val);
           list.push({
             ref: resolved.ref + "~" + encodeURIComponent(pf.fc.id) + "=" + encodeURIComponent(val),
+            ...(atPath ? { at: atPath } : {}),
             label: levelName(ix, dir, pf.effLevel, val),
             n: b.n, late: b.late, relW: b.relW,
           });
@@ -3096,8 +3125,10 @@
         const sf = scanFacets[fi];
         const list = [];
         for (const [val, b] of sf.buckets.entries()) {
+          const atPath = exactPathForChoice(resolved, sf.effLevel, val);
           list.push({
             ref: resolved.ref + "~" + encodeURIComponent(sf.fc.id) + "=" + encodeURIComponent(val),
+            ...(atPath ? { at: atPath } : {}),
             label: levelName(ix, dir, sf.effLevel, val),
             n: b.n, late: b.late, relW: b.relW,
           });
@@ -3209,8 +3240,10 @@
           if (n <= 0) continue;
           coveredW += rw;
           const pd = await readDecl(k, pp.path);
+          const atPath = !pp.choices.length && pp.path.length ? pp.path.slice() : undefined;
           list.push({
             ref: resolved.ref + "~" + encodeURIComponent(fc.id) + "=" + encodeURIComponent(pt.ref),
+            ...(atPath ? { at: atPath } : {}),
             label: pt.label || (pd.declared && pd.decl.label) || pp.path[pp.path.length - 1] || pt.ref,
             object: true, n, late: 0, relW: rw,
           });
@@ -3238,7 +3271,8 @@
         const kidRef = isPath && !resolved.filters.length
           ? "/" + [...curPath, val].join("/")
           : resolved.ref + "~" + encodeURIComponent(fc.id) + "=" + encodeURIComponent(val);
-        list.push({ ref: kidRef, label: levelName(null, null, effLevel, val), n: b.n, late: 0, relW: b.relW });
+        const atPath = exactPathForChoice(resolved, effLevel, val);
+        list.push({ ref: kidRef, ...(atPath ? { at: atPath } : {}), label: levelName(null, null, effLevel, val), n: b.n, late: 0, relW: b.relW });
       }
       candidates.push({
         facet: fc.id, label: qLabel,
@@ -3370,6 +3404,7 @@
       if (b.late) item.late = b.late;
       if (b.kind !== undefined) item.kind = b.kind;
       if (b.object) item.object = true;
+      if (b.at) item.at = b.at;
       return item;
     });
     const rem = Math.max(0, winner.allChoices.length - (off + choices.length)) + (winner.overflowN > 0 ? 1 : 0);

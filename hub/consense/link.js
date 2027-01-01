@@ -291,16 +291,22 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
       return run;
     }
 
+    const appPathOf = (app) => {
+      if (Array.isArray(app)) return app.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+      const s = String(app || "").trim().toLowerCase();
+      if (s === "talk") return ["hub", "worldtalk"];
+      return s.includes("/") ? s.split("/").filter(Boolean) : ["hub", s];
+    };
     function isBlocked(st, pub) {
       return !!(st && st.blocked && st.blocked[normPub(pub)]);
     }
     function isAppOff(st, appId, pub) {
       const p = normPub(pub);
-      return !!(st && st.apps && st.apps[appId] && st.apps[appId][p] === false);
+      return !!(LT.Gate && LT.Gate.hears && !LT.Gate.hears(kernel, appPathOf(appId), p));
     }
     function isTalkOff(st, pub) {
       const p = normPub(pub);
-      return isBlocked(st, p) || isAppOff(st, "talk", p);
+      return isBlocked(st, p) || isAppOff(st, ["hub", "worldtalk"], p);
     }
 
     // ---- social profiles (delegated to core social.profile / social.setProfile) ----
@@ -1601,7 +1607,7 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
           peers = [{ pub, tid: peer.traceid, name: displayName(pub, peer.traceid) }];
         }
         if (!peers.length) throw new Error(zh("No one to call yet.", "還沒有可以通話的人。", "还没有可以通话的人。"));
-        return kernel.call("media.call", { peers, video: !!video, title, gid });
+        return kernel.call("media.call", { peers, video: !!video, title, gid, appPath: ["hub", "worldtalk"] });
       },
 
       /** What programs offer in this conversation: the same list every place where people talk shows. */
@@ -1927,50 +1933,41 @@ LT.registerApp("consense/link", function (kernel, LT, target) {
           tid: String(v.tid || ""),
           name: displayName(v.pub, v.tid),
         }));
-        return {
-          apps: [
-            { id: "talk", label: zh("Messages", "訊息", "消息"), on: !isTalkOff(st, p) },
-            { id: "topic", label: zh("Round table", "圓桌", "圆桌"), on: !isAppOff(st, "topic", p) },
-            { id: "market", label: zh("Market", "市集", "集市"), on: !isAppOff(st, "market", p) },
-          ],
-          vouchers,
-          of: (circle && circle.people) | 0,
-        };
+        const denied = await kernel.call("net.denied").catch(() => []);
+        const apps = [
+          { id: "hub/worldtalk", label: zh("Messages", "訊息", "消息"), on: !isTalkOff(st, p) },
+          { id: "hub/topic", label: zh("Round table", "圓桌", "圆桌"), on: !isAppOff(st, "hub/topic", p) },
+          { id: "hub/market", label: zh("Market", "市集", "集市"), on: !isAppOff(st, "hub/market", p) },
+        ];
+        const known = new Set(["hub/worldtalk", "hub/topic", "hub/market"]);
+        for (const pk of (kernel.trust && kernel.trust.personCutPaths ? kernel.trust.personCutPaths(p) : [])) {
+          if (pk.startsWith("hub/") && !known.has(pk)) apps.push({ id: pk, label: pk.slice(4), on: false });
+        }
+        return { apps, machineCut: Array.isArray(denied) && denied.includes(p), vouchers, of: (circle && circle.people) | 0 };
       },
 
       async setApp(pub, app, on) {
         const p = normPub(pub);
-        const appId = String(app || "").trim().toLowerCase();
+        const appPath = appPathOf(app);
         if (!PUB_RE.test(p) || p === mePub()) throw new Error("bad pub");
-        if (!APP_ID_RE.test(appId)) throw new Error("bad app id");
-        const enable = !!on;
-        const st0 = await ensureState();
-        const legacyBlock = appId === "talk" && enable && st0.blocked && st0.blocked[p] ? st0.blocked[p] : null;
-        if (legacyBlock) {
-          await kernel.call("social.block", { pub: p, tid: legacyBlock.tid || (await resolvePeer(p)).traceid, on: false });
-          await syncState();
-          await refreshRoster();
-          await refreshTags();
-          notifySoon();
-          return;
-        }
-        // Device-scoped per-app switch in state.apps only: never calls people.set([]) or net.deny.
-        await mutateState((s) => {
-          if (!s.apps || typeof s.apps !== "object" || Array.isArray(s.apps)) s.apps = {};
-          if (!s.apps[appId] || typeof s.apps[appId] !== "object" || Array.isArray(s.apps[appId])) s.apps[appId] = {};
-          if (enable) {
-            delete s.apps[appId][p];
-            if (!Object.keys(s.apps[appId]).length) delete s.apps[appId];
-          } else {
-            s.apps[appId][p] = false;
-          }
-        });
-        if (appId === "talk" && !enable) {
-          typingUntil.delete(p);
-          kernel.call("notify.readThread", noticeThread(p)).catch(() => {});
-        }
+        if (!appPath.length || !appPath.every((s) => APP_ID_RE.test(s))) throw new Error("bad app id");
+        const peer = await resolvePeer(p);
+        await kernel.call("social.block", { pub: p, tid: peer.traceid || "", app: appPath, on: !on });
+        if (appPath.join("/") === "hub/worldtalk" && !on) typingUntil.delete(p);
+        await syncState();
+        await refreshRoster();
+        await refreshTags();
         peopleDirty = true;
         notifySoon();
+      },
+
+      async setMachineCut(pub, on) {
+        const p = normPub(pub);
+        if (!PUB_RE.test(p) || p === mePub()) throw new Error("bad pub");
+        await kernel.call(on ? "net.deny" : "net.allow", [p]);
+        peopleDirty = true;
+        notifySoon();
+        return { pub: p, machineCut: !!on };
       },
 
       async flag(key, name, on) {

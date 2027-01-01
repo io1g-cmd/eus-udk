@@ -1878,7 +1878,9 @@
       async list() {
         if (!k._svc || !k._svc.has("bond")) return [];
         const res = await k.call("bond.kin").catch(() => null);
-        return ((res && res.asks) || []).map((a) => ({
+        // A change my lock already knows how to settle is asked there, once.
+        const pins = L().Lock && L().Lock._state ? L().Lock._state(k).pins : null, asked = (a) => { const p = pins && pins.get(lc(a.old)); return !!(p && p.rootId); };
+        return ((res && res.asks) || []).filter((a) => !asked(a)).map((a) => ({
           at: ["bond", "kin"],
           id: "kin-" + String(a.id || lc(a.pub).slice(0, 16)),
           from: a.pub || "",
@@ -1985,6 +1987,25 @@
   }
 
   // ---- core operations ----------------------------------------------------------------------
+  // ---- Whose matter is it: the nearest mark on the place says so -----------------------------
+  const NOT_CIRCLE = new Set(["chat", "follow", "hub", "bond", "service", "blocked", "ignored"]);
+  /** A place opened to a circle is that circle's; a place inside a program is that program's; the rest is mine.
+   *  Asked once for each place, and again only when the marks change. */
+  async function sideOf(k, s, at) {
+    const marks = k.trust && k.trust._localTrustIndex ? await k.trust._localTrustIndex().catch(() => null) : null;
+    if (!s.sides || s.sides.marks !== marks) s.sides = { marks, of: new Map() };
+    const key = keyOf(at), had = s.sides.of.get(key); if (had) return had;
+    const r = marks ? await k.trust.pathTagsFor(at).catch(() => null) : null, deep = r && !r.cut ? toSegs(r.at).length : 0;
+    const tag = deep > 1 ? (r.tags || []).map((t) => (t && typeof t === "object" ? t.tag : t)).find((t) => t && !NOT_CIRCLE.has(t) && !String(t).startsWith("p:")) : "";
+    const side = tag ? { id: "tag:" + tag, tag } : at[0] === "hub" && at.length > 1 ? { id: "app:" + at[1], app: appOf(at.slice(0, 2)) } : { id: "me" };
+    s.sides.of.set(key, side); return side;
+  }
+  async function sides(k, p) {
+    const s = st(k), stIdx = Math.max(0, STATES.indexOf(obj(p).state || "open")), out = new Map(); s.ix.advanceDue(Date.now());
+    for (const pile of s.ix.piles) { const n = pile.byState[stIdx]; if (n <= 0) continue; const side = await sideOf(k, s, pile.at), x = out.get(side.id) || Object.assign({ n: 0, late: 0 }, side); x.n += n; x.late += pile.late[stIdx]; out.set(side.id, x); }
+    return [...out.values()].sort((a, b) => (b.id === "me") - (a.id === "me") || (b.id[0] === "t") - (a.id[0] === "t") || b.n - a.n);
+  }
+
   async function view(k, p) {
     const s = st(k);
     const o = obj(p);
@@ -2116,10 +2137,11 @@
       kids.sort((a, b) => (b.weight - a.weight) || (b.late - a.late) || (b.n - a.n));
     }
 
-    const snapKey = `${s.ix.epoch}|${atKey}|${stateName}|${kind}|${from}|${q}|${sort}`;
+    const side = str(o.side || "", 120); if (side) for (const pile of s.ix.piles) if (pile.byState[stIdx] > 0) await sideOf(k, s, pile.at);
+    const snapKey = `${s.ix.epoch}|${side}|${atKey}|${stateName}|${kind}|${from}|${q}|${sort}`;
     let sortedPiles = s.ix.viewSnap.get(snapKey);
     if (!sortedPiles) {
-      const cand = s.ix.collectPiles(at, stIdx, kind, from, q);
+      let cand = s.ix.collectPiles(at, stIdx, kind, from, q); if (side) cand = cand.filter((x) => (s.sides.of.get(keyOf(x.at)) || {}).id === side);
       const cmp = sort === "due"
         ? (a, b) => ((s.ix.pileFace(a, stIdx).due || 1e18) - (s.ix.pileFace(b, stIdx).due || 1e18)) || (b.last - a.last)
         : sort === "new"
@@ -2134,7 +2156,7 @@
     }
 
     const page = sortedPiles.slice(off, off + limit);
-    const piles = await Promise.all(page.map((pile) => materializePile(k, s, pile, stIdx)));
+    const piles = await Promise.all(page.map(async (pile) => Object.assign(await materializePile(k, s, pile, stIdx), { side: (await sideOf(k, s, pile.at)).id })));
     return {
       at,
       crumbs,
@@ -2298,8 +2320,11 @@
     }
 
     if (actDef.does) {
-      const repMat = await materializeMatter(k, s, repSlot);
-      await execDoes(k, actDef.does, repMat);
+      const onTbl = LT.Round && LT.Round.onTable ? await LT.Round.onTable(k, s.ix.slotPath(repSlot)) : false;
+      if (!onTbl) {
+        const repMat = await materializeMatter(k, s, repSlot);
+        await execDoes(k, actDef.does, repMat);
+      }
     }
 
     const total = targetSlots.length;
@@ -2325,6 +2350,9 @@
           writtenPaths.push(mPath);
         }
         recordAnswer(s, mPath, k.id.pubHex, ansDoc);
+        if (LT.Round && typeof LT.Round.onAnswer === "function") {
+          await LT.Round.onAnswer(k, mPath, ansDoc).catch(() => {});
+        }
         s.ix.mineAns.set(sl, ansDoc);
         s.ix.setState(sl, ST_MINE);
       }
@@ -3047,6 +3075,7 @@
     const ready = (fn) => async (...a) => { await st(k).ready; return fn(k, ...a); };
     k.svc("matter", {
       view: ready(view),
+      sides: ready(sides),
       list: ready(listPile),
       get: ready(getMatter),
       answers: ready(answers),
@@ -3059,7 +3088,8 @@
       source: (name, adapter) => registerSource(k, name, adapter),
     }, {
       _hint: "universal matters: asks at <path>/.ask/<id>, verifiable single or realm-scoped Merkle bulk answers via matter.answers({at|path, after}) and event 'matter.answer'",
-      view: { hint: "rollup view {at, q?, kind?, from?, state?, sort?, limit?, after?}", sig: "<json>", readOnly: true },
+      sides: { hint: "how what waits divides: mine, each circle's places, each program's {state?} -> [{id, tag|app, n, late}]", sig: "<json>", readOnly: true },
+      view: { hint: "rollup view {at, side?, q?, kind?, from?, state?, sort?, limit?, after?}", sig: "<json>", readOnly: true },
       list: { hint: "items inside one pile {pile, after?, limit?}", sig: "<json>", readOnly: true },
       get: { hint: "one matter {path}", sig: "<json>", readOnly: true },
       answers: { hint: "verified single + bulk answers {at|path, after?} -> [{path,pub,act,args,ts}] (listen to event 'matter.answer')", sig: "<json>", readOnly: true },
@@ -3084,6 +3114,7 @@
       _merkleRoot: merkleRoot,
       _chunkLeafHash: chunkLeafHash,
       CLOSED_DOES: [...CLOSED_DOES],
+      execDoes,
     },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/matter.js", __lt_core_matter);

@@ -317,7 +317,7 @@ try {
   await gate.waitForSelector("#g-build");
   await gate.waitForFunction(() => /ABI\s+\d+/.test(document.getElementById("g-build").textContent || ""));
   const line = await gate.locator("#g-build").innerText();
-  ok(/Electronic United System · PoC 2\.1 · build web · ABI \d+/.test(line), "login footer: " + line);
+  ok(/Electronic United System · PoC 2\.2 · build web · ABI \d+/.test(line), "login footer: " + line);
   const pe = await gate.evaluate(() => getComputedStyle(document.getElementById("g-build")).pointerEvents);
   ok(pe === "none", "login footer is not interactive");
   for (const [w, h] of SIZES) {

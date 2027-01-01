@@ -259,193 +259,89 @@
   }
 
   function sanitizeScope(raw, keepHits) {
-    const sc = obj(raw);
-    if (!sc) return null;
-    const eRaw = obj(sc.e);
-    const e = nil();
-    let hasE = false;
-    if (eRaw) {
-      for (const epKey of Object.keys(eRaw)) {
-        if (BAD_KEYS.has(epKey) || !/^-?\d{1,12}$/.test(epKey)) continue;
-        const b = obj(eRaw[epKey]);
-        if (!b) continue;
-        const bn = Math.floor(Number(b.n));
-        if (!Number.isFinite(bn) || bn <= 0) continue;
-        const a = nil();
-        const aRaw = obj(b.a);
-        if (aRaw) {
-          for (const ak of Object.keys(aRaw)) {
-            const cak = safeKey(ak, 48);
-            const av = Math.floor(Number(aRaw[ak]));
-            if (cak && Number.isFinite(av) && av > 0) a[cak] = av;
-          }
-        }
-        const f = nil();
-        const fRaw = obj(b.f);
-        if (fRaw) {
-          for (const fk of Object.keys(fRaw)) {
-            const cfk = safeKey(fk, 80);
-            const fm = obj(fRaw[fk]);
-            if (!cfk || !fm) continue;
-            const fa = nil();
-            let anyF = false;
-            for (const ak of Object.keys(fm)) {
-              const cak = safeKey(ak, 48);
-              const fv = Math.floor(Number(fm[ak]));
-              if (cak && Number.isFinite(fv) && fv > 0) { fa[cak] = fv; anyF = true; }
-            }
-            if (anyF) f[cfk] = fa;
-          }
-        }
-        e[epKey] = { n: bn, a, f };
-        hasE = true;
+    const sc = obj(raw); if (!sc) return null;
+    const eRaw = obj(sc.e), e = nil(); let hasE = false;
+    if (eRaw) for (const epKey of Object.keys(eRaw)) {
+      if (BAD_KEYS.has(epKey) || !/^-?\d{1,12}$/.test(epKey)) continue;
+      const b = obj(eRaw[epKey]), bn = b ? Math.floor(Number(b.n)) : 0; if (!Number.isFinite(bn) || bn <= 0) continue;
+      const a = nil(), aRaw = obj(b.a), f = nil(), fRaw = obj(b.f);
+      if (aRaw) for (const ak of Object.keys(aRaw)) { const cak = safeKey(ak, 48), av = Math.floor(Number(aRaw[ak])); if (cak && Number.isFinite(av) && av > 0) a[cak] = av; }
+      if (fRaw) for (const fk of Object.keys(fRaw)) {
+        const cfk = safeKey(fk, 80), fm = obj(fRaw[fk]); if (!cfk || !fm) continue;
+        const fa = nil(); let anyF = false;
+        for (const ak of Object.keys(fm)) { const cak = safeKey(ak, 48), fv = Math.floor(Number(fm[ak])); if (cak && Number.isFinite(fv) && fv > 0) { fa[cak] = fv; anyF = true; } }
+        if (anyF) f[cfk] = fa;
       }
+      e[epKey] = { n: bn, a, f }; hasE = true;
     }
     const h = [];
-    if (keepHits && Array.isArray(sc.h)) {
-      for (const item of sc.h.slice(-HIT_MAX)) {
-        if (!Array.isArray(item) || item.length < 2) continue;
-        const ts = Number(item[0]);
-        const ok = item[1] ? 1 : 0;
-        const id8 = safeKey(item[2] || "", 24);
-        if (Number.isFinite(ts) && ts > 0) h.push([ts, ok, id8]);
-      }
+    if (keepHits && Array.isArray(sc.h)) for (const it of sc.h.slice(-HIT_MAX)) {
+      if (!Array.isArray(it) || it.length < 2) continue;
+      const ts = Number(it[0]); if (Number.isFinite(ts) && ts > 0) h.push([ts, it[1] ? 1 : 0, safeKey(it[2] || "", 24)]);
     }
     if (!hasE && !h.length) return null;
-    const out = { e };
-    if (keepHits) {
-      const rk = realmKey(sc.r);
-      if (rk) out.r = rk;
-      if (h.length) out.h = h;
-    }
+    const out = { e }, rk = keepHits ? realmKey(sc.r) : "";
+    if (rk) out.r = rk;
+    if (keepHits && h.length) out.h = h;
     return out;
   }
-
   function sanitizeDoc(raw, fallbackDev) {
-    const o = obj(raw);
-    const doc = emptyDoc((o && o.dev) || fallbackDev);
+    const o = obj(raw), doc = emptyDoc((o && o.dev) || fallbackDev);
     if (!o) return doc;
     doc.ts = Number.isFinite(Number(o.ts)) ? Number(o.ts) : 0;
-    const kRaw = obj(o.k);
-    if (kRaw) {
-      for (const k of Object.keys(kRaw)) {
-        const ck = safeKey(k, 96);
-        if (!ck) continue;
-        const sc = sanitizeScope(kRaw[k], true);
-        if (sc) doc.k[ck] = sc;
-      }
-    }
-    const rRaw = obj(o.r);
-    if (rRaw) {
-      for (const r of Object.keys(rRaw)) {
-        const cr = realmKey(r);
-        if (!cr) continue;
-        const sc = sanitizeScope(rRaw[r], false);
-        if (sc) doc.r[cr] = sc;
-      }
-    }
+    const kRaw = obj(o.k), rRaw = obj(o.r);
+    if (kRaw) for (const k of Object.keys(kRaw)) { const ck = safeKey(k, 96), sc = ck ? sanitizeScope(kRaw[k], true) : null; if (sc) doc.k[ck] = sc; }
+    if (rRaw) for (const r of Object.keys(rRaw)) { const cr = realmKey(r), sc = cr ? sanitizeScope(rRaw[r], false) : null; if (sc) doc.r[cr] = sc; }
     return doc;
   }
-
   function applyScopeDelta(map, scopeKey, epStr, act, featKeys, sign, realmHint, hitEntry) {
     if (!scopeKey) return;
-    let sc = map[scopeKey];
-    if (!sc) {
-      if (sign < 0) return;
-      sc = { e: nil() };
-      map[scopeKey] = sc;
-    }
+    let sc = map[scopeKey]; if (!sc) { if (sign < 0) return; sc = { e: nil() }; map[scopeKey] = sc; }
     if (sign > 0 && realmHint) sc.r = realmHint;
-    let b = sc.e[epStr];
-    if (!b) {
-      if (sign < 0) return;
-      b = { n: 0, a: nil(), f: nil() };
-      sc.e[epStr] = b;
-    }
-    b.n += sign;
-    const na = (b.a[act] || 0) + sign;
-    if (na > 0) b.a[act] = na; else delete b.a[act];
-
+    let b = sc.e[epStr]; if (!b) { if (sign < 0) return; b = { n: 0, a: nil(), f: nil() }; sc.e[epStr] = b; }
+    b.n += sign; const na = (b.a[act] || 0) + sign; if (na > 0) b.a[act] = na; else delete b.a[act];
     for (let i = 0; i < featKeys.length; i++) {
-      const fk = featKeys[i];
-      let fm = b.f[fk];
-      if (!fm) {
-        if (sign < 0) continue;
-        fm = nil();
-        b.f[fk] = fm;
-      }
-      const nf = (fm[act] || 0) + sign;
-      if (nf > 0) fm[act] = nf; else delete fm[act];
+      const fk = featKeys[i]; let fm = b.f[fk];
+      if (!fm) { if (sign < 0) continue; fm = nil(); b.f[fk] = fm; }
+      const nf = (fm[act] || 0) + sign; if (nf > 0) fm[act] = nf; else delete fm[act];
       if (sign < 0 && !Object.keys(fm).length) delete b.f[fk];
     }
-
     if (hitEntry) {
-      if (sign > 0) {
-        if (!sc.h) sc.h = [];
-        sc.h.push(hitEntry);
-        if (sc.h.length > HIT_MAX) sc.h.splice(0, sc.h.length - HIT_MAX);
-      } else if (sc.h && sc.h.length) {
-        for (let i = sc.h.length - 1; i >= 0; i--) {
-          if (sc.h[i][0] === hitEntry[0] && sc.h[i][2] === hitEntry[2]) {
-            sc.h.splice(i, 1);
-            break;
-          }
-        }
+      if (sign > 0) { if (!sc.h) sc.h = []; sc.h.push(hitEntry); if (sc.h.length > HIT_MAX) sc.h.splice(0, sc.h.length - HIT_MAX); }
+      else if (sc.h && sc.h.length) {
+        for (let i = sc.h.length - 1; i >= 0; i--) if (sc.h[i][0] === hitEntry[0] && sc.h[i][2] === hitEntry[2]) { sc.h.splice(i, 1); break; }
         if (!sc.h.length) delete sc.h;
       }
     }
-
-    if (sign < 0) {
-      if (b.n <= 0) delete sc.e[epStr];
-      if (!Object.keys(sc.e).length && !(sc.h && sc.h.length)) delete map[scopeKey];
-    }
+    if (sign < 0) { if (b.n <= 0) delete sc.e[epStr]; if (!Object.keys(sc.e).length && !(sc.h && sc.h.length)) delete map[scopeKey]; }
   }
-
   function applyDelta(doc, rec, sign) {
     const epStr = String(rec.ep);
     if (rec.kind) applyScopeDelta(doc.k, rec.kind, epStr, rec.act, rec.featKeys, sign, rec.realm || "", rec.hitEntry || null);
     if (rec.realm) applyScopeDelta(doc.r, rec.realm, epStr, rec.act, rec.featKeys, sign, "", null);
   }
-
   function mergeScopeInto(dstMap, srcMap, keepHits) {
     for (const sk of Object.keys(srcMap)) {
-      const src = srcMap[sk];
-      let dst = dstMap[sk];
-      if (!dst) { dst = { e: nil() }; dstMap[sk] = dst; }
+      const src = srcMap[sk]; let dst = dstMap[sk]; if (!dst) { dst = { e: nil() }; dstMap[sk] = dst; }
       if (keepHits && src.r && !dst.r) dst.r = src.r;
       for (const epStr of Object.keys(src.e)) {
-        const sb = src.e[epStr];
-        let db = dst.e[epStr];
-        if (!db) { db = { n: 0, a: nil(), f: nil() }; dst.e[epStr] = db; }
+        const sb = src.e[epStr]; let db = dst.e[epStr]; if (!db) { db = { n: 0, a: nil(), f: nil() }; dst.e[epStr] = db; }
         db.n += sb.n;
         for (const ak of Object.keys(sb.a)) db.a[ak] = (db.a[ak] || 0) + sb.a[ak];
         for (const fk of Object.keys(sb.f)) {
-          const sfm = sb.f[fk];
-          let dfm = db.f[fk];
-          if (!dfm) { dfm = nil(); db.f[fk] = dfm; }
+          const sfm = sb.f[fk]; let dfm = db.f[fk]; if (!dfm) { dfm = nil(); db.f[fk] = dfm; }
           for (const ak of Object.keys(sfm)) dfm[ak] = (dfm[ak] || 0) + sfm[ak];
         }
       }
-      if (keepHits && src.h && src.h.length) {
-        if (!dst.h) dst.h = [];
-        for (const it of src.h) dst.h.push(it);
-      }
+      if (keepHits && src.h && src.h.length) { if (!dst.h) dst.h = []; for (const it of src.h) dst.h.push(it); }
     }
   }
-
   function mergeDocs(docs) {
     const out = emptyDoc("merged");
-    for (const d of docs) {
-      if (!d) continue;
-      if (d.k) mergeScopeInto(out.k, d.k, true);
-      if (d.r) mergeScopeInto(out.r, d.r, false);
-    }
+    for (const d of docs) if (d) { if (d.k) mergeScopeInto(out.k, d.k, true); if (d.r) mergeScopeInto(out.r, d.r, false); }
     for (const sk of Object.keys(out.k)) {
       const sc = out.k[sk];
-      if (sc.h && sc.h.length) {
-        sc.h.sort((a, b) => (a[0] - b[0]) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
-        if (sc.h.length > HIT_MAX) sc.h = sc.h.slice(sc.h.length - HIT_MAX);
-      }
+      if (sc.h && sc.h.length) { sc.h.sort((a, b) => (a[0] - b[0]) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0)); if (sc.h.length > HIT_MAX) sc.h = sc.h.slice(sc.h.length - HIT_MAX); }
     }
     return out;
   }
@@ -632,93 +528,33 @@
   }
 
   function enforceCap(doc, maxBytes) {
-    const cap = maxBytes || MAX_BYTES;
-    const soft = Math.min(SOFT_BYTES, Math.floor(cap * 0.92));
-    let json = JSON.stringify(doc);
-    let bytes = utf8Bytes(json);
+    const cap = maxBytes || MAX_BYTES, soft = Math.min(SOFT_BYTES, Math.floor(cap * 0.92));
+    let json = JSON.stringify(doc), bytes = utf8Bytes(json), evicted = 0;
     if (bytes <= cap) return { bytes, evicted: 0 };
-
-    let evicted = 0;
-    // Pass 1: evict lowest-count feature entries deterministically
     const entries = [];
-    for (const [isK, map] of [[0, doc.r], [1, doc.k]]) {
-      for (const sk of Object.keys(map)) {
-        const sc = map[sk];
-        for (const ep of Object.keys(sc.e)) {
-          const f = sc.e[ep].f;
-          for (const fk of Object.keys(f)) {
-            let tot = 0;
-            for (const ak of Object.keys(f[fk])) tot += f[fk][ak];
-            entries.push({ isK, sk, ep, epN: Number(ep), fk, tot });
-          }
-        }
-      }
+    for (const [isK, map] of [[0, doc.r], [1, doc.k]]) for (const sk of Object.keys(map)) for (const ep of Object.keys(map[sk].e)) {
+      const f = map[sk].e[ep].f;
+      for (const fk of Object.keys(f)) { let tot = 0; for (const ak of Object.keys(f[fk])) tot += f[fk][ak]; entries.push({ isK, sk, ep, epN: Number(ep), fk, tot }); }
     }
-    entries.sort((a, b) =>
-      (a.tot - b.tot) || (a.epN - b.epN) || (a.isK - b.isK) ||
-      (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0) || (a.fk < b.fk ? -1 : a.fk > b.fk ? 1 : 0)
-    );
+    entries.sort((a, b) => (a.tot - b.tot) || (a.epN - b.epN) || (a.isK - b.isK) || (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0) || (a.fk < b.fk ? -1 : a.fk > b.fk ? 1 : 0));
     for (let i = 0; i < entries.length && bytes > soft; ) {
-      const end = Math.min(entries.length, i + 64);
-      for (; i < end; i++) {
-        const it = entries[i];
-        const sc = (it.isK ? doc.k : doc.r)[it.sk];
-        if (sc && sc.e[it.ep] && sc.e[it.ep].f[it.fk]) {
-          delete sc.e[it.ep].f[it.fk];
-          evicted++;
-        }
-      }
-      json = JSON.stringify(doc);
-      bytes = utf8Bytes(json);
+      for (const end = Math.min(entries.length, i + 64); i < end; i++) { const it = entries[i], sc = (it.isK ? doc.k : doc.r)[it.sk]; if (sc && sc.e[it.ep] && sc.e[it.ep].f[it.fk]) { delete sc.e[it.ep].f[it.fk]; evicted++; } }
+      bytes = utf8Bytes(json = JSON.stringify(doc));
     }
-
-    // Pass 2: trim hit rings if still over cap
-    if (bytes > cap) {
-      for (const lim of [50, 10, 0]) {
-        for (const sk of Object.keys(doc.k)) {
-          const sc = doc.k[sk];
-          if (sc.h && sc.h.length > lim) {
-            if (lim === 0) delete sc.h;
-            else sc.h = sc.h.slice(sc.h.length - lim);
-            evicted++;
-          }
-        }
-        json = JSON.stringify(doc);
-        bytes = utf8Bytes(json);
-        if (bytes <= soft) break;
-      }
+    if (bytes > cap) for (const lim of [50, 10, 0]) {
+      for (const sk of Object.keys(doc.k)) { const sc = doc.k[sk]; if (sc.h && sc.h.length > lim) { if (lim === 0) delete sc.h; else sc.h = sc.h.slice(sc.h.length - lim); evicted++; } }
+      if ((bytes = utf8Bytes(json = JSON.stringify(doc))) <= soft) break;
     }
-
-    // Pass 3: evict oldest low-count epoch buckets deterministically
     if (bytes > cap) {
       const buckets = [];
-      for (const [isK, map] of [[0, doc.r], [1, doc.k]]) {
-        for (const sk of Object.keys(map)) {
-          for (const ep of Object.keys(map[sk].e)) {
-            buckets.push({ isK, sk, ep, epN: Number(ep), n: map[sk].e[ep].n });
-          }
-        }
-      }
-      buckets.sort((a, b) =>
-        (a.epN - b.epN) || (a.n - b.n) || (a.isK - b.isK) ||
-        (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0)
-      );
+      for (const [isK, map] of [[0, doc.r], [1, doc.k]]) for (const sk of Object.keys(map)) for (const ep of Object.keys(map[sk].e)) buckets.push({ isK, sk, ep, epN: Number(ep), n: map[sk].e[ep].n });
+      buckets.sort((a, b) => (a.epN - b.epN) || (a.n - b.n) || (a.isK - b.isK) || (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0));
       for (let i = 0; i < buckets.length && bytes > soft; i++) {
-        const it = buckets[i];
-        const map = it.isK ? doc.k : doc.r;
-        const sc = map[it.sk];
-        if (sc && sc.e[it.ep]) {
-          delete sc.e[it.ep];
-          if (!Object.keys(sc.e).length && !(sc.h && sc.h.length)) delete map[it.sk];
-          evicted++;
-        }
-        if ((i & 15) === 15 || i === buckets.length - 1) {
-          json = JSON.stringify(doc);
-          bytes = utf8Bytes(json);
-        }
+        const it = buckets[i], map = it.isK ? doc.k : doc.r, sc = map[it.sk];
+        if (sc && sc.e[it.ep]) { delete sc.e[it.ep]; if (!Object.keys(sc.e).length && !(sc.h && sc.h.length)) delete map[it.sk]; evicted++; }
+        if ((i & 15) === 15 || i === buckets.length - 1) bytes = utf8Bytes(json = JSON.stringify(doc));
       }
     }
-
     return { bytes, evicted };
   }
 

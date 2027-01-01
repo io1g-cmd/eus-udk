@@ -334,7 +334,7 @@ require_once __DIR__ . '/site/updates.php';
   <dialog class="enter-warn" id="enter-warn" aria-labelledby="enter-warn-title">
     <p class="enter-warn__name">
       <img class="eyebrow__seal" src="site/brand/eus-cross-badge-64.png" width="18" height="18" alt="">
-      <span>POC 2.1 · Shallow Disciple</span>
+      <span>POC 2.2 · Shallow Disciple</span>
       <span class="enter-warn__art" aria-hidden="true" lang="zh-Hant">膚淺之</span>
     </p>
     <h2 id="enter-warn-title">Before you enter</h2>

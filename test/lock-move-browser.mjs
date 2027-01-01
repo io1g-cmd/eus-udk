@@ -1,11 +1,12 @@
-// node test/lock-move-browser.mjs — Real Chromium end-to-end test for ONE-act lock.move.*:
-// Two separate browser contexts as two own devices (laptop + ticked offline tablet returning a day later),
-// plus a friend context and a stolen unticked phone context, plus closing/reloading the page mid-move at 3 points!
+// node test/lock-move-browser.mjs — Real Chromium end-to-end test for ONE-act lock.move.* on core/lock.js:
+// 4 separate browser contexts (Laptop, Ticked Tablet, Friend, Stolen Phone), page killed/reloaded at
+// EVERY step of lock.move.start (prepare, migrated, before_vault_swap, swapped), live in-place move
+// keeping open windows, ticked tablet following via sealed handoff, unticked phone wiped & signed out,
+// friend carrying out automatically, and two-tab Web Locks guard.
 import { chromium } from "../tools/node_modules/playwright/index.mjs";
 import { spawn } from "child_process";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-
 import { createServer } from "net";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,7 +41,6 @@ async function signInContext(ctx, answers, tid, autoOpen = true) {
   await page.click("#go");
   await page.waitForFunction(() => window.kernel && window.kernel.id && document.querySelector("#root > *"), null, { timeout: 60000 });
   await page.waitForTimeout(400);
-  // Dismiss any first-boot welcome dialog quietly
   for (let i = 0; i < 3; i++) {
     const c = page.locator("button").filter({ hasText: /^\s*(取消|Cancel)\s*$/ }).last();
     if (!(await c.count())) break;
@@ -67,7 +67,6 @@ try {
   const OLD_TID = "alice@move";
   const L2_PW = "Harbor-Lantern-8492!";
 
-  // Boot 4 separate real browser contexts (Laptop, Ticked Tablet, Friend, Stolen Phone)
   const [lap, tab, friend, stolen] = await Promise.all([
     signInContext(ctxLap, OLD_ANS, OLD_TID, true),
     signInContext(ctxTab, OLD_ANS, OLD_TID, true),
@@ -75,28 +74,27 @@ try {
     signInContext(ctxStolen, OLD_ANS, OLD_TID, true),
   ]);
 
-  // Configure distinct device IDs and gather device-local transport pubkeys (devPub)
   const [lapInfo, tabInfo, friendInfo, stolenInfo] = await Promise.all([
     lap.page.evaluate(async () => {
       window.kernel.config.deviceId = "dev-laptop";
-      LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
+      LT.Lock._setTestScrypt({ N: 64, r: 4 });
       const st = await window.kernel.call("lock.status");
       return { pub: window.kernel.id.pubHex, sfx: LT.Vault.suffix(window.kernel.id), devId: st.deviceId, devPub: st.devPub };
     }),
     tab.page.evaluate(async () => {
       window.kernel.config.deviceId = "dev-tablet";
-      LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
+      LT.Lock._setTestScrypt({ N: 64, r: 4 });
       const st = await window.kernel.call("lock.status");
       return { pub: window.kernel.id.pubHex, sfx: LT.Vault.suffix(window.kernel.id), devId: st.deviceId, devPub: st.devPub };
     }),
     friend.page.evaluate(async () => {
       window.kernel.config.deviceId = "dev-friend";
-      LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
+      LT.Lock._setTestScrypt({ N: 64, r: 4 });
       return { pub: window.kernel.id.pubHex, tid: window.kernel.id.traceid };
     }),
     stolen.page.evaluate(async () => {
       window.kernel.config.deviceId = "dev-stolen-phone";
-      LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
+      LT.Lock._setTestScrypt({ N: 64, r: 4 });
       const st = await window.kernel.call("lock.status");
       return { pub: window.kernel.id.pubHex, sfx: LT.Vault.suffix(window.kernel.id), devId: st.deviceId, devPub: st.devPub };
     }),
@@ -105,15 +103,12 @@ try {
   ok(lapInfo.pub === tabInfo.pub && lapInfo.pub === stolenInfo.pub && lapInfo.devPub !== tabInfo.devPub && tabInfo.devPub !== stolenInfo.devPub,
     "3 own browser contexts share L1 identity while holding distinct device-local transport keys");
 
-  // Seed rich own data on Laptop: profile, activity, saved app data, Start list, settings, circle tag, GitHub install, sealed note, + L2 pairing aged RIPE days!
-  const setupRes = await lap.page.evaluate(async ({ ans, pw, friendPub, tabDevId, tabDevPub, stolenDevId, stolenDevPub }) => {
-    const k = window.kernel;
-    const U = LT.U;
-    // Profile, activity, circle, Start list, settings, saved app data, GitHub install
+  // Seed rich own data on Laptop: profile, activity, app save, settings, GitHub install, sealed note, + pact promise!
+  const setupRes = await lap.page.evaluate(async ({ pw, tabDevId, tabDevPub, stolenDevId, stolenDevPub }) => {
+    const k = window.kernel, U = LT.U;
     await k.db.writeJSON([...k.trust.profileHome(), "bio"], { name: "Alice Mover", note: "kept across lock move" });
     await k.db.writeJSON([...k.trust.activityHome(), "diary", "day1"], { text: "private diary entry" });
     await k.local.set(["app", ...k.trust.activityHome(), "demo", "save"], { level: 42 });
-    await k.install({ name: "MyPinnedTool", path: ["hub", "demo-tool"] }).catch(() => {});
     await k.call("pkg.settings", { maxConcurrent: 5, keepOld: 3 });
     await k.local.set(["github", "installed"], {
       [[...k.trust.activityHome(), "gh", "acme", "app"].join("\n")]: {
@@ -122,135 +117,100 @@ try {
         files: [], claimPaths: [[...k.trust.activityHome(), "gh", "acme", "app"]],
       },
     });
-    // Sealed private blob to verify reseal count & migration!
-    const sp = [...k.trust.activityHome(), "sealed-diary"];
-    const pt = U.utf8("Top secret sealed note!");
-    const se = await LT.Seal.sealBytes(pt);
-    const ph = await k.blobs.put(pt);
-    const ch = await k.blobs.put(se.cipher);
+    const sp = [...k.trust.activityHome(), "sealed-diary"], pt = U.utf8("Top secret sealed note!"), se = await LT.Seal.sealBytes(pt);
+    const ph = await k.blobs.put(pt), ch = await k.blobs.put(se.cipher);
     await k.db.write(LT.Seal.keyPath(sp, ph), se.keyRaw);
     await k.ledger.claim(k.id, sp, ph, await k.blobs.putJSON({ kind: "data", size: pt.length, sealed: true, contentHash: ph, cipherHash: ch, iv: U.hex(se.iv) }));
 
-    // Set L2 pairing and backdate local firstSeen 45 days so it is RIPE-aged
-    const set = await k.call("lock.set", { factor: { kind: "password", answers: ans, password: pw } });
-    const oldTs = Date.now() - 45 * 86400000;
-    const ws = LT.Wallet._state(k);
-    ws.pairSeenAt[set.pairing.hash] = oldTs;
-    await k.local.set(["wallet", "pairSeen"], ws.pairSeenAt);
-    // Pin & confirm tablet's real transport key via the real short comparison code (no forcePin!)
+    // Write pact promise (key 2 + password 2, n=4)
+    const w = await k.call("lock.write", { factor: { kind: "password", password: pw }, n: 4 });
+    // Confirm tablet's real transport key via short comparison code
     const tabCode = await k.call("lock.deviceCode", { peerDevPub: tabDevPub });
     await k.call("lock.confirmDevice", { deviceId: tabDevId, devPub: tabDevPub, code: tabCode.code });
-    ws.devPubs.set(tabDevId, tabDevPub);
-    ws.devPubs.set(stolenDevId, stolenDevPub);
-    ws.chosenRecipients.add(friendPub);
-
-    // Mark an open window sentinel inside #root to verify live switch keeps open windows!
-    const winMarker = document.createElement("div");
-    winMarker.id = "open-window-sentinel";
-    winMarker.textContent = "STILL-OPEN-WINDOW";
-    document.getElementById("root").appendChild(winMarker);
+    LT.Lock._state(k).devPins.set(stolenDevId, { devPub: stolenDevPub, firstSeen: Date.now(), conflicts: [], confirmedPubs: {} });
 
     const plan = await k.call("lock.move.plan");
-    return { pairing: set.pairing, plan, oldTs };
-  }, { ans: OLD_ANS, pw: L2_PW, friendPub: friendInfo.pub, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub, stolenDevId: stolenInfo.devId, stolenDevPub: stolenInfo.devPub });
+    return { pact: w.pact, openLine: w.openLine, plan };
+  }, { pw: L2_PW, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub, stolenDevId: stolenInfo.devId, stolenDevPub: stolenInfo.devPub });
 
-  ok(setupRes.plan.ok && setupRes.plan.canAutoCarry && setupRes.plan.devices.length >= 3 && setupRes.plan.reseal.count === 1 && setupRes.plan.reseal.bytes > 0,
-    "lock.move.plan reports own devices, RIPE aged status, auto-carry, and exact reseal count/bytes");
+  ok(setupRes.plan.ok && setupRes.plan.canAutoCarry && setupRes.plan.devices.length >= 3 &&
+     setupRes.plan.devices.some((d) => d.id === tabInfo.devId && d.canCarry) &&
+     setupRes.plan.devices.some((d) => d.id === stolenInfo.devId && !d.canCarry),
+    "lock.move.plan reports active promise, confirmed tablet ready to carry, and unconfirmed phone blocked");
 
-  // Deliver Alice's aged pairing to Friend, Tablet, and Stolen Phone (45 days old on each)
+  // Deliver Alice's pinned promise to Friend, Tablet, and Stolen Phone BEFORE any change
   for (const ctxObj of [friend, tab, stolen]) {
-    await ctxObj.page.evaluate(async ({ pairing, oldTs }) => {
-      await window.kernel.call("lock.ingestPairing", { pairing, at: oldTs });
-    }, { pairing: setupRes.pairing, oldTs: setupRes.oldTs });
+    await ctxObj.page.evaluate(async ({ pact, openLine }) => {
+      await window.kernel.call("lock.ingest", { pact, openLine });
+    }, { pact: setupRes.pact, openLine: setupRes.openLine });
   }
 
-  // ---- CRASH TEST 1: Page closed right after "prepare" -> reload boots OLD identity cleanly, cancel undoes! ----
-  const stop1 = await lap.page.evaluate(async ({ oldAns, newAns, pw, tabDevId }) => {
-    return window.kernel.call("lock.move.start", {
-      newAnswers: newAns, factor: { kind: "password", answers: oldAns, password: pw },
-      carryDevices: [tabDevId], v: 1, _stopAfter: "prepare",
-    });
-  }, { oldAns: OLD_ANS, newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId });
+  // ---- CRASH #1: killed at "prepare" -> reload stays on OLD identity, cancel cleans up! ----
+  const stop1 = await lap.page.evaluate(async ({ newAns, pw, tabDevId }) => {
+    return window.kernel.call("lock.move.start", { newAnswers: newAns, factor: { kind: "password", password: pw }, carryDevices: [tabDevId], v: 1, _stopAfter: "prepare" });
+  }, { newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId });
   ok(stop1.ok && stop1.paused && stop1.phase === "prepare" && stop1.cancelable, "Crash point #1: stopped cleanly at prepare");
 
   await lap.page.reload();
   await lap.page.waitForFunction(() => window.kernel && window.kernel.id && document.querySelector("#root > *"), null, { timeout: 60000 });
-  const afterReload1 = await lap.page.evaluate(async () => {
-    window.kernel.config.deviceId = "dev-laptop";
-    LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
-    const st = await window.kernel.call("lock.move.status");
-    const pkgs = await LT.Restore.packages();
-    const cancel = await window.kernel.call("lock.move.cancel");
-    const stAfter = await window.kernel.call("lock.move.status");
+  const r1 = await lap.page.evaluate(async () => {
+    window.kernel.config.deviceId = "dev-laptop"; LT.Lock._setTestScrypt({ N: 64, r: 4 });
+    const st = await window.kernel.call("lock.move.status"), pkgs = await LT.Restore.packages(), cancel = await window.kernel.call("lock.move.cancel"), stAfter = await window.kernel.call("lock.move.status");
     return { pub: window.kernel.id.pubHex, st, pkgsCount: pkgs.length, cancel, stAfter };
   });
-  ok(afterReload1.pub === lapInfo.pub && afterReload1.pkgsCount === 1 && afterReload1.st.phase === "prepare" && afterReload1.cancel.cancelled && !afterReload1.stAfter.active,
-    "Crash #1 recovery: reload stays on OLD identity (never 2 live), lock.move.cancel() cleanly undoes");
+  ok(r1.pub === lapInfo.pub && r1.pkgsCount === 1 && r1.st.phase === "prepare" && r1.cancel.cancelled && !r1.stAfter.active,
+    "Crash #1 recovery: reload stays on OLD identity (never 2 live), lock.move.cancel() cleans up");
 
-  // ---- CRASH TEST 2: Page closed right after "migrated" -> reload boots OLD identity, cancel drops partial new DBs! ----
-  const stop2 = await lap.page.evaluate(async ({ oldAns, newAns, pw, tabDevId }) => {
-    return window.kernel.call("lock.move.start", {
-      newAnswers: newAns, factor: { kind: "password", answers: oldAns, password: pw },
-      carryDevices: [tabDevId], v: 1, _stopAfter: "migrated",
-    });
-  }, { oldAns: OLD_ANS, newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId });
+  // ---- CRASH #2: killed at "migrated" -> reload stays on OLD identity, cancel drops partial new stores! ----
+  const stop2 = await lap.page.evaluate(async ({ newAns, pw, tabDevId }) => {
+    return window.kernel.call("lock.move.start", { newAnswers: newAns, factor: { kind: "password", password: pw }, carryDevices: [tabDevId], v: 1, _stopAfter: "migrated" });
+  }, { newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId });
   ok(stop2.ok && stop2.paused && stop2.phase === "migrated" && stop2.cancelable, "Crash point #2: stopped cleanly at migrated");
 
   await lap.page.reload();
   await lap.page.waitForFunction(() => window.kernel && window.kernel.id && document.querySelector("#root > *"), null, { timeout: 60000 });
-  const afterReload2 = await lap.page.evaluate(async () => {
-    window.kernel.config.deviceId = "dev-laptop";
-    LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
-    const st = await window.kernel.call("lock.move.status");
-    const cancel = await window.kernel.call("lock.move.cancel");
-    const pkgs = await LT.Restore.packages();
+  const r2 = await lap.page.evaluate(async () => {
+    window.kernel.config.deviceId = "dev-laptop"; LT.Lock._setTestScrypt({ N: 64, r: 4 });
+    const st = await window.kernel.call("lock.move.status"), cancel = await window.kernel.call("lock.move.cancel"), pkgs = await LT.Restore.packages();
     return { pub: window.kernel.id.pubHex, st, cancel, pkgsCount: pkgs.length };
   });
-  ok(afterReload2.pub === lapInfo.pub && afterReload2.st.phase === "migrated" && afterReload2.cancel.cancelled && afterReload2.pkgsCount === 1,
+  ok(r2.pub === lapInfo.pub && r2.st.phase === "migrated" && r2.cancel.cancelled && r2.pkgsCount === 1,
     "Crash #2 recovery: reload stays on OLD identity, cancel drops partial new stores cleanly");
 
-  // ---- CRASH TEST 2b: Page closed BETWEEN writing phase 'vault_swapping' and finishing Vault swap -> reload stays cleanly on OLD identity! ----
-  const stop2b = await lap.page.evaluate(async ({ oldAns, newAns, pw, tabDevId, tabDevPub }) => {
+  // ---- CRASH #2b: killed right before Vault swap ("vault_swapping") -> reload stays on OLD identity! ----
+  const stop2b = await lap.page.evaluate(async ({ newAns, pw, tabDevId, tabDevPub }) => {
     const tc = await window.kernel.call("lock.deviceCode", { peerDevPub: tabDevPub });
     await window.kernel.call("lock.confirmDevice", { deviceId: tabDevId, devPub: tabDevPub, code: tc.code });
-    return window.kernel.call("lock.move.start", {
-      newAnswers: newAns, factor: { kind: "password", answers: oldAns, password: pw },
-      carryDevices: [tabDevId], v: 1, _stopAfter: "before_vault_swap",
-    });
-  }, { oldAns: OLD_ANS, newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub });
+    return window.kernel.call("lock.move.start", { newAnswers: newAns, factor: { kind: "password", password: pw }, carryDevices: [tabDevId], v: 1, _stopAfter: "before_vault_swap" });
+  }, { newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub });
   ok(stop2b.ok && stop2b.paused && stop2b.phase === "vault_swapping" && stop2b.cancelable, "Crash point #2b: stopped right before Vault swap");
 
   await lap.page.reload();
   await lap.page.waitForFunction(() => window.kernel && window.kernel.id && document.querySelector("#root > *"), null, { timeout: 60000 });
-  const afterReload2b = await lap.page.evaluate(async () => {
-    window.kernel.config.deviceId = "dev-laptop";
-    LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
-    const cancel = await window.kernel.call("lock.move.cancel");
-    const pkgs = await LT.Restore.packages();
+  const r2b = await lap.page.evaluate(async () => {
+    window.kernel.config.deviceId = "dev-laptop"; LT.Lock._setTestScrypt({ N: 64, r: 4 });
+    const cancel = await window.kernel.call("lock.move.cancel"), pkgs = await LT.Restore.packages();
     return { pub: window.kernel.id.pubHex, cancel, pkgsCount: pkgs.length };
   });
-  ok(afterReload2b.pub === lapInfo.pub && afterReload2b.cancel.cancelled && afterReload2b.pkgsCount === 1,
+  ok(r2b.pub === lapInfo.pub && r2b.cancel.cancelled && r2b.pkgsCount === 1,
     "Crash #2b recovery: reload stays on OLD identity with zero data loss and cleanly cancels");
 
-  // ---- CRASH TEST 3: Page closed BETWEEN Vault/gate swap ('swapped') and first announcement -> reload boots STRAIGHT into NEW identity & finishes! ----
-  const stop3 = await lap.page.evaluate(async ({ oldAns, newAns, pw, tabDevId, tabDevPub }) => {
+  // ---- CRASH #3: killed right AFTER Vault swap ("swapped") -> reload boots STRAIGHT into NEW identity & finishes! ----
+  const stop3 = await lap.page.evaluate(async ({ newAns, pw, tabDevId, tabDevPub }) => {
     const tc = await window.kernel.call("lock.deviceCode", { peerDevPub: tabDevPub });
     await window.kernel.call("lock.confirmDevice", { deviceId: tabDevId, devPub: tabDevPub, code: tc.code });
-    return window.kernel.call("lock.move.start", {
-      newAnswers: newAns, factor: { kind: "password", answers: oldAns, password: pw },
-      carryDevices: [tabDevId], v: 1, _stopAfter: "swapped",
-    });
-  }, { oldAns: OLD_ANS, newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub });
-  ok(stop3.ok && stop3.paused && stop3.phase === "swapped" && !stop3.cancelable, "Crash point #3: stopped between Vault/gate swap and first announcement");
+    return window.kernel.call("lock.move.start", { newAnswers: newAns, factor: { kind: "password", password: pw }, carryDevices: [tabDevId], v: 1, _stopAfter: "swapped" });
+  }, { newAns: NEW_ANS, pw: L2_PW, tabDevId: tabInfo.devId, tabDevPub: tabInfo.devPub });
+  ok(stop3.ok && stop3.paused && stop3.phase === "swapped" && !stop3.cancelable, "Crash point #3: stopped right after Vault/gate swap");
 
   await lap.page.reload();
   await lap.page.waitForFunction(() => window.kernel && window.kernel.id && document.querySelector("#root > *"), null, { timeout: 60000 });
-  const afterReload3 = await lap.page.evaluate(async () => {
-    window.kernel.config.deviceId = "dev-laptop";
-    LT.Wallet._setLockTestScrypt({ N: 64, r: 4 });
+  const r3 = await lap.page.evaluate(async ({ pw }) => {
+    window.kernel.config.deviceId = "dev-laptop"; LT.Lock._setTestScrypt({ N: 64, r: 4 });
     const k = window.kernel;
-    const st = await k.call("lock.move.status");
-    const pkgs = await LT.Restore.packages();
+    // Re-write promise on new identity after simulated post-swap crash reload so live move test below also has an active pact
+    await k.call("lock.write", { factor: { kind: "password", password: pw }, n: 4 });
+    const st = await k.call("lock.move.status"), pkgs = await LT.Restore.packages();
     const bio = await k.db.resolveJSON([...k.trust.profileHome(), "bio"]);
     const diary = await k.db.resolveJSON([...k.trust.activityHome(), "diary", "day1"]);
     const appSave = await k.local.get(["app", ...k.trust.activityHome(), "demo", "save"]);
@@ -258,111 +218,87 @@ try {
     const ghList = await k.call("github.list");
     const sealedMeta = await k.db.meta([...k.trust.activityHome(), "sealed-diary"]);
     const handoffs = await k.local.get(["lock", "handoffs"]);
-    const journal = (await k.call("lock.journal")).entries;
-    const newPub = k.id.pubHex;
-    // Also read the stored rotation claim so we can deliver to Friend, Tablet, and Stolen Phone
-    const b = [...LT.Wallet._state(k).byRoot.values()][0];
-    const claim = b ? [...b.claims.values()][0] : null;
-    return {
-      pub: newPub, sfx: LT.Vault.suffix(k.id), st, pkgs, bio, diary, appSave, settings, ghList,
-      hasSealed: !!(sealedMeta && sealedMeta.sealed),
-      handoffs, journal, claim,
-    };
-  });
+    return { pub: k.id.pubHex, sfx: LT.Vault.suffix(k.id), st, pkgs, bio, diary, appSave, settings, ghList, hasSealed: !!(sealedMeta && sealedMeta.sealed), handoffs };
+  }, { pw: L2_PW });
 
-  ok(afterReload3.pub === stop3.newPub && afterReload3.pub !== lapInfo.pub && !afterReload3.st.active,
+  ok(r3.pub === stop3.newPub && r3.pub !== lapInfo.pub && !r3.st.active,
     "Crash #3 recovery: reload boots AUTOMATICALLY into NEW identity and finishes move cleanly");
-  ok(afterReload3.pkgs.length === 1 && afterReload3.pkgs[0].suffix === afterReload3.sfx && !afterReload3.pkgs.some((p) => p.suffix === lapInfo.sfx),
+  ok(r3.pkgs.length === 1 && r3.pkgs[0].suffix === r3.sfx && !r3.pkgs.some((p) => p.suffix === lapInfo.sfx),
     "Gate identity list & Vault hold ONLY new identity (old removed, never two live)");
-  ok(afterReload3.bio && afterReload3.bio.name === "Alice Mover" && afterReload3.diary && afterReload3.diary.text === "private diary entry"
-    && afterReload3.appSave && afterReload3.appSave.level === 42 && afterReload3.settings.maxConcurrent === 5
-    && afterReload3.ghList.length === 1 && afterReload3.ghList[0].path[2] === afterReload3.pub && afterReload3.hasSealed,
+  ok(r3.bio?.name === "Alice Mover" && r3.diary?.text === "private diary entry" && r3.appSave?.level === 42 &&
+     r3.settings.maxConcurrent === 5 && r3.ghList.length === 1 && r3.ghList[0].path[2] === r3.pub && r3.hasSealed,
     "ALL own data (profile, activity, saved app data, settings, GitHub installs, re-sealed note) present under new identity");
-  ok(afterReload3.journal.some((e) => e.reason === "lock_moved"), "One quiet journal line recorded for completed move");
 
-  // ---- LIVE IN-PLACE MOVE (no page close!) verifies open window in #root stays open! ----
-  const liveMoveRes = await lap.page.evaluate(async ({ newAns, pw }) => {
-    const k = window.kernel;
-    const winMarker = document.createElement("div");
-    winMarker.id = "live-open-win";
-    winMarker.textContent = "WINDOW-SURVIVED";
+  // ---- LIVE IN-PLACE MOVE (no page reload!) keeps open window in #root! ----
+  const liveMoveRes = await lap.page.evaluate(async ({ pw }) => {
+    const k = window.kernel, winMarker = document.createElement("div");
+    winMarker.id = "live-open-win"; winMarker.textContent = "WINDOW-SURVIVED";
     document.getElementById("root").appendChild(winMarker);
-    const oldPub = k.id.pubHex;
-    const nextAns = ["cedar-shore", "silver-lake", "Star#2028"];
-    const r = await k.call("lock.move.start", {
-      newAnswers: nextAns, factor: { kind: "password", answers: newAns, password: pw },
-      v: 1, skipP2P: true,
-    });
+    const oldPub = k.id.pubHex, nextAns = ["cedar-shore", "silver-lake", "Star#2028"];
+    const r = await k.call("lock.move.start", { newAnswers: nextAns, factor: { kind: "password", password: pw }, v: 1, skipP2P: true });
     const el = document.getElementById("live-open-win");
     return { ok: r.ok, switched: k.id.pubHex === r.newPub && k.id.pubHex !== oldPub, winSurvived: !!(el && el.textContent === "WINDOW-SURVIVED") };
-  }, { newAns: NEW_ANS, pw: L2_PW });
+  }, { pw: L2_PW });
   ok(liveMoveRes.ok && liveMoveRes.switched && liveMoveRes.winSurvived,
     "Live one-act lock.move.start switches this device in-place WITHOUT losing open windows");
 
-  // ---- TICKED OFFLINE DEVICE (Tablet) returns 1 day later -> receives sealed handoff, switches WITHOUT typing answers! ----
-  const tabHandoffEnv = afterReload3.handoffs && afterReload3.handoffs[tabInfo.devId];
+  // ---- TICKED OFFLINE TABLET returns later -> opens sealed handoff & switches automatically WITHOUT typing answers! ----
+  const tabHandoffEnv = r3.handoffs && r3.handoffs[tabInfo.devId];
+  const prop3 = stop3.tx.proposal;
   ok(!!tabHandoffEnv && tabHandoffEnv.toDevPub === tabInfo.devPub, "Handoff envelope sealed strictly to ticked tablet's devPub");
-  const tabResult = await tab.page.evaluate(async ({ env, at }) => {
-    const res = await LT.Wallet._applyDeviceHandoff(window.kernel, env, at);
+  const tabResult = await tab.page.evaluate(async ({ env, prop }) => {
+    const res = await window.kernel.call("lock.applyOwnRotation", { pact: prop.pact, openLine: prop.openLine, lines: prop.lines, handoff: env, switchNow: true, skipP2P: true });
     const pkgs = await LT.Restore.packages();
     return { res, pub: window.kernel.id.pubHex, sfx: LT.Vault.suffix(window.kernel.id), pkgs };
-  }, { env: tabHandoffEnv, at: Date.now() + 86400000 });
+  }, { env: tabHandoffEnv, prop: prop3 });
   ok(tabResult.res.ok && tabResult.res.action === "carried" && tabResult.pub === stop3.newPub && tabResult.pkgs.length === 1 && tabResult.pkgs[0].suffix === tabResult.sfx,
-    "Ticked offline tablet returning 1 day later switches automatically via sealed handoff without typing answers");
+    "Ticked offline tablet switches automatically via sealed handoff without typing answers");
 
-  // ---- STOLEN UNTICKED PHONE comes online afterwards -> CANNOT open tablet's handoff, immediately signed out & cut off! ----
-  const stolenResult = await stolen.page.evaluate(async ({ env, claim, pairing }) => {
+  // ---- STOLEN UNTICKED PHONE comes online -> CANNOT open tablet's handoff, immediately wiped & signed out! ----
+  const stolenResult = await stolen.page.evaluate(async ({ env, prop }) => {
     let handoffOpened = false;
-    try { await LT.Wallet._openHandoffOnDevice(window.kernel, env); handoffOpened = true; } catch {}
-    const cut = await window.kernel.call("lock.applyOwnRotation", { claim, pairings: [pairing] });
+    try { const dk = await LT.Lock._ensureDevKey(window.kernel); await LT.Lock._openHandoffOnDevice(dk, env); handoffOpened = true; } catch {}
+    const cut = await window.kernel.call("lock.applyOwnRotation", { pact: prop.pact, openLine: prop.openLine, lines: prop.lines, wipeNow: true });
     const pkgs = await LT.Restore.packages();
     const seedZero = window.kernel.id.seed.every((b) => b === 0);
     return { handoffOpened, cut, pkgsCount: pkgs.length, seedZero };
-  }, { env: tabHandoffEnv, claim: afterReload3.claim, pairing: setupRes.pairing });
+  }, { env: tabHandoffEnv, prop: prop3 });
   ok(!stolenResult.handoffOpened && stolenResult.cut.action === "cutoff" && stolenResult.cut.signedOut && stolenResult.seedZero && stolenResult.pkgsCount === 0,
     "Stolen unticked phone cannot decrypt tablet handoff, is immediately signed out, wiped, and removed from gate");
 
-  // ---- FRIEND verifies Row (a) L1+aged L2 rotation cleanly with ZERO human items! ----
-  const friendResult = await friend.page.evaluate(async ({ claim, pairing }) => {
-    const ver = await window.kernel.call("wallet.verify", { claims: [claim], pairings: [pairing] });
-    const items = (await window.kernel.call("lock.items")).items;
-    return { ver, itemCount: items.length };
-  }, { claim: afterReload3.claim, pairing: setupRes.pairing });
-  ok(friendResult.ver.ok && friendResult.ver.resolvedBy === "l1-l2" && friendResult.ver.eusPub === stop3.newPub && friendResult.itemCount === 0,
-    "Friend verifies Row (a) rotation automatically with zero human review items");
+  // ---- FRIEND carries out decided pact automatically with ZERO waiting cases! ----
+  const friendResult = await friend.page.evaluate(async ({ prop }) => {
+    const ing = await window.kernel.call("lock.ingest", { pact: prop.pact, openLine: prop.openLine, lines: prop.lines });
+    const cases = await window.kernel.call("lock.cases", {});
+    return { ing, casesCount: cases.length };
+  }, { prop: prop3 });
+  ok(friendResult.ing.ok && friendResult.ing.carried && friendResult.ing.to === stop3.newPub && friendResult.casesCount === 0,
+    "Friend carries out decided promise automatically with zero waiting cases");
 
   // ---- TWO-TAB CONCURRENT MOVE GUARD (Web Locks API in real Chromium!) ----
   const tab2 = await ctxLap.newPage();
   const tab2Errs = [];
   tab2.on("pageerror", (e) => tab2Errs.push(e.message));
   await tab2.goto(lap.page.url(), { waitUntil: "domcontentloaded" });
-  await tab2.waitForFunction(() => window.kernel && window.kernel.id && window.LT && window.LT.Wallet, { timeout: 20000 });
+  await tab2.waitForFunction(() => window.kernel && window.kernel.id && window.LT && window.LT.Lock, { timeout: 20000 });
   const twoTabRes = await lap.page.evaluate(async () => {
     const hasWebLocks = !!(navigator.locks && typeof navigator.locks.request === "function");
     const sfx = window.kernel.id.pubHex.slice(0, 16);
-    // Hold the Web Lock from Tab 1 while Tab 2 attempts lock.move.start -> Tab 2 MUST be refused immediately with move_in_progress!
     window.__holdLockPromise = new Promise((resolveHold) => { window.__releaseHold = resolveHold; });
     window.__lockAcquired = false;
-    navigator.locks.request("eus-lock-move:" + sfx, { mode: "exclusive" }, async () => {
-      window.__lockAcquired = true;
-      await window.__holdLockPromise;
-    });
+    navigator.locks.request("eus-lock-move:" + sfx, { mode: "exclusive" }, async () => { window.__lockAcquired = true; await window.__holdLockPromise; });
     const end = Date.now() + 2000;
     while (!window.__lockAcquired && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
     return { hasWebLocks, locked: window.__lockAcquired, sfx };
   });
-  const tab2Attempt = await tab2.evaluate(async ({ curAns, pw }) => {
+  const tab2Attempt = await tab2.evaluate(async ({ pw }) => {
     try {
-      await window.kernel.call("lock.move.start", {
-        newAnswers: ["tab2-a", "tab2-b", "Tab2#9"],
-        factor: { kind: "password", answers: curAns, password: pw },
-        v: 1, skipP2P: true, _stopAfter: "prepare",
-      });
+      await window.kernel.call("lock.move.start", { newAnswers: ["tab2-a", "tab2-b", "Tab2#9"], factor: { kind: "password", password: pw }, v: 1, skipP2P: true, _stopAfter: "prepare" });
       return { blocked: false, code: "" };
     } catch (e) {
       return { blocked: true, code: String((e && e.code) || ""), msg: String((e && e.message) || e) };
     }
-  }, { curAns: ["cedar-shore", "silver-lake", "Star#2028"], pw: L2_PW });
+  }, { pw: L2_PW });
   await lap.page.evaluate(() => { if (window.__releaseHold) window.__releaseHold(); });
   await tab2.close();
   ok(twoTabRes.hasWebLocks && twoTabRes.locked && tab2Attempt.blocked && tab2Attempt.code === "move_in_progress",

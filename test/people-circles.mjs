@@ -21,7 +21,7 @@ for (const f of [
   "sys/seed.js", "linetree.js", "sys/paths.js", "sys/theme.js", "core/util.js", "core/ed25519.js", "core/identity.js",
   "core/store.js", "core/local.js", "core/ledger.js", "core/audit.js", "core/trust.js", "core/carry.js", "core/seal.js", "core/pathdb.js", "core/node.js", "core/wire.js", "core/boot.js",
   "core/vault.js", "core/restore.js", "core/ui.js", "core/camera.js", "core/sign.js", "core/qr.js", "core/gate.js", "core/sandbox.js", "core/parts.js", "core/mi.js",
-  "core/topic.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/bond.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/social.js", "core/action.js", "core/sense.js", "core/devices.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/port.js", "kernel.js",
+  "core/topic.js", "core/activity.js", "core/pkg.js", "core/trend.js", "core/market.js", "core/key.js", "core/rule.js", "core/pact.js", "core/bond.js", "core/matter.js", "core/round.js", "core/layer.js", "core/relation.js", "core/relate.js", "core/social.js", "core/action.js", "core/sense.js", "core/devices.js", "core/mapkit.js", "core/place.js", "net/p2p.js", "net/greet.js", "net/port.js", "kernel.js",
 ]) (0, eval)(readFileSync(join(root, f), "utf8"));
 
 const { LT } = globalThis;
@@ -322,11 +322,10 @@ async function testItem5SocialCommandsAndDocs() {
   await k.call("social.pin", { pub: bob.pub, on: true });
   await k.call("social.block", { pub: carol.pub, on: true });
   const wtState1 = await k.db.resolveJSON(k.appStatePath("worldtalk"));
-  ok(wtState1.muted[bob.pub] === 1 && !!wtState1.pinned[bob.pub] && !!wtState1.blocked[carol.pub],
-    "social.mute/pin/block persist in unified worldtalk state doc");
+  ok(wtState1.muted[bob.pub] === 1 && !!wtState1.pinned[bob.pub] && !LT.Gate.hears(k, ["hub", "worldtalk"], carol.pub),
+    "social.mute/pin/block persist via unified state & private path exception");
   await k.call("social.block", { pub: carol.pub, on: false });
-  const wtState2 = await k.db.resolveJSON(k.appStatePath("worldtalk"));
-  ok(!wtState2.blocked[carol.pub], "social.block({on:false}) unblocks cleanly");
+  ok(LT.Gate.hears(k, ["hub", "worldtalk"], carol.pub), "social.block({on:false}) unblocks cleanly");
 
   // 5d. Create, Send to, Edit, List, and Leave Group
   const grp = await k.call("social.groupCreate", { name: "Builders", members: [bob.pub] });

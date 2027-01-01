@@ -985,6 +985,16 @@
      */
     _failOver(peer) {
       if (!peer || !this.peers.has(peer.sid)) return;
+      // If another open authed link for the same pub already exists (e.g. inbound nx:* during simultaneous dial),
+      // drop the dying link so _drop promotes the live link into byPub instead of issuing a doomed bridge_open!
+      if (peer.pub) {
+        for (const alt of this.peers.values()) {
+          if (alt && alt !== peer && alt.authed && alt.pub === peer.pub && alt.dc && alt.dc.readyState === "open") {
+            this._drop(peer);
+            return;
+          }
+        }
+      }
       // Inbound synthetic sids (e.g. nx:*) have no signal-server peer id for bridge_open; drop cleanly.
       if (!peer.sid || String(peer.sid).includes(":") || !(this._bridge && this.signal && this.signal.euss)) {
         this._drop(peer);

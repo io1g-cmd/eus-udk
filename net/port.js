@@ -325,7 +325,10 @@
   }
 
   const BUNDLED_WAIT_MS = 1500;
+  const BUNDLED_MISS_MS = 60000;
   const bundledManifests = new Map();
+  const bundledMisses = new Map();
+  const seededCatalogs = new WeakMap();
   function bundledSources() { return (window.LT && LT.BUNDLED_SOURCES) || []; }
   function bundledHit(segs) {
     return bundledSources().find((s) => {
@@ -345,10 +348,15 @@
     if (!base) return null;
     const parts = String(rel).split("/").filter(Boolean);
     if (typeof location !== "undefined" && /^https?:$/.test(location.protocol)) {
+      const url = base + "/" + parts.map(encodeURIComponent).join("/");
+      const missedAt = bundledMisses.get(url);
+      if (missedAt && (Date.now() - missedAt) < BUNDLED_MISS_MS) return null;
       try {
-        const r = await fetch(base + "/" + parts.map(encodeURIComponent).join("/"));
-        return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-      } catch { return null; }
+        const r = await fetch(url);
+        if (r.ok) return new Uint8Array(await r.arrayBuffer());
+        bundledMisses.set(url, Date.now());
+        return null;
+      } catch { bundledMisses.set(url, Date.now()); return null; }
     }
     const n = typeof window !== "undefined" && window.EUSNative;
     if (!n || typeof n.invoke !== "function") return null;
@@ -432,12 +440,23 @@
   }
   async function seedBundledCatalog(db, opts) {
     const o = opts || {};
-    const sources = o.sources || bundledSources();
+    const wantPre = Array.isArray(o.prefix) && o.prefix.length ? o.prefix.join("/") : "";
+    const sources = (o.sources || bundledSources()).filter((src) => {
+      if (o.boot && src && src.lazy) return false;
+      if (wantPre && (src.prefix || []).join("/") !== wantPre) return false;
+      return true;
+    });
     const seedOpts = o.claimTs != null ? { claimTs: o.claimTs } : null;
+    const useMemo = !o.read && !o.manifest && !o.sources && db;
+    let doneSet = useMemo ? seededCatalogs.get(db) : null;
+    if (useMemo && !doneSet) { doneSet = new Set(); seededCatalogs.set(db, doneSet); }
     let n = 0, skipped = 0;
     const apps = [];
     for (const src of sources) {
+      const sk = (src.prefix || []).join("/") + "\n" + (src.dir || "");
+      if (doneSet && doneSet.has(sk)) continue;
       const man = await loadBundledManifest(src, o);
+      if (doneSet) doneSet.add(sk);
       if (!man || !man.files) continue;
       for (const [rel, ent] of Object.entries(man.files)) {
         if (!ent || !ent.seed) continue;
@@ -1753,12 +1772,13 @@
             if (skip.has(sk) || (rank.has(sk) && rank.get(sk).cls <= cls)) continue;
             const live = this._sessions.get(sk);
             const lastFan = (this._needFanAt && this._needFanAt.get(sk)) || 0;
-            const job = [...this._jobs.values()].find((j) => j.peer === p);
+            const reqJobs = [...this._jobs.values()].filter((j) => j.peer === p && j.canReq);
             const peerObj = this._findPeer(p, targetSid);
             const isAuthed = !!(peerObj && peerObj.authed);
+            const dueBlocked = !this._isSelf(p) && cls > 1 && reqJobs.length > 0 && reqJobs.every((j) => j.nextDue > U.now());
             if (this._skipPeer(p) || this._busy.has(sk) || !matchKind(p)
               || (live && !live.done && (live.stream || live.pumping || live.wanting))
-              || (!isAuthed && U.now() - lastFan < 3000) || (!this._isSelf(p) && job && job.nextDue > U.now())) { skip.add(sk); continue; }
+              || (!isAuthed && U.now() - lastFan < 3000) || dueBlocked) { skip.add(sk); continue; }
             if (!this.sched.order([h], { peer: sk, limit: 1 }).length) continue;
             rank.set(sk, { pub: p, sid: targetSid, cls });
           }
@@ -2541,6 +2561,7 @@
     async _wheel(visitWorker) {
       while (this.running) {
         await this._seedTaggedPresence();
+        if (!this.running) return;
         // Fan need across needParallel holders（多源並開）
         if (visitWorker === 0 && this._needHashes.size) {
           if (!this._planBusy) {
@@ -2548,8 +2569,10 @@
               .finally(() => { this._planBusy = null; });
           }
           const handled = await Promise.race([this._planBusy, U.sleep(PLAN_WAIT_MS)]);
+          if (!this.running) return;
           if (handled === true) { await U.sleep(500); continue; }
         }
+        if (!this.running) return;
         const job = this._pickJob();
         if (!job) {
           const probe = this._pickProbe();
@@ -2605,8 +2628,10 @@
     }
 
     async _seedTaggedPresence() {
+      const wasRunning = this.running;
       let pubs;
       try { pubs = new Set(await this.k.trust.taggedPubs()); } catch { return; }
+      if (wasRunning && !this.running) return;
       // everyone = passive guest service — no proactive dial (no peer list to initiate)
       this._tagged = pubs;
       const now = U.now();
@@ -2614,7 +2639,10 @@
         if (this._skipPeer(pub)) continue;
         if (this._peerKnown(pub)) continue;
         if (![...this._jobs.values()].some((j) => j.peer === pub)) {
-          await this._installJobs(pub, (await this._myStance(pub)).policy, null);
+          const st = await this._myStance(pub);
+          if (wasRunning && !this.running) return;
+          await this._installJobs(pub, st.policy, null);
+          if (wasRunning && !this.running) return;
         }
         // Discover must not stall the only visit worker (iOS: 1 thread).
         if (!this._sidOf(pub) && this.k.p2p.signal && this.k.p2p.signal.euss) {
@@ -2642,6 +2670,8 @@
             if (!this._selfDue.has(sid)) this._selfDue.set(sid, 0);
           }
         }
+      } else if (this.k && this.k.id) {
+        this.dropPeerJobs(this.k.id.pubHex);
       }
     }
 
@@ -2952,7 +2982,14 @@
       this._sentPolicySig.set(pub, sig);
     }
 
+    dropPeerJobs(peerPub) {
+      if (!peerPub) return;
+      for (const [k, j] of this._jobs) if (j.peer === peerPub) this._jobs.delete(k);
+      this._jobsByPeer.delete(peerPub);
+    }
+
     async _installJobs(peerPub, mine, theirs) {
+      if (this._skipPeer(peerPub)) { this.dropPeerJobs(peerPub); return []; }
       const jobs = this.k.trust.consensusJobs(mine, theirs);
       const now = U.now();
       // Snapshot first — delete-then-get was always wiping nextDue → visit storms.
@@ -3841,7 +3878,7 @@
   };
 
   window.LT.BUNDLED_SOURCES = window.LT.BUNDLED_SOURCES || [
-    { prefix: ["hub", "engine", "knowledge"], dir: "packs/knowledge" },
+    { prefix: ["hub", "engine", "knowledge"], dir: "packs/knowledge", lazy: true },
   ];
   window.LT = Object.assign(window.LT, { Port, Sched, bundledFill, seedBundledCatalog });
   if (window.LT && LT.registerSource) LT.registerSource("net/port.js", __lt_net_port);

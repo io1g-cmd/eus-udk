@@ -57,11 +57,20 @@
   async function nodeOf(k, path) {
     const segs = toSegs(path);
     const id = segs[segs.length - 1] || "";
-    const [best, kids, meta] = await Promise.all([
+    const [bestStrict, kids, metaStrict] = await Promise.all([
       k.trust.best(segs).catch(() => null),
       hubNames(k, segs),
       k.db && k.db.meta ? k.db.meta(segs).catch(() => null) : null,
     ]);
+    // A single trusted voter's /hub publication must still be discoverable before I sign it too.
+    const best = (bestStrict && bestStrict.hash)
+      ? bestStrict
+      : await k.trust.best(segs, { requireOwnIfSolo: false }).catch(() => null);
+    const meta = metaStrict || (best && best.meta
+      ? (k.blobs && typeof k.blobs.getJSON === "function"
+          ? await k.blobs.getJSON(best.meta).catch(() => null)
+          : (k.db && k.db.meta ? await k.db.meta(segs, { requireOwnIfSolo: false }).catch(() => null) : null))
+      : null);
     const m = obj(meta);
     const hasBody = !!(best && best.hash);
     const ext = leafExt(segs);

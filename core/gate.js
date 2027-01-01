@@ -31,15 +31,15 @@
     reach: "touch data outside its reach",
     kiosk: "hide the multitask button. Kiosk stays on either way — you can turn it off in Services" };
   /** Shell-only calls: an app must never grant itself a stance. */
-  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import", "wallet.providers", "wallet.request", "wallet.complete", "wallet.link", "wallet.rotate", "wallet.revoke", "wallet.confirm", "wallet.object", "wallet.bondEvidence", "chain.enable", "lock.status", "lock.set", "lock.change", "lock.remove", "lock.rotate", "lock.makeKeyFile", "lock.ingestPairing", "lock.shareWith", "lock.syncPeers", "lock.applyOwnRotation", "lock.confirmDevice", "lock.move.plan", "lock.move.start", "lock.move.status", "lock.move.cancel", "lock.requestReset", "lock.receiveReset", "lock.confirmReset", "lock.objectReset", "lock.verifyReset", "lock.receiveRecovery", "lock.items", "lock.journal", "lock.reseal", "cosign.rule", "cosign.sign", "cosign.signPile", "cosign.allow", "cosign.cancel", "github.inspect", "github.check", "github.updates", "github.install", "github.update", "github.rollback", "github.remove", "github.updatePolicy", "github.clearCache"]);
+  const HOST_ONLY = new Set(["app.kiosk", "app.autostart", "app.background", "app.running", "device.taps", "device.unnotify", "device.badge", "identity.export", "identity.import", "wallet.providers", "wallet.request", "wallet.complete", "wallet.link", "wallet.rotate", "wallet.revoke", "wallet.confirm", "wallet.object", "wallet.bondEvidence", "chain.enable", "lock.view", "lock.status", "lock.write", "lock.propose", "lock.signExternal", "lock.cases", "lock.sign", "lock.makeKeyFile", "lock.applyOwnRotation", "lock.confirmDevice", "lock.move.plan", "lock.move.start", "lock.move.status", "lock.move.cancel", "cosign.rule", "cosign.sign", "cosign.signPile", "cosign.allow", "cosign.cancel", "github.inspect", "github.check", "github.updates", "github.install", "github.update", "github.rollback", "github.remove", "github.updatePolicy", "github.clearCache"]);
   /** Hardware is registered in one place; other apps only borrow what Port lends. */
   const PORT_ONLY = new Set(["hw.scan", "hw.register", "hw.forget"]);
   const RECORDED = new Set(["civic", "write", "net", "camera", "geo", "mic", "key", "bond", "outer", "hw", "clip", "ties", "social", "kiosk", "reach", "device", "system", "parts", "view", "compartment"]);
   /** Namespaces the OS owns. An app publishes exactly one namespace: its own name. */
   const OS_NS = new Set(["db", "people", "camera", "sign", "net", "carry", "app", "shell", "notify",
-    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "wallet", "chain", "github", "matter", "round", "layer", "relation", "social", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
-  /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds) — never an app's. */
-  const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine"]);
+    "geo", "mic", "qr", "device", "session", "perm", "mi", "topic", "activity", "pkg", "market", "media", "key", "bond", "outer", "wallet", "lock", "chain", "github", "matter", "round", "layer", "relation", "social", "action", "sense", "about", "trend", "marks", "hw", "mine", "svc", "remote", "lang", "parts"]);
+  /** Peer frame channels the OS speaks (chat, sync, greet, call/LIVE signalling, keys shown, bonds, lock) — never an app's. */
+  const OS_FRAMES = new Set(["post", "port", "greet", "av", "auth1", "auth2", "key", "bond", "mine", "lock"]);
   /** Capture calls: microphone always, camera too when the call or LIVE carries video. */
   const MEDIA_CAPTURE = { "media.call": (o) => !!o.video, "media.join": (o) => o.video !== false, "media.live": () => true };
 
@@ -69,7 +69,7 @@
     "peer.send": "net", "peer.online": "read",
     "local.get": "local", "local.set": "local", "local.del": "local", "local.keys": "local",
   };
-  const CALL_CAPS = { "net.pace": "local", "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.redo": "ties", "relation.circle": "ties", "relation.set": "ties", "relation.import": "ties", "social.block": "ties", "social.groupCreate": "ties", "social.groupEdit": "ties", "social.groupLeave": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
+  const CALL_CAPS = { "net.pace": "local", "camera.open": "camera", "device.paste": "clip", "relation.open": "shell", "relation.pick": "shell", "action.open": "shell", "action.card": "shell", "action.take": "shell", "relation.apply": "ties", "relation.undo": "ties", "relation.redo": "ties", "relation.circle": "ties", "relation.auto": "ties", "relation.set": "ties", "relation.import": "ties", "social.block": "ties", "social.groupCreate": "ties", "social.groupEdit": "ties", "social.groupLeave": "ties", "people.set": "ties", "people.link": "ties", "people.setLaw": "ties", "people.share": "ties", "geo.once": "geo", "geo.watch": "geo", "mic.start": "mic", "mi.prompt": "net", "hw.open": "hw", "hw.send": "hw" };
   /** Reads that show whom an app has on screen; net/pace.js lets those people through first. */
   const LOOKS = /^(db\.(resolve\w*|list|meta|view)|trust\.peerInfo|people\.circle|topic\.(thread|get|person))$/;
   const paceOf = (k) => (k.port && k.port.pace) || null;
@@ -912,7 +912,7 @@
         clean._chain = serving && serving.length ? uniqueCallers(serving, app.key).map((x) => x.path.slice()) : [];
         params = clean;
       }
-      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("wallet.") || ref.startsWith("lock.") || ref.startsWith("cosign.") || ref.startsWith("chain.") || ref.startsWith("github.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref === "lang.offer" || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
+      if (ref.startsWith("bond.") || ref.startsWith("outer.") || ref.startsWith("wallet.") || ref.startsWith("lock.") || ref.startsWith("cosign.") || ref.startsWith("chain.") || ref.startsWith("github.") || ref.startsWith("matter.") || ref.startsWith("round.") || ref.startsWith("social.") || ref === "notify.push" || ref === "lang.offer" || ref === "layer.set" || ref === "layer.acceptProgram" || ref === "layer.revokeProgram" || ref === "relation.open" || ref === "relation.pick" || ref.startsWith("action.")) {
         if (ref === "matter.raise" && Array.isArray(params) && params.length >= 2) {
           const opts = params[1] && typeof params[1] === "object" && !Array.isArray(params[1]) ? Object.assign({}, params[1]) : {};
           opts._by = app.path.slice();
@@ -1105,6 +1105,30 @@
     return e;
   }
 
+  /** Single per-app block check from trust's in-memory private exception index (keyed by full app path). */
+  function hears(k, appPath, pub) {
+    const p = String(pub || "").toLowerCase();
+    if (!k || !k.trust || typeof k.trust.isCutSync !== "function" || !/^[0-9a-f]{64}$/.test(p)) return true;
+    const segs = toSegs(appPath);
+    return !segs.length || !k.trust.isCutSync(segs.join("\n"), p);
+  }
+  function blockedOut(k, app, op, a) {
+    const pubOf = (v) => (typeof v === "string" ? v : (v && (v.pub || v.key || (v.to && (v.to.pub || v.to)) || (v.open && v.open.arg)))) || "";
+    const ref = op === "call" ? String(a[0] || "") : op;
+    const arg = op === "call" ? (Array.isArray(a[1]) ? a[1][0] : a[1]) : null;
+    if (ref === "peer.send" || ref === "peer.online") return !hears(k, app.path, a[0]) ? { val: false } : null;
+    if (ref === "pushClaim") return !hears(k, app.path, pubOf(a[1])) ? { val: false } : null;
+    if (ref === "feed") { const au = k.trust && k.trust.pathAuthor && k.trust.pathAuthor(a[0]); return au && !hears(k, app.path, au) ? { val: [] } : null; }
+    if (ref === "notify.push") return !hears(k, app.path, pubOf(arg) || (arg && arg.from)) ? { val: "" } : null;
+    if (ref === "post" && !hears(k, app.path, pubOf(a[2]))) return { err: "unavailable in this app" };
+    if (ref === "social.send" && !hears(k, app.path, pubOf(arg))) return { err: "unavailable in this app" };
+    if (ref === "media.call") {
+      const list = Array.isArray(arg && arg.peers) ? arg.peers : [arg && (arg.peer || arg)];
+      if (list.length && list.every((x) => !hears(k, app.path, pubOf(x)))) return { err: "unavailable in this app" };
+    }
+    return null;
+  }
+
   /** One guest request. app = { path, name, key } from the frame that sent it. */
   async function exec(k, app, op, args, meta) {
     if ((app && app.zeroPower) || (meta && meta.zeroPower)) {
@@ -1112,6 +1136,8 @@
     }
     await refreshSvc(k);
     const a = Array.isArray(args) ? args : [];
+    const blk = blockedOut(k, app, String(op || ""), a);
+    if (blk) { if (blk.err) throw new Error(blk.err); return blk.val; }
     const pol = await policy(k, app.path);
     await loadRecords(k, app.path);
     const limits = await limitsFor(k, app);
@@ -1178,7 +1204,14 @@
     if (serving.length && !civic) {
       await checkPassThrough(k, app, serving, cap, mode, at, op, a, null, label);
     }
-    const ok = await allowed(k, app, pol, cap);
+    // bond.word({ sign: true }) unconditionally asks the system's own signature prompt showing
+    // the exact rule, hash and statement; don't ask a second generic permission popup right before it
+    // (explicit pol.bond === "deny", limits/drops, and pass-through above still enforce hard blocks).
+    const selfConfirmingWord = op === "call" && label === "bond.word" && cap === "bond" && (() => {
+      const o = Array.isArray(a[1]) ? a[1][0] : a[1];
+      return !!(o && typeof o === "object" && o.sign && o.adopt == null);
+    })();
+    const ok = selfConfirmingWord ? true : await allowed(k, app, pol, cap);
     if (!ok) {
       // null = the user closed the sheet: policy stays Ask, so no "is off" notice.
       if (ok === false) notice(k, app, cap);
@@ -1746,7 +1779,7 @@
 
   window.LT = Object.assign(window.LT || {}, {
     Gate: {
-      mount, exec, eventOk, policy, setPolicy, panel, clearRecords, records, forget, reachOk, release,
+      mount, exec, hears, eventOk, policy, setPolicy, panel, clearRecords, records, forget, reachOk, release,
       pendingAsks, resolveAsk,
       grantEdge, revokeEdge, edges, hasEdge, normEdges,
       limitsFor, normLimits, setGuestDrop, clearGuestDrop, guestDropped,

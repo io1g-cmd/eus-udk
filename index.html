@@ -82,7 +82,7 @@
     <div class="g-box">
       <div id="gate-new">
         <label class="g-f"><span data-t="Someone you will never forget"></span><input id="q1" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference."></small></label>
-        <label class="g-f"><span data-t="Somewhere you will always know"></span><input id="q2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Or a memory, a place, a first love. Spaces, capitals and symbols make no difference."></small></label>
+        <label class="g-f"><span data-t="Somewhere you will always know"></span><input id="q2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Or a memory, a home, a place you hold. Spaces, capitals and symbols make no difference."></small></label>
         <label class="g-f"><span data-t="Password"></span><input id="q3" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="padding-right:44px"><small data-t="Exact: every character and capital counts. These three make your key; nobody keeps a copy."></small><button type="button" class="g-eye" data-eye="1" aria-label="Show"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="3"/></svg></button></label>
         <label class="g-f" id="tid-wrap"><span data-t="What people call you"></span><input id="tid" placeholder="alex@home" autocomplete="off" autocapitalize="off" spellcheck="false"><small data-t="Friends find you by this address. Left empty, one is made."></small></label>
       </div>
@@ -151,13 +151,14 @@
 <script src="core/market.js"></script>
 <script src="core/key.js"></script>
 <script src="core/rule.js"></script>
-<script src="core/cosign.js"></script>
+<script src="core/pact.js"></script><script src="core/cosign.js"></script>
 <script src="core/bond.js"></script>
 <script src="vendor/noble-secp256k1-keccak.js"></script>
 <script src="core/outer.js"></script>
 <script src="core/outer-net.js"></script>
 <script src="core/wallet.js"></script>
 <script src="core/matter.js"></script>
+<script src="core/lock.js"></script>
 <script src="core/round.js"></script>
 <script src="core/layer.js"></script>
 <script src="core/relation.js"></script>
@@ -229,7 +230,7 @@ const gateEl = document.getElementById("gate");
 const GATE_ZH = {
   "Who is here?": ["是哪一位？", "是哪一位？"], "Three things you will always remember": ["三件你永遠記得的事", "三件你永远记得的事"], "Welcome back": ["歡迎回來", "欢迎回来"],
   "Someone you will never forget": ["一個你忘不了的人", "一个你忘不了的人"], "Somewhere you will always know": ["一個你永遠認得的地方", "一个你永远认得的地方"], "Password": ["密碼", "密码"],
-  "Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference.": ["或信仰中的名字、守護者、任何你珍視的名字。空格、大小寫、符號都不影響。", "或信仰中的名字、守护者、任何你珍视的名字。空格、大小写、符号都不影响。"], "Or a memory, a place, a first love. Spaces, capitals and symbols make no difference.": ["或一段回憶、一個地方、初戀。空格、大小寫、符號都不影響。", "或一段回忆、一个地方、初恋。空格、大小写、符号都不影响。"],
+  "Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference.": ["或信仰中的名字、守護者、任何你珍視的名字。空格、大小寫、符號都不影響。", "或信仰中的名字、守护者、任何你珍视的名字。空格、大小写、符号都不影响。"], "Or a memory, a home, a place you hold. Spaces, capitals and symbols make no difference.": ["或一段回憶、一個家、任何你認得的地方。空格、大小寫、符號都不影響。", "或一段回忆、一个家、任何你认得的地方。空格、大小写、符号都不影响。"],
   "Exact: every character and capital counts. These three make your key; nobody keeps a copy.": ["必須完全一樣：每個字元、每個大小寫都算數。這三項生成你的鑰匙，沒有人留有副本。", "必须完全一样：每个字符、每个大小写都算数。这三项生成你的钥匙，没有人留有副本。"],
   "What people call you": ["別人怎樣稱呼你", "别人怎样称呼你"], "Friends find you by this address. Left empty, one is made.": ["朋友用這個位址找到你。留空會自動產生。", "朋友用这个地址找到你。留空会自动产生。"],
   "Open with my three answers": ["用三個答案開啟", "用三个答案打开"], "I made this identity before 2027": ["這個身份在 2027 年之前建立", "这个身份在 2027 年之前建立"], "Open by itself on this device": ["在這部裝置自動開啟", "在这部设备自动打开"], "Random, just this once": ["隨機身份，只用這次", "随机身份，只用这次"], "Random, kept on this device": ["隨機身份，留在這部裝置", "随机身份，留在这部设备"],
@@ -574,7 +575,7 @@ function paintBuildLine() {
   if (!el) return;
   const abi = window.LT && LT.BOOT_ABI != null ? String(LT.BOOT_ABI) : "";
   let build = "web";
-  const write = () => { el.textContent = "Electronic United System · PoC 2.1 · build " + build + " · ABI " + abi; };
+  const write = () => { el.textContent = "Electronic United System · PoC 2.2 · build " + build + " · ABI " + abi; };
   write();
   const n = window.EUSNative;
   if (!n) return;
@@ -711,7 +712,9 @@ async function startKernel(identity, pin, opts) {
     try { await LT.Vault.markSeen(sfx); } catch {}
     clearGateSecrets();
     useKeyEl.checked = false;
-    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
+    // Nothing stands between someone new and the first screen. A PIN is offered the next time the answers are typed here.
+    const back = "eus-been:" + sfx, been = (() => { try { const v = localStorage.getItem(back); localStorage.setItem(back, "1"); return !!v; } catch { return false; } })();
+    if (been && opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
       try {
         const p = await LT.Vault.askNewPin();
         if (p) await LT.Vault.lock(identity, p);

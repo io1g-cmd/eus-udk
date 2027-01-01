@@ -2112,6 +2112,7 @@ kernel.db.watch(ROOT, () => {
 });
 return (async () => {
   try {
+    if (LT.seedBundledCatalog) await LT.seedBundledCatalog(kernel.db, { prefix: ROOT }).catch(() => null);
     await loadPrivate();
     applyPrefs();
     const hit = await resolveTarget(Array.isArray(target) ? target : []);

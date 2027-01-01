@@ -970,25 +970,20 @@ function appendMentionHtml(text, bubble) {
   if (last < text.length) bubble.appendChild(document.createTextNode(text.slice(last)));
 }
 
-// Blocked pubs: no direct connections (net.deny), no friend tag (sync stops), hidden from
-// chats and notifications. Kept in signed app state so it survives restarts and devices.
+// Blocked pubs (private path exception on hub/worldtalk + DM thread): leaves other apps, tags & bond intact.
 let blockedSet = new Set();
 async function loadBlocked() {
-  const st = await readState();
-  blockedSet = new Set(Object.keys(st.blocked || {}));
-  if (blockedSet.size) await kernel.call("net.deny", [...blockedSet]).catch(() => {});
-  if (typeof kernel.pushBlock === "function") kernel.pushBlock([...blockedSet]);
+  const res = await kernel.call("social.blocked", {}).catch(() => null);
+  blockedSet = new Set(((res && res.pubs) || []).map((p) => String(p || "").toLowerCase()));
 }
 function isBlocked(pub) { return blockedSet.has(String(pub || "").toLowerCase()); }
 async function blockPeer(peer) {
-  await kernel.call("social.block", { pub: peer.pub, tid: peer.traceid || "", on: true, revokeTags: true });
-  blockedSet.add(peer.pub);
-  stateCache = null;
+  await kernel.call("social.block", { pub: peer.pub, tid: peer.traceid || "", on: true });
+  blockedSet.add(String(peer.pub || "").toLowerCase());
 }
 async function unblockPeer(pub) {
-  await kernel.call("social.block", { pub, on: false, relink: false });
-  blockedSet.delete(pub);
-  stateCache = null;
+  await kernel.call("social.block", { pub, on: false });
+  blockedSet.delete(String(pub || "").toLowerCase());
 }
 async function reportPeer(peer) {
   const msgs = (await loadThreadFeeds(peer).catch(() => [])).filter((m) => m.dir === "in").slice(-20);
@@ -6159,20 +6154,19 @@ async function paintIntroduced() {
 
 async function paintBlockedList() {
   const main = $("wt-main");
-  const st = await ensureState();
-  const pubs = Object.keys(st.blocked || {});
+  await loadBlocked();
+  const pubs = [...blockedSet];
   if (!pubs.length) {
     main.innerHTML = `<div class="wt-scroll"><div class="wt-empty">No blocked contacts.</div></div>`;
     return;
   }
-  main.innerHTML = `<div class="wt-scroll">${pubs.map((pub) => {
-    const row = st.blocked[pub] || {};
-    const tid = row.tid || pub.slice(0, 12) + "…";
-    const hue = hueFromStr(tid);
+  main.innerHTML = `<div class="wt-scroll">${(await Promise.all(pubs.map(async (pub) => {
+    const info = kernel.trust && kernel.trust.peerInfo ? await kernel.trust.peerInfo(pub).catch(() => null) : null;
+    const tid = (info && info.traceid) || pub.slice(0, 12) + "…";
     return `<div class="wt-row" data-pub="${esc(pub)}">${avatarHtml(pub, tid)}
       <div class="wt-row-main"><div class="wt-row-top"><b>${esc(tid)}</b></div></div>
       <button type="button" style="min-height:44px;padding:0 12px;border-radius:4px;border:.5px solid var(--wt-sep);background:var(--wt-cell);font:inherit" data-unblock>${esc(zhLabel("Unblock", "解除封鎖", "解除拉黑"))}</button></div>`;
-  }).join("")}</div>`;
+  }))).join("")}</div>`;
   for (const el of main.querySelectorAll(".wt-row[data-pub]")) {
     el.querySelector("[data-unblock]").onclick = async () => {
       await unblockPeer(el.getAttribute("data-pub"));

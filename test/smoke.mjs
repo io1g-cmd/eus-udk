@@ -152,8 +152,9 @@ const ok = (cond, name) => { cond ? pass++ : (fail++, console.error("FAIL:", nam
 
   // blob integrity: corrupt blob self-heals to undefined
   const h = await bob.blobs.put(U.utf8("data"));
-  await bob.blobs.tree.set(["blob", h], U.utf8("tampered"));
+  await bob.blobs.tree.set(["blob", h], U.utf8("tampered")); bob.blobs._small.clear(); // as after a restart
   ok((await bob.blobs.get(h)) === undefined, "corrupt blob rejected on read");
+  { const b0 = U.utf8("kept as given"), h0 = await bob.blobs.put(b0); b0.fill(0); const b1 = await bob.blobs.get(h0); b1.fill(1); ok(U.text(await bob.blobs.get(h0)) === "kept as given", "nobody can change stored bytes through the array they gave or got"); }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

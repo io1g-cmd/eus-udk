@@ -50,6 +50,8 @@ async function waitNow(page) {
   await page.locator(".hm, .cs-note").first().waitFor({ timeout: 12000 });
   await page.locator(".hm-l .ca, .hm-l .cs-note").first().waitFor({ timeout: 12000 });
 }
+/** A line opened: the whole card, over the list on a phone. */
+async function openRow(page, loc) { if (await page.locator(".cs-sheet").count()) { await page.keyboard.press("Escape"); await sleep(80); } await (loc || page.locator(".ca.rw").first()).locator("[data-open]").click(); const c = page.locator(".cs-sheet .ca").first(); await c.waitFor({ timeout: 5000 }); return c; }
 async function tab(page, id) {
   if (await page.locator(".cs-sheet").count()) await page.keyboard.press("Escape");
   await page.locator(`button[data-tab=${id}]`).click();
@@ -156,7 +158,10 @@ try {
   const labels = await phone.locator(".cs-nav button[data-tab] span").allTextContents();
   ok(labels.join("|") === "Now|Ties|Round table|Me", "tabs are Now / Ties / Round table / Me");
   ok(await phone.locator(".cs-add").count() === 1, "talk sits in the middle of the nav");
-  ok(await phone.locator(".lt-t .ln[data-p]:visible").count() > 0, "Now draws the world as lines");
+  ok(await phone.locator(".hm-s button").count() === 3 && await phone.locator(".lt-t .ln[data-p]:visible").count() === 0, "whose matters they are comes first; places wait until asked for");
+  await phone.locator(".hm-s button").nth(2).click(); await sleep(250); ok((await calls(phone, "matter.view")).some((x) => x[1].side === "tag:family"), "a side asks only for its own"); await phone.locator(".hm-s button").first().click(); await sleep(250);
+  await phone.locator(".hm-top .cs-crumb button").first().click(); await sleep(300);
+  ok(await phone.locator(".lt-t .ln[data-p]:visible").count() > 0, "pressed where I am, the world unfolds as lines");
   const areas = await phone.locator(".lt-t .ln[data-p]:visible").evaluateAll((els) => els.map((e) => ({ a: e.getBoundingClientRect().width * e.getBoundingClientRect().height, n: +(e.getAttribute("aria-label") || "").replace(/.*?(\d[\d,]*)\s*$/, "$1").replace(/,/g, "") || 0 })));
   ok(areas.length < 2 || areas[0].a + 1 >= Math.max(...areas.map((x) => x.a)) * 0.5, "lines keep one height");
   const lateN = await phone.evaluate(async () => (await window.__S.kernel.call("matter.view", { at: [], state: "open", limit: 1 })).late);
@@ -250,7 +255,7 @@ try {
     }
   }
 
-  await phone.locator(".ca [data-f=way]").first().click();
+  await openRow(phone); await phone.locator(".cs-sheet .ca [data-f=way]").first().click();
   await phone.locator(".cs-sheet [data-keep]").waitFor({ timeout: 5000 });
   await phone.locator(".cs-sheet [data-k=who][data-v=any]").click();
   await sleep(200);
@@ -262,14 +267,14 @@ try {
   ok(saved && saved[1].save.match && Array.isArray(saved[1].save.match.at) && saved[1].save.match.kind && saved[1].save.match.from && saved[1].save.then && saved[1].save.then.act && "until" in saved[1].save, "from-now-on builds match/then/until");
   await phone.keyboard.press("Escape").catch(() => {});
 
-  await phone.locator(".ca [data-f=pass]").first().click();
+  await openRow(phone); await phone.locator(".cs-sheet .ca [data-f=pass]").first().click();
   await phone.locator(".cs-sheet .ca-li").first().waitFor({ timeout: 5000 });
   await phone.evaluate(() => { window.__S.calls = window.__S.calls.filter((c) => c[0] !== "matter.pass"); });
   await phone.locator(".cs-sheet .ca-li").first().click();
   await phone.waitForFunction(() => window.__S.calls.some((c) => c[0] === "matter.pass"), null, { timeout: 4000 });
   ok(!!(await lastCall(phone, "matter.pass")), "hand over calls matter.pass");
 
-  await phone.locator(".ca [data-f=round]").first().click();
+  await openRow(phone); await phone.locator(".cs-sheet .ca [data-f=round]").first().click();
   await phone.locator(".cs-sheet form.n, .rt form").first().waitFor({ timeout: 5000 });
   ok(await phone.locator("input[name=title]").inputValue().then((v) => v.length > 0), "to round table carries the pile");
   await phone.keyboard.press("Escape");
@@ -292,15 +297,17 @@ try {
     ok(false, "made-up matters render");
     bug("hub/consense/case.js", 26, "drawing a matter with a missing app crashes: " + note.join(" "), "guard app() when the signed matter has no app");
   }
-  const body = drewFake ? await phone.locator(".hm-l").innerText() : "";
+  let body = drewFake ? await phone.locator(".hm-l").innerText() : "", inside = "";
+  if (drewFake) for (let i = 0, n = await phone.locator(".ca.rw").count(); i < n; i++) { await openRow(phone, phone.locator(".ca.rw").nth(i)); body += "\n" + await phone.locator(".cs-sheet").innerText(); inside += await phone.locator(".cs-sheet-bd").innerHTML(); }
+  await phone.keyboard.press("Escape");
   ok(drewFake && body.includes("Zero acts") && body.includes("Seven acts") && body.includes("A made-up matter"), "made-up matters render");
   ok(body.includes("Z".repeat(40)), "2,000-char text renders");
   ok(body.includes("只有简体") || body.includes("做") || body.includes("Missing labels"), "missing labels and languages still render");
-  const html = drewFake ? await phone.locator(".hm-l").innerHTML() : "";
+  const html = drewFake ? inside + await phone.locator(".hm-l").innerHTML() : "";
   ok(!html.includes("<img") && (await phone.evaluate(() => window.__xss || 0)) === 0, "HTML in every field is escaped");
   ok(body.includes("Empty from") && body.includes("hello") && body.includes("/a/b") && (body.includes("✓") || body.includes("✕")), "every fact type renders");
 
-  const takeCard = phone.locator(".ca").filter({ hasText: "A made-up matter" }).first();
+  const takeCard = await openRow(phone, phone.locator(".ca.rw").filter({ hasText: "A made-up matter" }).first());
   if (await takeCard.locator("[data-act='1']").count()) {
     await takeCard.locator("[data-act='1']").click();
     await takeCard.locator(".ca-in").waitFor({ timeout: 4000 });
@@ -315,7 +322,7 @@ try {
     ok(typed && typed[1].act === "set" && typed[1].args && typed[1].args.n === 5 && typed[1].args.p === "y" && typed[1].args.tx === "typed note" && (typed[1].pile || typed[1].paths), "takes send typed values with {act,args,pile|paths}");
   } else ok(false, "takes send typed values with {act,args,pile|paths}");
 
-  const pileCard = phone.locator(".ca").filter({ hasText: "A pile" }).first();
+  await sleep(400); if (await phone.locator(".cs-sheet").count()) await phone.keyboard.press("Escape"); const pileCard = phone.locator(".ca").filter({ hasText: "A pile" }).first();
   await phone.evaluate(() => { window.__S.calls = window.__S.calls.filter((c) => c[0] !== "matter.answer"); });
   if (await pileCard.count()) {
     await pileCard.locator("[data-act='0']").click();
@@ -359,7 +366,8 @@ try {
   ok(await phone.locator(".mp-c.up").count() >= 0, "inherited cells can show faint");
   await phone.locator("[data-col]").first().click();
   await sleep(250);
-  ok((await lastCall(phone, "relation.table"))[1].at.length >= 0, "drill into a realm asks relation.table");
+  const under = (await lastCall(phone, "relation.table"))[1].paths || [];
+  ok(under.length > 1 && under.every((p) => p.length === 2 && p[0] === under[0][0]), "walked into a realm, every column lies inside it");
   await phone.locator("[data-e=at] button").first().click();
   await sleep(200);
   await phone.locator(".mp-c").first().click();
@@ -450,26 +458,21 @@ try {
   await phone.locator(".rt").waitFor({ timeout: 8000 });
   ok(await phone.locator(".rt h2").count() >= 1, "round tables list by state");
   ok(await phone.locator(".rt-kids button").count() >= 1, "realm chips are shown");
-  await phone.locator(".rt-c").first().click();
+  await phone.locator(".rt-c [data-open]").first().click();
   await phone.locator(".rt-hd h1").waitFor({ timeout: 5000 });
-  ok(await phone.locator(".ca-tb u").count() >= 1, "tally line is drawn");
-  const line = await phone.evaluate(() => {
-    const u = document.querySelector(".ca-tb u");
-    return u ? u.style.left : "";
-  });
-  ok(line.includes("%"), "tally line position equals the rule");
-  ok(await phone.locator(".rt-res").count() >= 1, "result mark is shown");
+  ok(await phone.locator(".ca-rg").count() >= 1 && await phone.locator(".rt-v b").count() === 4, "the ring of missing signatures, and the promise as one sentence of four parts");
+  ok(/✓/.test(await phone.locator(".rt-g").innerText()), "what is settled says so on its line");
   if (await phone.locator("[data-up]").count()) {
     await phone.locator("[data-up]").click();
     await sleep(250);
     ok(await phone.locator(".rt-hd h1, .rt-c").count() >= 1, "up navigation opens the table above");
     await phone.locator("[data-back]").click().catch(() => {});
   }
-  if (!(await phone.locator("[data-k]").count()) && await phone.locator(".rt-c").count()) await phone.locator(".rt-c").first().click();
+  if (!(await phone.locator("[data-k]").count()) && await phone.locator(".rt-c").count()) await phone.locator(".rt-c [data-open]").first().click();
   await phone.locator("[data-k], .rt-c").first().waitFor({ timeout: 4000 }).catch(() => {});
   if (!(await phone.locator("[data-k]").count())) {
     await tab(phone, "table");
-    await phone.locator(".rt-c").first().click();
+    await phone.locator(".rt-c [data-open]").first().click();
     await sleep(250);
   }
   ok(await phone.locator("[data-k]").count() > 0, "a table lists results from below");
@@ -484,7 +487,7 @@ try {
   await phone.locator("input[name=title]").fill("Night gate");
   await phone.locator("[data-where] input[type=search]").fill("north historymap");
   await phone.locator(".fd-r [data-at=\"historymap/north-river\"]").click();
-  await phone.locator("[data-pass=half]").click();
+  await phone.locator("[data-ed=n]").click(); await phone.locator("[data-pass=half]").click();
   await phone.locator(".cs-sheet form").evaluate((f) => f.requestSubmit());
   await phone.waitForFunction(() => window.__S.calls.some((c) => c[0] === "round.open"), null, { timeout: 4000 });
   const opened = await lastCall(phone, "round.open");
@@ -494,7 +497,7 @@ try {
   ok(opened[1].agenda.length === 1, "and the question is on its agenda");
   if (await phone.locator("[data-back]").count()) await phone.locator("[data-back]").click();
   await phone.locator(".rt-c").first().waitFor({ timeout: 5000 }).catch(() => {});
-  if (await phone.locator(".rt-c").count()) await phone.locator(".rt-c").first().click();
+  if (await phone.locator(".rt-c").count()) await phone.locator(".rt-c [data-open]").first().click();
   if (await phone.locator("[data-say]").count()) {
     await phone.locator("[data-say]").fill("Hello table");
     await phone.locator(".rt-in").evaluate((f) => f.requestSubmit());
@@ -575,6 +578,7 @@ try {
     const k = window.__S.kernel, orig = k.call.bind(k);
     k.call = async (name, p) => {
       const r = await orig(name, p);
+      if (name === "relation.places" && r) { r.cols = Array.from({ length: 11 }, (_, i) => ({ path: ["c" + i], label: { en: "C" + i }, n: 0 })).concat(r.cols.slice(-1)); r.rest = 29; }
       if (name === "relation.table" && r) {
         r.rows = Array.from({ length: 60 }, (_, i) => ({ tag: "r" + i, label: { en: "R" + i }, n: 10 + i }));
         r.cols = Array.from({ length: 40 }, (_, i) => ({ path: ["c" + i], label: { en: "C" + i }, n: 0 }));
@@ -587,7 +591,7 @@ try {
   await tab(desk, "map");
   await desk.locator(".mp-c").first().waitFor({ timeout: 8000 });
   timings.table60x40 = Date.now() - tTable;
-  ok(await desk.locator(".mp-c").count() === 60 * 40, "patched 60×40 table renders");
+  ok(await desk.locator("tr[data-r]").count() === 60 && await desk.locator("[data-e=tb] thead [data-col]").count() === 12 && await desk.locator("[data-rest]").count() === 1, "60 circles over dozens of realms: the nearest eleven, my own data, and a way to the rest");
   ok(!(await overflow(desk)), "no overflow at 1440 desk");
   await desk.screenshot({ path: join(shot, "desk-now.png") });
   await desk.close();
@@ -628,7 +632,7 @@ try {
     await waitNow(p);
     timings.firstPaint1e6 = Date.now() - t1;
     const tw = Date.now();
-    if (await p.locator(".lt-t .ln[data-p]:visible").count()) await p.locator(".lt-t .ln[data-p]:visible").first().click();
+    await p.locator(".hm-top .cs-crumb button").first().click().catch(() => {}); await sleep(200); if (await p.locator(".lt-t .ln[data-p]:visible").count()) await p.locator(".lt-t .ln[data-p]:visible").first().click();
     await sleep(400);
     timings.walk1e6 = Date.now() - tw;
     const bigPile = await p.evaluate(async () => {
@@ -659,7 +663,7 @@ try {
     ok(await p.locator(".ca").count() >= 1, "Now still draws piles while scrolling");
     timings.heap0 = await p.evaluate(async () => { for (let i = 0; i < 4; i++) { gc(); await new Promise((r) => setTimeout(r, 60)); } }).then(() => p.evaluate(() => (performance.memory && performance.memory.usedJSHeapSize) || 0));
     for (let i = 0; i < 50; i++) {
-      const btn = p.locator(".lt-t .ln[data-p]:visible").first();
+      const btn = p.locator(".lt-t .ln[data-p]:visible").first(); if (!(await btn.count())) { await p.locator(".hm-top .cs-crumb button").first().click(); await sleep(150); }
       if (await btn.count()) await btn.click();
       await p.locator(".cs-crumb button").first().click();
       await sleep(40);

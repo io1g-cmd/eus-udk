@@ -176,27 +176,24 @@ const recA = await ka.db.resolveJSON(["profile", AT, A, "to", BT, B, "read"]);
 ok(stA1.read[B] > 0 && recA && recA.ts === stA1.read[B], "WT->ConSense: WorldTalk markRead updates shared state.read and receipt");
 
 // 1g. Mute / Pin / Block in BOTH directions (plus preserving unknown/apps keys!)
-await linkA.setApp(B, "market", false); // sets st.apps.market[B] = false
+await linkA.setApp(B, "hub/market", false);
 await ka.call("social.pin", { key: B, on: true });
 await ka.call("social.mute", { key: B, on: true });
 const pplA1 = await linkA.people();
 const bRowA1 = pplA1.find((p) => p.key === B);
-const stAfterWT = await ka.call("social.state");
 ok(bRowA1 && bRowA1.pinned && bRowA1.muted, "WT->ConSense: ConSense sees pin & mute written by WorldTalk");
-ok(stAfterWT.apps && stAfterWT.apps.market && stAfterWT.apps.market[B] === false, "WT setState preserves ConSense state.apps");
+ok(!LT.Gate.hears(ka, ["hub", "market"], B), "WT pin/mute preserves ConSense hub/market private exception");
 
 await linkA.flag(B, "pin", false);
 await linkA.flag(B, "mute", false);
 const stA2 = await ka.call("social.state");
 ok(!stA2.pinned[B] && !stA2.muted[B], "ConSense->WT: WorldTalk sees unpin & unmute written by ConSense");
 
-await ka.call("social.block", { pub: B, tid: BT, on: true, revokeTags: false });
-const pplBlocked = await linkA.people({ includeBlocked: true });
-const bBlk = pplBlocked.find((p) => p.key === B);
-ok(bBlk && bBlk.blocked === true, "WT->ConSense: ConSense sees WorldTalk block");
-await linkA.setApp(B, "talk", true); // ConSense clears legacy WorldTalk block
-const stUnblk = await ka.call("social.state");
-ok(!stUnblk.blocked[B], "ConSense->WT: ConSense setApp(talk,true) clears WorldTalk block");
+await ka.call("social.block", { pub: B, tid: BT, on: true });
+const relBlocked = await linkA.relation(B);
+ok(relBlocked.apps.find((a) => a.id === "hub/worldtalk").on === false, "WT->ConSense: ConSense sees WorldTalk block on hub/worldtalk switch");
+await linkA.setApp(B, "hub/worldtalk", true);
+ok(LT.Gate.hears(ka, ["hub", "worldtalk"], B), "ConSense->WT: ConSense setApp(hub/worldtalk,true) clears WorldTalk block");
 
 // 1h. Groups: WorldTalk creates -> ConSense joins, edits/reconciles, sends, leaves
 const wg = await ka.call("social.groupCreate", { name: "WT Crew", members: [{ pub: B, tid: BT }] });

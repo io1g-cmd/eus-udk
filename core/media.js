@@ -2985,13 +2985,15 @@
     function onRing(from, h) {
       const id = str(h.room, 40);
       if (!ROOM_RE.test(id)) return;
+      const appPath = Array.isArray(h.appPath) && h.appPath.length ? h.appPath : ["hub", str(h.app, 40) || "worldtalk"];
+      if (window.LT && LT.Gate && typeof LT.Gate.hears === "function" && !LT.Gate.hears(k, appPath, from.pub)) return;
       if (m.cur && m.cur.id === id) return;
       if (m.busy()) return m.signal(from, { t: "av.busy", room: id });
       const peers = (Array.isArray(h.peers) ? h.peers : []).slice(0, RING_PEERS).map(whoOf).filter(Boolean);
       if (!peers.some((p) => p.pub === from.pub)) peers.push(from);
       const inv = { room: id, from, peers, video: !!h.video, title: str(h.title, 80), gid: str(h.gid, 80), app: str(h.app, 40) || "EUS", at: Date.now() };
       m.invites.set(id, inv);
-      showRing(inv);
+      if (typeof document !== "undefined") showRing(inv);
       try { k.emit("media", { t: "ring", room: id, from, video: inv.video, gid: inv.gid, title: inv.title }); } catch {}
     }
     function showRing(inv) {
@@ -3138,7 +3140,7 @@
         for (const w of peers) {
           const live = k.p2p && k.p2p.byPub && k.p2p.byPub.get(w.pub);
           const open = !!(live && live.authed && (!live.dc || live.dc.readyState === "open"));
-          m.signal(w, { t: "av.ring", room: c.id, video: c.video, title: c.title, gid: c.gid, app: c.app, peers: all })
+          m.signal(w, { t: "av.ring", room: c.id, video: c.video, title: c.title, gid: c.gid, app: c.app, appPath: Array.isArray(o.appPath) ? o.appPath : (Array.isArray(o.by) ? o.by : undefined), peers: all })
             .then((ok) => { if (!ok) { const q = c.peers.get(w.pub); if (q && q.state === "ring") { q.state = "unreachable"; c.changed(); c.checkEnd("Not reachable right now"); } } });
           if (!open && typeof k.wake === "function") k.wake(w.pub, { kind: "call" });
           else setTimeout(() => {

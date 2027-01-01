@@ -263,14 +263,64 @@
       const cur = act[nKey];
       if (!cur || !cur.hash) {
         const snap = await captureActiveSnapshot(k, segs, v, meta);
-        act[nKey] = snap;
+        act[nKey] = Object.assign(snap, { by: await handsOf(k, segs, snap.hash) });
         await saveActive(k, act);
       }
     }
   }
+  const hubLoose = (k, segs) => k.trust.best(segs, { requireOwnIfSolo: false }).catch(() => null);
+  const hubBest = async (k, segs) => {
+    const b = await k.trust.best(segs).catch(() => null);
+    return b && b.hash ? b : hubLoose(k, segs);
+  };
+  /** Follow settled key moves (core/lock.js / core/bond.js) so a publisher's new key can still move
+   *  his program on and his retired/old key cannot. */
+  function resolveHand(k, pub) {
+    let cur = String(pub || "").toLowerCase();
+    const seen = new Set();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      let next = "";
+      try {
+        const ls = window.LT && LT.Lock && typeof LT.Lock._state === "function" ? LT.Lock._state(k) : null;
+        const pin = ls && ls.pins ? ls.pins.get(cur) : null;
+        if (pin) {
+          if (pin.carry && pin.carry.to) next = String(pin.carry.to).toLowerCase();
+          else if (pin.manualApproved && pin.manualApproved.to) next = String(pin.manualApproved.to).toLowerCase();
+        }
+      } catch {}
+      if (!next) {
+        try {
+          const bs = window.LT && LT.Bond && typeof LT.Bond._state === "function" ? LT.Bond._state(k) : null;
+          const ed = bs && bs.edges ? bs.edges.get(cur) : null;
+          if (ed && ed.moved && ed.movedTo) next = String(ed.movedTo).toLowerCase();
+        } catch {}
+      }
+      if (!next || next === cur) break;
+      cur = next;
+    }
+    return cur;
+  }
+  /** The people I trust who stand behind this exact version now. */
+  const handsOf = async (k, segs, hash) => (((await hubLoose(k, segs)) || {}).signers || []).filter((x) => x.hash === hash).map((x) => String(x.pub || "").toLowerCase());
+  /** Short of agreement, one trusted word is enough to fetch a program, never to replace another's: only
+   *  the same hands (following settled key moves) may move it on, and only once all of them say the same. */
+  async function bySameHands(k, segs, hands) {
+    const b = await k.trust.best(segs).catch(() => null); if (b && b.hash) return b;
+    const expected = [...new Set((hands || []).map((p) => resolveHand(k, p)).filter(Boolean))];
+    if (!expected.length) return null;
+    const signers = ((await hubLoose(k, segs)) || {}).signers || [];
+    const now = signers.filter((x) => x.hash && expected.includes(String(x.pub || "").toLowerCase()));
+    if (now.length !== expected.length || now.some((x) => x.hash !== now[0].hash)) return null;
+    const claims = await k.ledger.at(segs).catch(() => []);
+    const c = claims
+      .filter((x) => String(x.pub || "").toLowerCase() === String(now[0].pub || "").toLowerCase() && x.hash === now[0].hash)
+      .sort((a, b2) => (b2.ts || 0) - (a.ts || 0))[0];
+    return c ? { hash: c.hash, meta: c.meta || "", votes: now.length, pub: c.pub, ts: c.ts } : null;
+  }
   async function info(k, path) {
     const segs = toSegs(path);
-    const best = await k.trust.best(segs).catch(() => null);
+    const best = await hubBest(k, segs);
     if (!best || !best.hash) return null;
     const meta = obj(best.meta ? await k.blobs.getJSON(best.meta).catch(() => null) : null);
     const u = obj((await usage(k))[segs.join("/")]);
@@ -373,7 +423,7 @@
     const rawHist = (await history(k))[segs.join("/")];
     const histList = Array.isArray(rawHist) ? rawHist.filter((x) => x && x.hash) : [];
     const histByHash = new Map(histList.map((x) => [x.hash, x]));
-    const best = await k.trust.best(segs).catch(() => null);
+    const best = await hubBest(k, segs);
     const win = (best && best.hash) || "";
     const curV = k.db && k.db.verdict ? await k.db.verdict(segs).catch(() => null) : null;
     const runsHere = (curV && curV.hash) || win;
@@ -1018,9 +1068,17 @@
         paths.set(c.path, c.path.split("\n"));
       });
     }
-    const files = [];
+    const files = [], hands = await handsOf(k, segs, targetVerdict && targetVerdict.hash);
+    const curAct = (await activeMap(k))[rootKey] || null;
+    const prevFileBy = obj(curAct && curAct.fileBy);
     for (const [ek, fSegs] of paths.entries()) {
-      let best = ek === rootKey ? targetVerdict : await k.trust.best(fSegs).catch(() => null);
+      const ownSubtree = ek === rootKey || ek.startsWith(rootKey + "\n");
+      let best;
+      if (ek === rootKey) best = targetVerdict;
+      else if (ownSubtree) best = await bySameHands(k, fSegs, hands);
+      else best = Array.isArray(prevFileBy[ek]) && prevFileBy[ek].length
+        ? await bySameHands(k, fSegs, prevFileBy[ek])
+        : await hubBest(k, fSegs);
       if (!best || !best.hash) continue;
       const meta = ek === rootKey
         ? obj(targetMeta)
@@ -1032,7 +1090,8 @@
         const b = await k.blobs.get(best.hash).catch(() => null);
         if (b) size = b.length;
       }
-      files.push({ segs: fSegs, key: ek, hash: best.hash, size, meta, held });
+      const fBy = ek === rootKey ? hands : (ownSubtree ? hands : await handsOf(k, fSegs, best.hash));
+      files.push({ segs: fSegs, key: ek, hash: best.hash, size, meta, held, by: fBy });
     }
     return { entries, files };
   }
@@ -1207,10 +1266,13 @@
     const key = segs.join("\n");
     const cfg = await loadSettings(k);
     const keepOld = Math.max(0, Math.min(10, Number(cfg.keepOld != null ? cfg.keepOld : DEFAULT_SETTINGS.keepOld)));
-    const fileMap = {};
-    for (const f of files) fileMap[f.key] = f.hash;
+    const fileMap = {}, fileBy = {};
+    for (const f of files) {
+      fileMap[f.key] = f.hash;
+      if (f.key !== key && !f.key.startsWith(key + "\n") && Array.isArray(f.by) && f.by.length) fileBy[f.key] = f.by;
+    }
     const prevEntry = prevActive && prevActive.hash && prevActive.hash !== targetVerdict.hash
-      ? { hash: prevActive.hash, meta: prevActive.meta || "", version: prevActive.version || "", files: prevActive.files || {} }
+      ? { hash: prevActive.hash, meta: prevActive.meta || "", version: prevActive.version || "", files: prevActive.files || {}, by: prevActive.by || null, fileBy: prevActive.fileBy || {} }
       : null;
     const oldStack = Array.isArray(act[key] && act[key].prevStack)
       ? act[key].prevStack.slice()
@@ -1228,6 +1290,8 @@
       version: String((targetMeta && targetMeta.version) || "").slice(0, 40),
       at: nowMs(k),
       files: fileMap,
+      by: await handsOf(k, segs, targetVerdict.hash),
+      fileBy,
       prevGood,
       prevStack: oldStack,
     };
@@ -1266,7 +1330,9 @@
       return c ? { hash: c.hash, meta: c.meta || "", votes: 1, pub: c.pub, ts: c.ts } : null;
     }
     // k.trust.best(segs) and LT.About.standing BOTH go through THE ONE LT.Cosign.filterClaims function!
-    const best = await k.trust.best(segs).catch(() => null);
+    const cur = (await activeMap(k))[segs.join("\n")];
+    const hasPinnedHands = cur && (cur.hash || (Array.isArray(cur.by) && cur.by.length));
+    const best = hasPinnedHands ? await bySameHands(k, segs, cur.by || await handsOf(k, segs, cur.hash)) : await hubBest(k, segs);
     if (!best || !best.hash) return null;
     if (window.LT && LT.About && typeof LT.About.standing === "function") {
       const st = await LT.About.standing(k, { path: segs }).catch(() => null);
@@ -1376,6 +1442,8 @@
             version: goodVer,
             at: now,
             files: good.files && Object.keys(good.files).length ? good.files : { [key]: good.hash },
+            by: (good.by && good.by.length) ? good.by : act.by,
+            fileBy: good.fileBy || act.fileBy || {},
             prevGood: remainStack[0] || null,
             prevStack: remainStack,
           };
@@ -1698,6 +1766,8 @@
         version: prevGood.version || "",
         at: now,
         files: prevGood.files || {},
+        by: (prevGood.by && prevGood.by.length) ? prevGood.by : cur.by,
+        fileBy: prevGood.fileBy || cur.fileBy || {},
         prevGood: null,
       };
       await saveActive(k, act);
@@ -2113,6 +2183,10 @@
 
   // ---- Unified Single Status Row (CODES ONLY, NO LOCALIZED WORDS!) --------------------------
   async function measureStartAndFull(k, segs, target, toMeta) {
+    const rootKey = segs.join("\n");
+    const hands = await handsOf(k, segs, target && target.hash);
+    const curAct = (await activeMap(k))[rootKey] || null;
+    const prevFileBy = obj(curAct && curAct.fileBy);
     const startEntries = N().startClosureOf ? N().startClosureOf(segs, toMeta) : [{ path: segs, tree: false }];
     const fullEntries = N().closureOf(segs, toMeta);
     const expand = async (entries) => {
@@ -2129,11 +2203,18 @@
       }
       const list = [];
       for (const [key, p] of seen.entries()) {
-        const best = key === segs.join("\n") && target ? target : await k.trust.best(p).catch(() => null);
+        const ownSubtree = key === rootKey || key.startsWith(rootKey + "\n");
+        let best;
+        if (key === rootKey && target) best = target;
+        else if (ownSubtree) best = await bySameHands(k, p, hands);
+        else best = Array.isArray(prevFileBy[key]) && prevFileBy[key].length
+          ? await bySameHands(k, p, prevFileBy[key])
+          : await hubBest(k, p);
         if (!best || !best.hash) continue;
         const meta = best.meta ? obj(await k.blobs.getJSON(best.meta).catch(() => null)) : {};
         if (meta.kind === "dir") continue;
-        list.push({ key, segs: p, hash: best.hash, size: Number(meta.size) || 0, meta });
+        const fBy = key === rootKey ? hands : (ownSubtree ? hands : await handsOf(k, p, best.hash));
+        list.push({ key, segs: p, hash: best.hash, size: Number(meta.size) || 0, meta, by: fBy });
       }
       return list;
     };
@@ -2746,10 +2827,16 @@
             }
           }
 
-          if (target && target.hash && meas && meas.openable) {
+          if (target && target.hash) {
             const actAll = await activeMap(k);
             if (!actAll[key] || !actAll[key].hash) {
-              await commitSwitch(k, segs, target, toMeta, meas.allFiles, null, false);
+              if (meas && meas.openable) {
+                await commitSwitch(k, segs, target, toMeta, meas.allFiles, null, false);
+              } else if (!actAll[key]) {
+                // Pin chosen publisher hands before first download finishes so restart/race cannot swap publishers.
+                actAll[key] = { hash: "", meta: "", version: "", at: nowMs(k), files: {}, by: await handsOf(k, segs, target.hash), fileBy: {} };
+                await saveActive(k, actAll);
+              }
             }
           }
 
@@ -2857,6 +2944,8 @@
             version: prev.version || "",
             at: nowMs(k),
             files: prev.files || {},
+            by: (prev.by && prev.by.length) ? prev.by : cur.by,
+            fileBy: prev.fileBy || cur.fileBy || {},
             prevGood: stack[0] || null,
             prevStack: stack,
           };

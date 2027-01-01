@@ -113,9 +113,13 @@
       if (window.LT.OuterNet) await window.LT.OuterNet.mount(k);
       if (window.LT.Wallet) await window.LT.Wallet.mount(k);
       if (window.LT.Matter) await window.LT.Matter.mount(k);
+      if (window.LT.Lock) await window.LT.Lock.mount(k);
       if (window.LT.Round) await window.LT.Round.mount(k);
       if (window.LT.Layer) await window.LT.Layer.mount(k);
       if (window.LT.Relation) window.LT.Relation.mount(k);
+      const savedDenied = k.local && typeof k.local.get === "function" ? await k.local.get(["net", "denied"]).catch(() => null) : null;
+      if (Array.isArray(savedDenied) && savedDenied.length && k.p2p && typeof k.p2p.deny === "function") k.p2p.deny(savedDenied);
+      await k.trust._localTrustIndex().catch(() => {});
       if (window.LT.Social) window.LT.Social.mount(k);
       if (window.LT.Action) window.LT.Action.mount(k);
       if (window.LT.Sense) window.LT.Sense.mount(k);
@@ -323,6 +327,27 @@
           this._pushRosterSoon();
           return r;
         },
+        meet: async (cardOrOpts, tagArg) => {
+          const o = cardOrOpts && typeof cardOrOpts === "object" && !Array.isArray(cardOrOpts) ? cardOrOpts : { card: cardOrOpts, tag: tagArg };
+          const raw = String(o.card || o.text || "").trim();
+          const parsed = window.LT && LT.QR && typeof LT.QR.parseCard === "function" ? LT.QR.parseCard(raw) : null;
+          const tid = parsed ? parsed.tid : String(o.tid || "").trim();
+          const pub = parsed ? parsed.pub : String(o.pub || "").trim().toLowerCase();
+          if (!pub || !/^[0-9a-f]{64}$/.test(pub)) throw new Error("people.meet requires valid card text or 64-hex pub");
+          const tag = String(o.tag || o.circle || "friend").trim() || "friend";
+          const fresh = !(await this.trust.allTags()).includes(tag);
+          await this.trust.linkPeer(tid || (pub.slice(0, 8) + "@x"), pub, tag);
+          if (fresh) await this.trust.adoptTag(tag);
+          await this.trust.publishVouch();
+          try { this.greet && this.greet.nudge(pub); } catch {}
+          this._pushRosterSoon();
+          let live = false;
+          if (o.reach !== false) {
+            const p = await this.reach(pub, tid || undefined, Number(o.ms) || 6000).catch(() => null);
+            live = !!(p && p.authed);
+          }
+          return { ok: true, tid: tid || (pub.slice(0, 8) + "@x"), pub, tag, live };
+        },
         circle: (pub, tid) => this.trust.circle(pub, {
           tid, rosters: (p) => { const pol = this.port && this.port.policyOf(p); return pol && pol.rosters; },
         }),
@@ -337,6 +362,7 @@
           return { asked: Math.min(paths.length, 256) };
         },
         impressions: (pubs) => this.trust.impressions(Array.isArray(pubs) ? pubs : [pubs]),
+        look: (p) => this.call("relation.look", p),
         tags: () => this.trust.tagCatalog(),
         setLaw: (path, tag, patch) => this.trust.setTagLaw(toSegs(path), tag, patch == null ? null : patch),
         share: (tag, on) => this.trust.setVouchShare(tag, !!on),
@@ -358,9 +384,11 @@
         introduced: { hint: "derived by middleman", sig: "", readOnly: true },
         set: { hint: "set peer tags", sig: "<tid> <pub> [tags]" },
         link: { hint: "link peer tag", sig: "<tid> <pub> <tag>" },
+        meet: { hint: "parse contact card text, add to circle (default friend), and dial peer", sig: "<card|json> [tag]" },
         circle: { hint: "how my contacts trust one person, per tag of mine", sig: "<pub> [tid]", readOnly: true },
         refreshCircle: { hint: "pull my contacts' vouch lists now", sig: "[pub] [tid]" },
         impressions: { hint: "glance per pub: my tags + how many contacts vouch (level 0–5)", sig: "<pubs>", readOnly: true },
+        look: { hint: "fader read model for up to 500 pubs {pubs, at?} (alias of relation.look)", sig: "<json>", readOnly: true },
         tags: { hint: "tags: members, laws (path + clock), shared in vouch", sig: "", readOnly: true },
         setLaw: { hint: "one tag's law at one path {freq,mode,xfer,audit} | null; row L|D = claims row or bodies row of a two-row tag, {row,off:true} drops one", sig: "<path> <tag> [json]" },
         share: { hint: "list a tag in my vouch (friends see it)", sig: "<tag> <on>" },
@@ -433,8 +461,8 @@
         retry: () => this.retrySignal(),
         refresh: () => port.refreshJobs(),
         readCaps: (pub) => port.readCaps(pub),
-        deny: (...a) => { const d = p2p.deny(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); this.trust.bumpStance(); return { denyDirect: d }; },
-        allow: (...a) => { const d = p2p.allow(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); this.trust.bumpStance(); return { denyDirect: d }; },
+        deny: (...a) => { const d = p2p.deny(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); if (this.local && this.local.set) this.local.set(["net", "denied"], d).catch(() => {}); this.trust.bumpStance(); return { denyDirect: d }; },
+        allow: (...a) => { const d = p2p.allow(a.length === 1 && Array.isArray(a[0]) ? a[0] : a); if (this.local && this.local.set) this.local.set(["net", "denied"], d).catch(() => {}); this.trust.bumpStance(); return { denyDirect: d }; },
         denied: () => p2p.denied(),
         noteNeed: async (hash, pub, path) => { await port.noteNeed(hash, path, pub); return true; },
         policyOf: (pub) => port.policyOf(pub),
@@ -443,6 +471,18 @@
         dotOf: (pub) => port.dotOf(String(pub || "")),
         greet: () => this.greet ? this.greet.report() : null,
         nudge: (pub) => { if (this.greet) this.greet.nudge(String(pub || "")); return true; },
+        reach: async (pubOrOpts, tidArg, msArg) => {
+          const o = pubOrOpts && typeof pubOrOpts === "object" && !Array.isArray(pubOrOpts) ? pubOrOpts : { pub: pubOrOpts, tid: tidArg, ms: msArg };
+          const pub = String(o.pub || "").trim().toLowerCase();
+          if (!pub) throw new Error("net.reach requires pub");
+          let tid = String(o.tid || "").trim();
+          if (!tid && this.trust && typeof this.trust.peerInfo === "function") {
+            const info = await this.trust.peerInfo(pub).catch(() => null);
+            tid = (info && info.traceid) || "";
+          }
+          const p = await this.reach(pub, tid || undefined, Number(o.ms) || 8000).catch(() => null);
+          return { ok: !!(p && p.authed), pub, sid: (p && p.sid) || "" };
+        },
         config: () => this.netConfig(),
         self: () => this._selfReach(),
         live: () => (port && port.live ? port.live.advertise() : (this.config && this.config.live != null ? Math.max(0, Math.floor(Number(this.config.live)) || 0) : 240)),
@@ -473,6 +513,7 @@
         presence: { hint: "online peers", sig: "", readOnly: true },
         retry: { hint: "retry signal", sig: "" },
         refresh: { hint: "refresh jobs", sig: "" },
+        reach: { hint: "dial peer by pub (optional tid, ms) until live authed session", sig: "<pub|json> [tid] [ms]" },
         readCaps: { hint: "read peer caps", sig: "<pub>", readOnly: true },
         deny: { hint: "deny direct", sig: "<pub…>" },
         allow: { hint: "allow direct", sig: "<pub…>" },
@@ -1001,8 +1042,9 @@
           timer = 0;
           if (!this.id) return;
           const prev = this.config ? U.canon(this.config) : "";
+          const gen = (this._cfgGen = (this._cfgGen || 0) + 1);
           this.resolveConfig().then((next) => {
-            if (!this.id) return;
+            if (!this.id || gen !== this._cfgGen) return;
             const changed = U.canon(next) !== prev;
             this.config = next;
             this._applyConfigToCore();
@@ -1137,6 +1179,9 @@
       this.ledger.setRateLimit(this.config.claimRateLimit);
       const depth = Math.floor(Number(this.config.trustDepth));
       this.trust.trustDepth = Number.isFinite(depth) && depth >= 0 ? Math.min(16, depth) : 5;
+      if (this.port && !this.config.selfMesh && this.id && typeof this.port.dropPeerJobs === "function") {
+        this.port.dropPeerJobs(this.id.pubHex);
+      }
     }
 
     /**
@@ -1341,8 +1386,12 @@
       }
 
       const before = this.config ? U.canon(LT.pipeStance(this.config)) : null;
-      this.config = await this.resolveConfig();
-      this._applyConfigToCore();
+      const gen = (this._cfgGen = (this._cfgGen || 0) + 1);
+      const nextCfg = await this.resolveConfig();
+      if (gen === this._cfgGen) {
+        this.config = nextCfg;
+        this._applyConfigToCore();
+      }
 
       if (p.signalUrl !== undefined || p.signals !== undefined || p.iceServers !== undefined || p.signal !== undefined) {
         await this._rebuildP2P();
@@ -1380,13 +1429,8 @@
 
     async halt() {
       try { await this._pushUnreg(); } catch {}
-      // A sign-out write queues one stance push. Drop it: the identity is about to be wiped.
-      try {
-        if (this.trust && this.trust._stanceTimer) {
-          clearTimeout(this.trust._stanceTimer);
-          this.trust._stanceTimer = null;
-        }
-      } catch {}
+      // End every timer, watcher, and mounted module BEFORE wiping `this.id`.
+      try { if (this.trust && this.trust.stop) this.trust.stop(); } catch {}
       try { if (this._pushRosterT) clearTimeout(this._pushRosterT); } catch {}
       try { if (this._gcTimer) clearInterval(this._gcTimer); } catch {}
       this._gcTimer = 0;
@@ -1395,6 +1439,9 @@
       try { if (window.LT.Activity && LT.Activity.stop) LT.Activity.stop(this); } catch {}
       try { if (this.port && this.port.live) this.port.live.stop(); } catch {}
       try { if (this.port && this.port.running) this.port.stop(); } catch {}
+      try { this.emit("identity", { halted: true }); } catch {}
+      try { if (this.db && this.db._watchers) this.db._watchers.clear(); } catch {}
+      try { if (this.ledger) this.ledger.onChange = null; } catch {}
       try { if (this.p2p && this.p2p._helloTimer) clearInterval(this.p2p._helloTimer); } catch {}
       try { if (this.p2p && this.p2p.signal) this.p2p.signal.close(); } catch {}
       try { if (this.ledger && this.ledger.tree) this.ledger.tree.close(); } catch {}
@@ -1429,7 +1476,18 @@
         if (segs[0] === PATHS.HUB[0] && this.port && this.port.demand) this.port.demand(hash, segs);
       };
 
+      // Preserve machine-local wire overrides (signal server, ICE, etc.) across in-place key move!
+      try {
+        if (window.LT.Wire && typeof window.LT.Wire.load === "function" && typeof window.LT.Wire.save === "function") {
+          const oldWire = window.LT.Wire.load(oldId.pubHex);
+          if (oldWire && Object.keys(oldWire).length) window.LT.Wire.save(newId.pubHex, oldWire);
+        }
+      } catch {}
+
       this.config = await this.resolveConfig();
+      this._applyConfigToCore();
+      try { if (this._cfgWatchOffs) for (const off of this._cfgWatchOffs) off(); } catch {}
+      this._watchSyncedConfig();
       this.port = new window.LT.Port(this);
       this.greet = new window.LT.Greet(this);
       this.emit("identity", { pub: newId.pubHex, tid: newId.traceid, movedFrom: oldId.pubHex });
@@ -1439,6 +1497,7 @@
       if (window.LT.GitHub) window.LT.GitHub.mount(this);
       if (window.LT.Bond) await window.LT.Bond.mount(this).catch(() => {});
       if (window.LT.Wallet) await window.LT.Wallet.mount(this).catch(() => {});
+      if (window.LT.Lock) await window.LT.Lock.mount(this).catch(() => {});
       if (window.LT.Mine) window.LT.Mine.mount(this);
       if (window.LT.Cosign) await window.LT.Cosign.mount(this).catch(() => {});
 
@@ -2491,7 +2550,7 @@
       const n = pubs.length;
       const who = via.traceid || (String(viaPub).slice(0, 12) + "…");
       await nsvc.push({
-        id: "intro-" + String(viaPub).slice(0, 16) + "-" + U.now(),
+        id: "intro-" + String(viaPub).slice(0, 16) + "-" + U.now() + "-" + (this._introSeq = (this._introSeq || 0) + 1),
         kind: "intro",
         title: n === 1 ? "Someone new arrived" : (n + " people arrived"),
         body: "Introduction via " + who + " · open Contacts to review",

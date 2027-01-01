@@ -9,6 +9,8 @@
       this._sizes = new Map();
       this._bytes = 0;
       this._sized = false;
+      this._partials = new Set();
+      this._small = new Map(); // bounded LRU for small blobs (<= 4 KB, max 4096 entries)
       this._putFns = new Set();
     }
     static async open(name = "lt-blobs") {
@@ -46,12 +48,21 @@
       }
       return this._bytes;
     }
+    _cacheSmall(hash, bytes) {
+      if (bytes.length > 4096) return;
+      this._small.delete(hash);
+      this._small.set(hash, bytes.slice()); // its own copy: whoever gave or got the bytes may reuse them
+      if (this._small.size > 4096) this._small.delete(this._small.keys().next().value);
+    }
     async put(bytes) {
       bytes = U.toU8(bytes);
       const h = U.hex(await U.sha256(bytes));
-      await this.tree.set(["blob", h], bytes);
-      await this.clearPartial(h);
-      this._notePut(h, bytes.length);
+      this._cacheSmall(h, bytes);
+      if (!this._sizes.has(h)) {
+        await this.tree.set(["blob", h], bytes);
+        if (this._partials.has(h)) await this.clearPartial(h);
+        this._notePut(h, bytes.length);
+      }
       return h;
     }
 
@@ -102,15 +113,21 @@
     }
     async get(hash) {
       if (!hash) return undefined;
+      const hit = this._small.get(hash);
+      if (hit !== undefined) {
+        if (this.onRead) this.onRead(hash);
+        return hit.slice();
+      }
       const v = await this.tree.get(["blob", hash]);
       if (v === undefined) return undefined;
       const b = U.toU8(v);
       if (U.hex(await U.sha256(b)) !== hash) { await this.del(hash); return undefined; }
+      this._cacheSmall(hash, b);
       if (this.onRead) this.onRead(hash);
       return b;
     }
-    async has(hash) { return hash ? this.tree.has(["blob", hash]) : false; }
-    async del(hash) { await this.tree.clearData(["blob", hash]); await this.clearPartial(hash); this._noteDel(hash); }
+    async has(hash) { return hash ? (this._small.has(hash) || this._sizes.has(hash) || this.tree.has(["blob", hash])) : false; }
+    async del(hash) { this._small.delete(hash); await this.tree.clearData(["blob", hash]); await this.clearPartial(hash); this._noteDel(hash); }
     async putJSON(obj) { return this.put(U.utf8(U.canon(obj))); }
     async getJSON(hash) { const b = await this.get(hash); return b === undefined ? undefined : JSON.parse(U.text(b)); }
     async allHashes() { return (await this.tree.children(["blob"])); }
@@ -119,6 +136,7 @@
     async putPart(hash, seq, total, bytes) {
       if (!hash || total < 1 || seq < 0 || seq >= total) return null;
       bytes = U.toU8(bytes);
+      this._partials.add(hash);
       await this.tree.set(["partial", hash, "meta"], { total: total | 0, ts: U.now() });
       await this.tree.set(["partial", hash, String(seq)], bytes);
       return this.progress(hash);
@@ -168,7 +186,7 @@
       return hash;
     }
     async clearPartial(hash) {
-      if (!hash) return;
+      if (!hash || !(await this.tree.has(["partial", hash, "meta"]))) return;
       await this.tree.delete(["partial", hash]);
     }
     async allPartials() {

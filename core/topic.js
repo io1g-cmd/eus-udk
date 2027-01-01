@@ -202,22 +202,11 @@
     }
     return s;
   }
-  /** Local view filter from app state (apps.topic.<pub>=false); never mutates tags, deny, or bonds. */
+  /** Local view filter from trust private exceptions on hub/topic; never mutates tags, deny, or bonds. */
   async function hiddenSet(k) {
-    const s = st(k);
-    if (s.off) return s.off;
-    const set = new Set();
-    const p = typeof k.appStatePath === "function" ? k.appStatePath("worldtalk") : null;
-    const j = p && k.db ? await k.db.resolveJSON(p).catch(() => null) : null;
-    const m = j && j.apps && j.apps.topic;
-    if (m && typeof m === "object" && !Array.isArray(m)) {
-      const me = String((k.id && k.id.pubHex) || "").toLowerCase();
-      for (const [pub, v] of Object.entries(m)) {
-        const x = String(pub || "").toLowerCase();
-        if (v === false && x && x !== me) set.add(x);
-      }
-    }
-    s.off = set;
+    if (k.trust && typeof k.trust._localTrustIndex === "function") await k.trust._localTrustIndex().catch(() => {});
+    const set = new Set(k.trust && typeof k.trust.personCutsAt === "function" ? k.trust.personCutsAt(["hub", "topic"]) : []);
+    set.delete(String((k.id && k.id.pubHex) || "").toLowerCase());
     return set;
   }
   /** Fetch what the user is looking at, then forget the request. */

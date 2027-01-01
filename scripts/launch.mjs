@@ -352,7 +352,7 @@ const server = http.createServer((req, res) => {
   }
   if (packs.length && urlPath === "/__eus_packs.js") {
     const entries = packs.map((p) => ({ prefix: p.prefix, dir: `/__eus_pack/${p.slug}` }));
-    const js = `(function(){window.LT=window.LT||{};var base=window.LT.BUNDLED_SOURCES||[{prefix:["hub","engine","knowledge"],dir:"packs/knowledge"}];window.LT.BUNDLED_SOURCES=base.concat(${JSON.stringify(entries)});})();`;
+    const js = `(function(){window.LT=window.LT||{};var base=window.LT.BUNDLED_SOURCES||[{prefix:["hub","engine","knowledge"],dir:"packs/knowledge",lazy:true}];window.LT.BUNDLED_SOURCES=base.concat(${JSON.stringify(entries)});})();`;
     res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
     res.end(js);
     return;

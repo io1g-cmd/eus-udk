@@ -399,8 +399,8 @@ async function main() {
 
   // ---- 9. setApp / relation: talk, topic, market switches + real topic/market view filters ----
   const relB = await linkA.relation(B);
-  ok(relB.apps.map((a) => a.id).join(",") === "talk,topic,market" && relB.apps.every((a) => a.on === true),
-    "relation() returns active switches: talk, topic, market");
+  ok(relB.apps.map((a) => a.id).join(",") === "hub/worldtalk,hub/topic,hub/market" && relB.apps.every((a) => a.on === true),
+    "relation() returns active switches by full path: hub/worldtalk, hub/topic, hub/market");
   const tagsBeforeSwitch = (await alice.call("people.tagsOf", B)).slice().sort();
   const deniedBeforeSwitch = await alice.call("net.denied");
 
@@ -453,8 +453,8 @@ async function main() {
 
   const stSwitched = await alice.db.resolveJSON(wtStatePath);
   ok(!stSwitched.blocked[B], "setApp('talk', false) does not write to WorldTalk blocked");
-  ok(stSwitched.apps && stSwitched.apps.talk && stSwitched.apps.talk[B] === false, "setApp('talk', false) stored in state.apps.talk");
-  ok(!(stSwitched.apps && stSwitched.apps.topic && stSwitched.apps.topic[B] === false), "setApp('topic', true) removed state.apps.topic entry");
+  ok(!LT.Gate.hears(alice, ["hub", "worldtalk"], B), "setApp('talk', false) blocks hub/worldtalk via private path exception");
+  ok(LT.Gate.hears(alice, ["hub", "topic"], B), "setApp('topic', true) removed hub/topic private exception");
   const bobOffRow = (await linkA.people()).find((p) => p.key === B);
   ok(bobOffRow && bobOffRow.last === null && bobOffRow.unread === 0 && bobOffRow.muted === true, "talk off hides preview/unread and mutes notifications while keeping person visible");
   ok((await linkA.thread(B)).msgs.length === 0, "talk off hides thread messages");
@@ -475,7 +475,7 @@ async function main() {
     linkA.setApp(D, "talk", false),
   ]);
   const stConc = await alice.db.resolveJSON(wtStatePath);
-  ok(!!stConc.pinned[B] && !!stConc.muted[C] && stConc.drafts[B] === "concurrent-b" && stConc.drafts[C] === "concurrent-c" && stConc.apps.talk[D] === false,
+  ok(!!stConc.pinned[B] && !!stConc.muted[C] && stConc.drafts[B] === "concurrent-b" && stConc.drafts[C] === "concurrent-c" && !LT.Gate.hears(alice, ["hub", "worldtalk"], D),
     "concurrent state writes preserve every mutation without losing data");
   ok(stConc.customUnknownField && stConc.customUnknownField.n === 42, "concurrent writes still preserve unknown fields");
 
@@ -603,7 +603,7 @@ async function main() {
   f1.port.stop();
   f2.port.stop();
 
-  // ---- 11d. Legacy WorldTalk block: hidden by default, searchable via find(), unblocked via setApp('talk', true) ----
+  // ---- 11d. Legacy WorldTalk block migrates on read to private path exception and clears _denyDirect ----
   const zed = await node("zed");
   const Z = zed.id.pubHex;
   const stBlk = await alice.db.resolveJSON(wtStatePath);
@@ -611,18 +611,16 @@ async function main() {
   await alice.db.writeJSON(wtStatePath, stBlk, null, { claimTs: Date.now() + 200 });
   await alice.call("net.deny", [Z]);
   await sleep(60);
-  ok(!(await linkA.people()).some((p) => p.key === Z), "WorldTalk-blocked peer stays hidden in default people()");
-  const zFound = await linkA.find("zed@x");
-  ok(zFound.length === 1 && zFound[0].pub === Z && zFound[0].blocked === true, "WorldTalk-blocked peer is reachable via find()");
-  ok((await linkA.people({ includeBlocked: true })).some((p) => p.key === Z && p.blocked === true), "people({includeBlocked:true}) exposes blocked peer");
+  await alice.call("social.state"); // triggers one-time migration from legacy state.blocked -> tag/x & clears _denyDirect!
+  ok(!(await alice.call("net.denied")).includes(Z), "migrating legacy blocked entry clears net.denied automatically");
+  ok(!LT.Gate.hears(alice, ["hub", "worldtalk"], Z), "migrated legacy block is active on hub/worldtalk");
   const zRelOff = await linkA.relation(Z);
-  ok(zRelOff.apps.find((a) => a.id === "talk").on === false, "relation(pub) exposes talk switch as off for WorldTalk-blocked peer");
-  ok((await alice.call("net.denied")).includes(Z), "net.denied contains legacy blocked pub before unblock");
-  await linkA.setApp(Z, "talk", true);
-  ok(!(await alice.call("net.denied")).includes(Z), "setApp(pub, 'talk', true) calls net.allow and clears net.denied");
-  ok(!((await alice.db.resolveJSON(wtStatePath)).blocked || {})[Z], "setApp(pub, 'talk', true) removes legacy blocked entry");
-  ok((await linkA.people()).some((p) => p.key === Z), "unblocked peer becomes visible in people()");
-  ok((await linkA.relation(Z)).apps.find((a) => a.id === "talk").on === true, "relation(pub) talk switch is now on");
+  ok(zRelOff.apps.find((a) => a.id === "hub/worldtalk").on === false, "relation(pub) exposes hub/worldtalk switch as off");
+  await linkA.setApp(Z, "hub/worldtalk", true);
+  ok(!(await alice.call("net.denied")).includes(Z), "setApp(pub, 'hub/worldtalk', true) leaves zero residue in net.denied");
+  ok(!((await alice.db.resolveJSON(wtStatePath)).blocked || {})[Z], "legacy blocked entry is gone");
+  ok(LT.Gate.hears(alice, ["hub", "worldtalk"], Z), "unblocked peer is heard again on hub/worldtalk");
+  ok((await linkA.relation(Z)).apps.find((a) => a.id === "hub/worldtalk").on === true, "relation(pub) hub/worldtalk switch is now on");
 
   // ---- 12. close() leaves zero listeners and revokes all object URLs ----
   const urlsBeforeClose = createdUrls.size;

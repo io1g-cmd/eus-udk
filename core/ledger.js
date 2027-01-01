@@ -250,11 +250,13 @@
     // claims exactly at path: [{pub, hash, meta, ts, sig}]
     async at(path) {
       const key = Ledger.pathKey(path);
+      const pre = key ? key + SEP + MARK : MARK;
       const out = [];
-      for (const seg of await this.tree.children(key)) {
-        if (!seg.startsWith(MARK)) continue;
-        const rec = await this.tree.get(key ? key + SEP + seg : seg);
-        if (rec) out.push({ pub: seg.slice(1), ...rec });
+      for (const [k, rec] of await this.tree.entries(pre, pre + "\uffff")) {
+        if (!rec || !k.startsWith(pre)) continue;
+        const pub = k.slice(pre.length);
+        if (!pub || pub.includes(SEP)) continue;
+        out.push({ pub, ...rec });
       }
       return out;
     }
@@ -267,14 +269,13 @@
 
     // enumerate all claims under prefix: cb({path, pub, hash, meta, ts, sig})
     async each(prefix, cb) {
-      const keys = await this.tree.keys(Ledger.pathKey(prefix || ""));
-      for (const k of keys) {
+      for (const [k, rec] of await this.tree.entries(Ledger.pathKey(prefix || ""))) {
+        if (!rec) continue;
         const i = k.lastIndexOf(SEP + MARK);
         let path, pub;
         if (i === -1) { if (!k.startsWith(MARK)) continue; path = ""; pub = k.slice(1); }
         else { path = k.slice(0, i); pub = k.slice(i + 2); }
-        const rec = await this.tree.get(k);
-        if (rec) await cb({ path, pub, ...rec });
+        await cb({ path, pub, ...rec });
       }
     }
 

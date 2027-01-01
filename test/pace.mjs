@@ -133,6 +133,7 @@ const K = await node();
   ok(ticks > 5 && gap < 40, "slices leave the thread free (longest gap " + gap.toFixed(1) + " ms)");
   await until(() => !B.port.live.queued());
   const more = await Promise.all(Array.from({ length: 20 }, (_, i) => A.db.writeText(["topic", "t", "late" + i], "w" + i)));
+  A.port.live._q.clear(); // prevent A's debounced live flush from re-sending duplicates while B drains
   await B.port._onFrame(ab.toA, { t: "port.live", claims: more, hop: 0 });
   const left = B.port.live.queued();
   let seen = -1;

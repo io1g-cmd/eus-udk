@@ -78,8 +78,19 @@
   }
 
   async function readState(k) {
-    const raw = await k.db.resolveJSON(statePath(k)).catch(() => null);
-    return normState(raw);
+    const cur = normState(await k.db.resolveJSON(statePath(k)).catch(() => null));
+    const leg = Object.keys(cur.blocked || {}).map(lc).filter((p) => PUB_RE.test(p));
+    if (leg.length && k.trust && k.trust.setPersonLaw) {
+      for (const pub of leg) {
+        const tid = cur.blocked[pub] && cur.blocked[pub].tid;
+        await k.trust.setPersonLaw(["hub", "worldtalk"], pub, "X:0:D:O").catch(() => {});
+        if (tid) { await k.trust.setPersonLaw(await myDmPath(k, { pub, tid }), pub, "X:0:D:O").catch(() => {}); await k.trust.setPersonLaw(theirDmPath(k, { pub, tid }), pub, "X:0:D:O").catch(() => {}); }
+        delete cur.blocked[pub];
+      }
+      if (k.p2p && k.p2p.allow) { const d = k.p2p.allow(leg); if (k.local && k.local.set) k.local.set(["net", "denied"], d).catch(() => {}); if (k.trust.bumpStance) k.trust.bumpStance(); }
+      await k.db.writeJSON(statePath(k), cur).catch(() => {});
+    }
+    return cur;
   }
 
   function mutateState(k, mutator) {
@@ -292,6 +303,27 @@
     return { ok: true, to: peer.pub, path: fullPath, msgId: r.msgId, delivered: !!(r && r.delivered) };
   }
 
+  async function listMessages(k, p) {
+    const o = obj(p), peer = await resolvePeer(k, o.who || { pub: o.pub || o.to, tid: o.tid });
+    const limit = Math.max(1, Math.min(500, Number(o.limit) || 100));
+    const mineP = await myDmPath(k, peer);
+    const theirP = peer.pub === lc(k.id.pubHex) ? null : theirDmPath(k, peer);
+    const readFeed = async (base, dir) => {
+      const rows = (await k.feed(base, { limit }).catch(() => [])) || [];
+      return rows.map((r) => {
+        const b = r && r.body && typeof r.body === "object" ? r.body : (r || {});
+        return {
+          dir, path: r.path || base, from: b.from || (dir === "out" ? k.id.traceid : peer.tid),
+          text: typeof b.text === "string" ? b.text : (typeof r.text === "string" ? r.text : ""),
+          ts: Number(b.ts || r.ts || 0),
+        };
+      });
+    };
+    const [outR, inR] = await Promise.all([readFeed(mineP, "out"), theirP ? readFeed(theirP, "in") : Promise.resolve([])]);
+    const items = [...outR, ...inR].sort((a, b) => a.ts - b.ts).slice(-limit);
+    return { pub: peer.pub, tid: peer.tid, items };
+  }
+
   // ---- 3. Read marks & receipts -------------------------------------------------------------
   async function markRead(k, p) {
     const o = obj(p);
@@ -346,47 +378,30 @@
     return { ok: true, key: tkey, [flag]: on };
   }
 
-  async function setBlock(k, p) {
-    const o = obj(p);
-    const peer = await resolvePeer(k, o.who || { pub: o.pub, tid: o.tid });
-    if (peer.pub === lc(k.id.pubHex)) throw new Error("cannot block self");
-    const on = o.on !== undefined ? !!o.on : true;
-    let prevTid = peer.tid;
-    await mutateState(k, (s) => {
-      if (on) {
-        s.blocked[peer.pub] = { tid: peer.tid || "", ts: Date.now() };
-      } else {
-        if (!prevTid && s.blocked[peer.pub] && s.blocked[peer.pub].tid) prevTid = String(s.blocked[peer.pub].tid);
-        delete s.blocked[peer.pub];
-        if (s.apps && s.apps.talk) delete s.apps.talk[peer.pub];
-      }
-    });
-    if (on) {
-      if (k._svc && k._svc.has("net")) await k.call("net.deny", [peer.pub]).catch(() => {});
-      if (typeof k.pushBlock === "function") {
-        const cur = await readState(k);
-        k.pushBlock(Object.keys(cur.blocked || {}));
-      }
-      if (o.revokeTags && peer.tid && k._svc && k._svc.has("people")) {
-        await k.call("people.set", [peer.tid, peer.pub, []]).catch(() => {});
-      }
-    } else {
-      if (k._svc && k._svc.has("net")) await k.call("net.allow", [peer.pub]).catch(() => {});
-      if (typeof k.pushBlock === "function") {
-        const cur = await readState(k);
-        k.pushBlock(Object.keys(cur.blocked || {}));
-      }
-      if (prevTid && o.relink !== false && k.trust && typeof k.trust.tagsOf === "function") {
-        const curTags = peopleTags(await k.trust.tagsOf(peer.pub).catch(() => []));
-        if (!curTags.length && k._svc && k._svc.has("people")) {
-          await k.call("people.link", [prevTid, peer.pub, "chat"]).catch(() => {});
-          await ensureChatLaws(k, { pub: peer.pub, tid: prevTid });
-        }
-      }
-    }
-    if (k.emit) k.emit("social", { t: "block", pub: peer.pub, on });
-    return { ok: true, pub: peer.pub, blocked: on };
+  const normPath = (raw) => (Array.isArray(raw) ? raw : String(raw || "").split(/[\n/]/)).map((x) => lc(x)).filter(Boolean);
+  const isSysUi = (by) => !Array.isArray(by) || !by.length || (lc(by[0]) === "hub" && (lc(by[1]) === "consense" || (lc(by[1]) === "engine" && (lc(by[2]) === "shell" || lc(by[2]) === "ops"))));
+  function blockTarget(o) {
+    const by = Array.isArray(o && o._by) ? normPath(o._by) : null, req = o && o.app ? normPath(o.app) : null;
+    if (isSysUi(by)) return req && req.length ? req : ["hub", "worldtalk"];
+    if (req && req.join("/") !== by.join("/")) { const e = new Error("app can only act on its own block"); e.name = "PermissionDenied"; throw e; }
+    return by;
   }
+  async function setBlock(k, p) {
+    const o = obj(p), target = blockTarget(o), peer = await resolvePeer(k, o.who || { pub: o.pub, tid: o.tid });
+    if (peer.pub === lc(k.id.pubHex)) throw new Error("cannot block self");
+    const on = o.on !== undefined ? !!o.on : true, spec = on ? "X:0:D:O" : null;
+    await k.trust._localTrustIndex().catch(() => {});
+    await k.trust.setPersonLaw(target, peer.pub, spec);
+    if (target.join("/") === "hub/worldtalk") {
+      if (peer.tid) { await k.trust.setPersonLaw(await myDmPath(k, peer), peer.pub, spec).catch(() => {}); await k.trust.setPersonLaw(theirDmPath(k, peer), peer.pub, spec).catch(() => {}); }
+      if (on) { st(k).pendingPush.delete(peer.pub); if (k._svc && k._svc.has("notify")) k.call("notify.readThread", noticeThread(peer.pub)).catch(() => {}); }
+      else if (peer.tid) await ensureChatLaws(k, peer).catch(() => {});
+      if (typeof k.pushBlock === "function") k.pushBlock(k.trust.personCutsAt(target));
+    }
+    if (k.emit) k.emit("social", { t: "block", path: target.join("/"), pub: peer.pub, on });
+    return { ok: true, path: target.join("/"), pub: peer.pub, blocked: on };
+  }
+  async function listBlocked(k, p) { const t = blockTarget(obj(p)); await k.trust._localTrustIndex().catch(() => {}); return { path: t.join("/"), pubs: k.trust.personCutsAt(t) }; }
 
   // ---- 5. Groups: create, edit, join, reconcile, leave, list --------------------------------
   async function linkGroupTag(k, m, G) {
@@ -615,11 +630,13 @@
       state: () => readState(k),
       setState: (p) => setState(k, p),
       send: (p) => sendMessage(k, p),
+      messages: (p) => listMessages(k, p),
       markRead: (p) => markRead(k, p),
       ensureLaws: (p) => resolvePeer(k, p).then((peer) => ensureChatLaws(k, peer)),
       mute: (p) => setFlag(k, "mute", p),
       pin: (p) => setFlag(k, "pin", p),
       block: (p) => setBlock(k, p),
+      blocked: (p) => listBlocked(k, p),
       groups: () => listGroups(k),
       groupCreate: (p) => groupCreate(k, p),
       groupEdit: (p) => groupEdit(k, p),
@@ -633,11 +650,13 @@
       state: { hint: "read unified WorldTalk/ConSense state document", sig: "", readOnly: true },
       setState: { hint: "patch unified state document (unknown-field-preserving) {read?, remarks?, drafts?, ...}", sig: "<json>" },
       send: { hint: "send a message to a person or group {to|pub|gid, text, reply?, raw?, retry?}", sig: "<json>" },
+      messages: { hint: "list direct messages with a peer {pub|to, tid?, limit?}", sig: "<json>", readOnly: true },
       markRead: { hint: "update local read mark and optional receipt {key|pub|gid, ts?, receipt?}", sig: "<json>" },
       ensureLaws: { hint: "ensure live DM thread sync laws with a contact {pub, tid?}", sig: "<json>" },
       mute: { hint: "mute or unmute a person or group {key|pub|gid, on}", sig: "<json>" },
       pin: { hint: "pin or unpin a person or group {key|pub|gid, on}", sig: "<json>" },
-      block: { hint: "block or unblock a person {pub, tid?, on, revokeTags?}", sig: "<json>" },
+      block: { hint: "per-app block/unblock via private path exception {pub, tid?, on, app?}", sig: "<json>" },
+      blocked: { hint: "list pubs blocked in this app {app?}", sig: "<json>", readOnly: true },
       groups: { hint: "list my groups with mute/pin flags", sig: "", readOnly: true },
       groupCreate: { hint: "create a group and invite members {name, members}", sig: "<json>" },
       groupEdit: { hint: "edit a group you own {gid, name?, add?, remove?}", sig: "<json>" },

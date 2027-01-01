@@ -20,6 +20,14 @@
       .lt-ui-box button.sec{background:var(--lt-surface-2,#f7f8fa);color:var(--lt-text,#1c1f24);border:1px solid var(--lt-border,#dadce0);font-weight:500}
       .lt-ui-box label.chk{display:flex;gap:8px;align-items:center;margin:0 0 12px;font:13px var(--lt-font,system-ui);color:var(--lt-muted,#5c6570);cursor:pointer}
       .lt-ui-box label.chk input{width:auto;margin:0;flex:none}
+      .lt-q-wrap{display:grid;gap:8px;margin-bottom:10px}
+      .lt-q{position:relative;display:grid;gap:3px;padding:10px 12px;border:1px solid var(--lt-border,#dadce0);border-radius:12px;background:var(--lt-surface-2,#f7f8fa)}
+      .lt-q:focus-within{border-color:var(--lt-accent,#1a73e8)}
+      .lt-q>span{font-size:13px;font-weight:600;color:var(--lt-text,#1c1f24)}
+      .lt-q>input{width:100%;box-sizing:border-box;border:0!important;background:none!important;padding:4px 0!important;margin:0!important;outline:0;font:inherit;font-size:16px;color:inherit}
+      .lt-q>small{font-size:12px;line-height:1.4;color:var(--lt-muted,#5c6570)}
+      .lt-q-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;display:grid;place-items:center;border:0!important;background:none!important;color:var(--lt-muted,#5c6570);padding:0!important;cursor:pointer}
+      .lt-q-eye svg{width:19px;height:19px}
       .lt-ui-toast{position:fixed;bottom:calc(12px + var(--lt-bar-h,44px));left:50%;transform:translateX(-50%);background:var(--lt-text,#1c1f24);color:#fff;border-radius:8px;padding:10px 16px;z-index:100000;max-width:90vw;white-space:pre-wrap;font:13px var(--lt-font,system-ui);box-shadow:var(--lt-shadow,0 4px 16px rgba(0,0,0,.16))}
       .lt-ui-banner{position:fixed;right:12px;bottom:calc(8px + var(--lt-bar-h,44px));z-index:2147483646;max-width:min(360px,calc(100vw - 24px));padding:12px 14px;border-radius:12px;background:var(--lt-surface,#fff);color:var(--lt-text,#1c1f24);border:1px solid var(--lt-border,#dadce0);box-shadow:0 10px 32px rgba(0,0,0,.22);pointer-events:auto;font:13px var(--lt-font,system-ui,sans-serif)}
       .lt-ui-banner .hd{display:flex;gap:8px;align-items:baseline;margin-bottom:4px}
@@ -706,7 +714,7 @@
     if (item.type === "unlock") {
       const both = item.mode !== "key";
       const keyOnly = item.mode === "key";
-      mask.innerHTML = `<div class="lt-ui-box"><p></p>${both ? `<input data-f="pin" type="password" placeholder="PIN" autocomplete="current-password">` : ""}<label class="chk" data-f="keywrap" style="${both ? "" : "display:none"}"><input type="checkbox" data-f="key"> ${t("Use key", "使用鑰匙", "使用钥匙")}</label><div data-f="keys" style="${keyOnly ? "" : "display:none"}"><input data-f="q1" type="password" placeholder="${t("Answer 1", "答案 1", "答案 1")}" autocomplete="off"><input data-f="q2" type="password" placeholder="${t("Answer 2", "答案 2", "答案 2")}" autocomplete="off"><input data-f="q3" type="password" placeholder="${t("Answer 3", "答案 3", "答案 3")}" autocomplete="off">${item.needTid ? '<input data-f="tid" placeholder="traceid" autocomplete="off">' : ""}</div><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
+      mask.innerHTML = `<div class="lt-ui-box"><p></p>${both ? `<input data-f="pin" type="password" placeholder="PIN" autocomplete="current-password">` : ""}<label class="chk" data-f="keywrap" style="${both ? "" : "display:none"}"><input type="checkbox" data-f="key"> ${t("Use key", "使用鑰匙", "使用钥匙")}</label><div data-f="keys" style="${keyOnly ? "" : "display:none"}">${threeAnswersHtml({ legacy: true })}${item.needTid ? '<input data-f="tid" placeholder="traceid" autocomplete="off">' : ""}</div><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
       mask.querySelector("p").textContent = item.message || (keyOnly ? t("Key", "鑰匙", "钥匙") : "PIN");
       const pin = mask.querySelector('[data-f="pin"]');
       const key = mask.querySelector('[data-f="key"]');
@@ -726,17 +734,18 @@
       const submit = () => {
         if (usingKey()) {
           const a = readA();
-          if (a.some((s) => !s)) { p.textContent = "need answers"; return; }
+          if (a.some((s) => !s)) { p.textContent = t("Fill in all three answers", "三個答案都要填", "三个答案都要填"); return; }
           const out = { answers: a };
           if (tid) out.tid = String(tid.value || "").trim();
           return settle(item, out);
         }
         const v = pin ? pin.value : "";
-        if (v.length < min) { p.textContent = "PIN min " + min; return; }
+        if (v.length < min) { p.textContent = t("PIN is too short, at least:", "PIN 太短，至少要有：", "PIN 太短，至少要有：") + " " + min; return; }
         settle(item, { pin: v });
       };
       mask.querySelector('[data-a="ok"]').onclick = submit;
       mask.querySelector('[data-a="cancel"]').onclick = () => settle(item, null);
+      wireThreeAnswers(keys, submit);
       mask.onkeydown = (e) => {
         if (e.key === "Escape") settle(item, null);
         if (e.key === "Enter") { e.preventDefault(); submit(); }
@@ -748,8 +757,8 @@
 
     if (item.type === "pinchange" || item.type === "pinset") {
       const setOnly = item.type === "pinset";
-      mask.innerHTML = `<div class="lt-ui-box"><p></p>${setOnly ? "" : '<input data-f="old" type="password" placeholder="Current PIN" autocomplete="current-password"><label class="chk"><input type="checkbox" data-f="key"> Use key</label><div data-f="keys" style="display:none"><input data-f="q1" type="password" placeholder="Answer 1" autocomplete="off"><input data-f="q2" type="password" placeholder="Answer 2" autocomplete="off"><input data-f="q3" type="password" placeholder="Answer 3" autocomplete="off"></div>' }<input data-f="neu" type="password" placeholder="New PIN" autocomplete="new-password"><input data-f="again" type="password" placeholder="New PIN again" autocomplete="new-password"><div class="row"><button class="sec" data-a="cancel">Cancel</button><button data-a="ok">Confirm</button></div></div>`;
-      mask.querySelector("p").textContent = item.message || "PIN";
+      mask.innerHTML = `<div class="lt-ui-box"><p></p>${setOnly ? "" : `<input data-f="old" type="password" placeholder="${t("Current PIN", "現在的 PIN", "现在的 PIN")}" autocomplete="current-password"><label class="chk"><input type="checkbox" data-f="key"> ${t("Use key", "使用鑰匙", "使用钥匙")}</label><div data-f="keys" style="display:none">${threeAnswersHtml({ legacy: true })}</div>` }<input data-f="neu" type="password" placeholder="${t("New PIN", "新的 PIN", "新的 PIN")}" autocomplete="new-password"><input data-f="again" type="password" placeholder="${t("New PIN again", "再輸入一次", "再输入一次")}" autocomplete="new-password"><div class="row"><button class="sec" data-a="cancel">${t("Cancel", "取消", "取消")}</button><button data-a="ok">${t("Confirm", "確定", "确定")}</button></div></div>`;
+      mask.querySelector("p").textContent = item.message === "Change PIN" ? t("Change PIN", "更改 PIN", "更改 PIN") : setOnly && (!item.message || item.message === "New PIN") ? t("Set a PIN for this device", "為這部裝置設 PIN", "为这部设备设 PIN") : item.message || "PIN";
       const old = mask.querySelector('[data-f="old"]');
       const neu = mask.querySelector('[data-f="neu"]');
       const again = mask.querySelector('[data-f="again"]');
@@ -763,19 +772,20 @@
         if (keys) keys.style.display = off ? "" : "none";
       };
       if (key) key.onchange = syncKey;
+      if (keys) wireThreeAnswers(keys, () => neu.focus());
       const submit = () => {
         const b = neu.value, c = again.value;
-        if (b.length < min) { p.textContent = "PIN min " + min; return; }
-        if (b !== c) { p.textContent = "PIN mismatch"; return; }
+        if (b.length < min) { p.textContent = t("PIN is too short, at least:", "PIN 太短，至少要有：", "PIN 太短，至少要有：") + " " + min; return; }
+        if (b !== c) { p.textContent = t("The two PINs differ", "兩次輸入不一樣", "两次输入不一样"); return; }
         if (setOnly) return settle(item, { neu: b });
         if (key && key.checked) {
           const a = ["q1", "q2", "q3"].map((k) => String((mask.querySelector('[data-f="' + k + '"]') || {}).value || "").trim());
-          if (a.some((s) => !s)) { p.textContent = "need answers"; return; }
+          if (a.some((s) => !s)) { p.textContent = t("Fill in all three answers", "三個答案都要填", "三个答案都要填"); return; }
           return settle(item, { answers: a, neu: b });
         }
         const cur = old.value;
-        if (cur.length < min) { p.textContent = "PIN min " + min; return; }
-        if (cur === b) { p.textContent = "PIN unchanged"; return; }
+        if (cur.length < min) { p.textContent = t("PIN is too short, at least:", "PIN 太短，至少要有：", "PIN 太短，至少要有：") + " " + min; return; }
+        if (cur === b) { p.textContent = t("Same as the current PIN", "和現在的 PIN 一樣", "和现在的 PIN 一样"); return; }
         settle(item, { old: cur, neu: b });
       };
       mask.querySelector('[data-a="ok"]').onclick = submit;
@@ -1333,9 +1343,75 @@
   }
   installPress();
 
+  /** Canonical three-question identity prompt, identical in wording, hints, eye toggle and Enter-key flow to index.html. */
+  const QUESTIONS = [
+    {
+      label: () => t("Someone you will never forget", "一個你忘不了的人", "一个你忘不了的人"),
+      hint: () => t("Or a name of faith, a guardian, any name you hold. Spaces, capitals and symbols make no difference.", "或信仰中的名字、守護者、任何你珍視的名字。空格、大小寫、符號都不影響。", "或信仰中的名字、守护者、任何你珍视的名字。空格、大小写、符号都不影响。"),
+      legacy: () => t("In identities made earlier: Father", "較早建立的身份：父親", "较早建立的身份：父亲"),
+    },
+    {
+      label: () => t("Somewhere you will always know", "一個你永遠認得的地方", "一个你永远认得的地方"),
+      hint: () => t("Or a memory, a home, a place you hold. Spaces, capitals and symbols make no difference.", "或一段回憶、一個家、任何你認得的地方。空格、大小寫、符號都不影響。", "或一段回忆、一个家、任何你认得的地方。空格、大小写、符号都不影响。"),
+      legacy: () => t("In identities made earlier: Mother", "較早建立的身份：母親", "较早建立的身份：母亲"),
+    },
+    {
+      label: () => t("Password", "密碼", "密码"),
+      hint: () => t("Exact: every character and capital counts. These three make your key; nobody keeps a copy.", "精確區分每個字元與大小寫。這三個答案即你的鑰匙，沒有人存備份。", "精确区分每个字符与大小写。这三个答案即你的钥匙，没有人存备份。"),
+      legacy: () => "",
+    },
+  ];
+
+  function threeAnswersHtml(opts) {
+    ensureStyle();
+    const o = opts || {};
+    const names = o.names || ["q1", "q2", "q3"];
+    const attr = o.attr || "data-f";
+    const escH = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const eye = `<button type="button" class="lt-q-eye" data-q-eye aria-label="${escH(t("Show", "顯示", "显示"))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="3"/></svg></button>`;
+    const fields = QUESTIONS.map((q, i) => {
+      const ph = o.legacy ? q.legacy() : "";
+      const st = i === 2 ? ' style="padding-right:40px"' : "";
+      return `<label class="lt-q"><span>${escH(q.label())}</span><input ${attr}="${escH(names[i])}" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"${ph ? ` placeholder="${escH(ph)}"` : ""}${st}><small>${escH(q.hint())}</small>${i === 2 ? eye : ""}</label>`;
+    }).join("");
+    const again = o.confirmName ? `<label class="lt-q"><span>${escH(QUESTIONS[2].label() + " · " + t("Once more", "再輸入一次", "再输入一次"))}</span><input ${attr}="${escH(o.confirmName)}" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>` : "";
+    return `<div class="lt-q-wrap" data-q-wrap>${fields}${again}</div>`;
+  }
+
+  function wireThreeAnswers(root, onDone) {
+    if (!root) return;
+    const wrap = root.querySelector("[data-q-wrap]") || root;
+    const inputs = [...wrap.querySelectorAll("input")];
+    const eye = wrap.querySelector("[data-q-eye]");
+    if (eye) {
+      eye.onclick = (e) => {
+        e.preventDefault();
+        const show = inputs.some((x) => x.type === "password");
+        for (const x of inputs) x.type = show ? "text" : "password";
+        eye.style.color = show ? "var(--lt-accent,#1a73e8)" : "";
+      };
+    }
+    for (const el of inputs) {
+      el.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        const next = inputs.find((x) => x !== el && !x.value.trim());
+        if (next && el.value.trim()) {
+          e.preventDefault();
+          e.stopPropagation();
+          next.focus();
+        } else if (typeof onDone === "function") {
+          e.preventDefault();
+          e.stopPropagation();
+          onDone();
+        }
+      });
+    }
+  }
+
   const ui = {
     ask, prompt, password, confirm, choice, alert, banner, fail,
     answer, ok, cancel, pending, settings, rows, logoImg,
+    QUESTIONS, threeAnswersHtml, wireThreeAnswers,
     float: { px: fpx, clamp: fclamp, snap: fsnap, at: fat, nearest: fnearest, bind: fbind },
     press: { holdMs: HOLD_MS },
     get queue() { return pending(); },

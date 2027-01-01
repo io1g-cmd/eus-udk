@@ -552,24 +552,34 @@
         histDirty: false, histTimer: 0, histSince: 0, dirtyLanes: new Map(), pathQ: new Map(), pathTs: new Map(),
         prevPathBlob: new Map(), prevPathMeta: new Map(), gcQueue: new Map(), gcTimer: 0, laneTimer: 0, laneSince: 0,
         selfWrite: new Set(), pendingBlobs: new Map(), expTimer: 0, emitTimer: 0, emitQueue: [],
-        unwatch: null, ready: null, closed: false,
+        unwatch: null, ready: null, closed: false, localGen: 0,
       };
       S.set(k, s);
     }
     return s;
   }
+  const localGen = new WeakMap();
+  const isLive = (k) => { const s = S.get(k); return !!(s && !s.closed && (!k.local || localGen.get(k.local) === s.localGen)); };
+  /** A number belongs to its lane: a lane turned while a line is being signed never takes that line's number. */
+  const seqKey = (lane, realm) => lane + "\0" + realm;
+  function rotateLane(k) {
+    const s = st(k);
+    s.lane = randHex(12);
+    s.seq.clear();
+    s.lastWallMs = Date.now();
+    s.lastPerfMs = perfNow();
+    return s.lane;
+  }
   function ensureLane(k) {
     const s = st(k), wall = Date.now(), perf = perfNow();
-    // One lane per running instance: allocate lazily at first sign, and only rotate on a real
-    // wall-clock jump measured against monotonic performance.now() (NOT normal idle pauses).
+    // One lane per running instance, rotated on wake/reconnect/visibilitychange and >1 s clock jump.
+    // Offline rollback of a whole machine within 1 s with frozen clock stays open (no guest-side signal).
     if (!s.lane) {
-      s.lane = randHex(12);
-      s.seq.clear();
+      return rotateLane(k);
     } else if (s.lastWallMs) {
       const dWall = wall - s.lastWallMs, dPerf = perf - s.lastPerfMs;
       if (dWall < -1000 || Math.abs(dWall - dPerf) > 5000) {
-        s.lane = randHex(12);
-        s.seq.clear();
+        return rotateLane(k);
       }
     }
     s.lastWallMs = wall;
@@ -915,9 +925,10 @@
     // signed claims at key/<me>/bond/lane/<eid>/<lane> so active bursts avoid repeated BigInt
     // signing stalls while own devices still converge via Port selfMesh.
     const eid = edge.genesis.edge, s = st(k), now = Date.now();
+    if (!isLive(k)) return;
     await k.local.set(["bond", "hot", eid, line.lane], line);
+    if (!isLive(k)) return;
     s.dirtyLanes.set(eid + "\0" + line.lane, { eid, lane: line.lane, line });
-    if (s.closed) return;
     if (!s.laneSince) s.laneSince = now;
     const remain = FLUSH_MAX_WAIT_MS - (now - s.laneSince);
     const delay = remain <= 0 ? 10 : Math.min(LANE_FLUSH_MS, remain);
@@ -964,6 +975,7 @@
   }
   function scheduleHistoryFlush(k) {
     const s = st(k), now = Date.now();
+    if (!isLive(k)) return;
     s.histDirty = true;
     // Persist this device's own history shard immediately to k.local so crash/restart never loses a record.
     const snap = {
@@ -971,7 +983,6 @@
       series: s.ownSeries.slice(-SERIES_MAX), today: s.ownTodayStats,
     };
     k.local.set(["bond", "hotHist"], snap).catch(() => {});
-    if (s.closed) return;
     if (!s.histSince) s.histSince = now;
     const remain = FLUSH_MAX_WAIT_MS - (now - s.histSince);
     const delay = remain <= 0 ? 10 : Math.min(HIST_FLUSH_MS, remain);
@@ -980,19 +991,32 @@
   }
   async function flushHistory(k) {
     const s = st(k);
-    if (!s.histDirty || s.closed) return;
+    if (!s.histDirty || !isLive(k)) return;
     s.histDirty = false;
     s.histSince = 0;
     if (s.histTimer) { clearTimeout(s.histTimer); s.histTimer = 0; }
     const devId = ensureDevId(k);
-    await writePath(k, historyPath(k, devId), () => ({
-      v: 1, dev: devId, flows: s.ownFlows.slice(0, FLOWS_MAX), gains: s.ownGains.slice(0, GAINS_MAX),
-      series: s.ownSeries.slice(-SERIES_MAX), today: s.ownTodayStats,
-    }), "bond-history").catch(() => {});
+    let flushedIds = null;
+    await writePath(k, historyPath(k, devId), () => {
+      const flows = s.ownFlows.slice(0, FLOWS_MAX);
+      flushedIds = new Set(flows.map((f) => (f.dir || "") + ":" + f.id));
+      return {
+        v: 1, dev: devId, flows, gains: s.ownGains.slice(0, GAINS_MAX),
+        series: s.ownSeries.slice(-SERIES_MAX), today: s.ownTodayStats,
+      };
+    }, "bond-history").catch(() => {});
+    if (flushedIds && isLive(k)) {
+      const hfKeys = await k.local.keys(["bond", "hotFlow"]).catch(() => []);
+      for (const hk of hfKeys) {
+        const segs = String(hk).split("\n");
+        if (segs.length === 3 && flushedIds.has(segs[2])) await k.local.del(["bond", "hotFlow", segs[2]]).catch(() => {});
+      }
+    }
   }
   // Ephemeral device-local operational state (in-flight HTLC sockets, pending renewal asks, LRU)
   async function saveRelays(k) {
     const s = st(k), localExps = {};
+    if (!isLive(k)) return;
     for (const [pub, edge] of s.edges) {
       if (edge.localExp && Object.keys(edge.localExp).length) localExps[pub] = edge.localExp;
     }
@@ -1108,7 +1132,12 @@
   }
   async function recordFlow(k, flow) {
     const s = st(k);
-    if (s.ownFlows.some((f) => f.id === flow.id && f.dir === flow.dir)) return;
+    if (!isLive(k)) return;
+    const prevIdx = s.ownFlows.findIndex((f) => f.id === flow.id && f.dir === flow.dir);
+    if (prevIdx >= 0) {
+      if (s.ownFlows[prevIdx].state === "done" || flow.state !== "done") return;
+      s.ownFlows.splice(prevIdx, 1);
+    }
     s.ownFlows.unshift(flow);
     if (s.ownFlows.length > FLOWS_MAX) s.ownFlows.length = FLOWS_MAX;
     ensureTodayStats(k);
@@ -1118,10 +1147,11 @@
       snapshotSeriesDay(k, utcDay());
     }
     rebuildMergedHistory(k);
-    await k.local.set(["bond", "hotHist"], {
-      v: 1, dev: ensureDevId(k), flows: s.ownFlows.slice(0, FLOWS_MAX), gains: s.ownGains.slice(0, GAINS_MAX),
-      series: s.ownSeries.slice(-SERIES_MAX), today: s.ownTodayStats,
-    });
+    if (!isLive(k)) return;
+    // Write each flow to its own disjoint local key so a delayed write from a closed instance
+    // can never clobber flows recorded by the rebooted instance over the same k.local.
+    await k.local.set(["bond", "hotFlow", (flow.dir || "") + ":" + flow.id], flow);
+    if (!isLive(k)) return;
     scheduleHistoryFlush(k);
     emitBond(k, { t: "flow", flow });
   }
@@ -1210,10 +1240,21 @@
     const prev = map.get(m);
     if (!prev || ts >= prev.ts) map.set(m, { pub: m, tid: tid || "", ts: ts || nowMs() });
   }
+  async function isKnownForEcho(k, who, fromPub) {
+    const s = st(k), w = lc(who);
+    if (s.edges.has(w) || w === lc(k.id.pubHex)) return true;
+    if (fromPub && s.edges.has(lc(fromPub))) return true;
+    if (k.trust && typeof k.trust.tagsOf === "function") {
+      const tags = await k.trust.tagsOf(w).catch(() => []);
+      if (Array.isArray(tags) && tags.length > 0) return true;
+    }
+    return false;
+  }
   async function applyVerifiedProof(k, proof, res, fromPub) {
     const s = st(k);
     if (!res || !res.ok || !res.who) return null;
     if (!(await isRuleAdopted(k, res.rule.hash))) return null;
+    if (!(await isKnownForEcho(k, res.who, fromPub))) return null;
     const had = s.echoes.get(res.who);
     const edge = s.edges.get(res.who);
     const bonded = !!edge || res.who === k.id.pubHex;
@@ -1252,6 +1293,25 @@
       noteMark(k, res.who, fromPub, (mEdge && mEdge.tid) || "", nowMs());
     }
     return rec;
+  }
+
+  /** Single joint from LT.Pact splits to trade-channel proofs (Ed25519 rule.js lines only). */
+  async function ingestPactSplits(k, splits) {
+    if (!k || !k.id || !Array.isArray(splits) || !splits.length) return [];
+    const s = st(k), out = [];
+    for (const pair of splits) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const [a, b] = pair;
+      if (!R().lineShapeOk(a) || !R().lineShapeOk(b)) continue;
+      if ((a.body && a.body.batch) || (b.body && b.body.batch)) continue;
+      const who = lc(a.by);
+      if (s.echoes.has(who) || !(await isKnownForEcho(k, who, ""))) continue;
+      const p = await proveShippedViolation(k, a, b, 0);
+      if (!p) continue;
+      const rec = await applyVerifiedProof(k, p.proof, p.res, "");
+      if (rec) out.push(rec);
+    }
+    return out;
   }
 
   /** Detect and prove built-in shipped rule violations (once / rising) on an incoming line. */
@@ -1396,12 +1456,40 @@
     return null;
   }
 
+  async function ledgerHasOwnLaneSeq(k, realm, lane, minSeq) {
+    if (!k || !k.ledger || !k.blobs || !lane) return false;
+    const me = lc(k.id.pubHex);
+    const check = async (prefix) => {
+      let hit = false;
+      await k.ledger.each(prefix, async (c) => {
+        if (hit || !c.hash || lc(c.pub) !== me) return;
+        const d = await k.blobs.getJSON(c.hash).catch(() => null);
+        const list = Array.isArray(d) ? d : (d && d.lane ? [d] : []);
+        for (const ln of list) {
+          if (ln && lc(ln.by) === me && ln.realm === realm && ln.lane === lane && (ln.seq | 0) >= minSeq) { hit = true; return; }
+        }
+      }).catch(() => {});
+      return hit;
+    };
+    if (realm === "pact") {
+      // Check synced pact lines under any .round/.l or bond ownLine cache
+      const cur = k.local ? await k.local.get(["bond", "ownLine", realm]).catch(() => null) : null;
+      if (cur && cur.lane === lane && (cur.seq | 0) >= minSeq) return true;
+      return check("");
+    }
+    return check(bondRoot(k));
+  }
+
   // ---- kernel line signer (single-body-per-seq, persist before send, pre-sign rule guard) ---
   function signOwnLine(k, realm, body, persistFn) {
     const s = st(k), prev = s.signQ.get(realm) || Promise.resolve();
     const run = prev.then(async () => {
-      const lane = ensureLane(k);
-      const seq = (s.seq.get(realm) || 0) + 1;
+      let lane = ensureLane(k);
+      let seq = (s.seq.get(seqKey(lane, realm)) || 0) + 1;
+      if (await ledgerHasOwnLaneSeq(k, realm, lane, seq)) {
+        lane = rotateLane(k);
+        seq = 1;
+      }
       const draft = { v: 1, by: k.id.pubHex, realm, lane, seq, body: wireBody(body) };
       if (realm.startsWith("app/")) {
         const why = await verifyDraftAgainstOwnWords(k, realm, draft);
@@ -1409,7 +1497,7 @@
       }
       const sig = U().hex(await k.id.sign(R().linePayload(draft)));
       const line = Object.assign(draft, { sig });
-      s.seq.set(realm, seq);
+      s.seq.set(seqKey(lane, realm), seq);
       if (persistFn) await persistFn(line);
       else {
         await k.local.set(["bond", "ownLine", realm], line);
@@ -1445,7 +1533,7 @@
           if (!batch || !batch.length) { s.bondBatch.delete(realm); return; }
           const items = batch.splice(0, batch.length);
           const ed = items[0].edge;
-          if (ed.faded || ed.moved) {
+          if (s.closed || ed.faded || ed.moved) {
             for (const it of items) it.reject(new Error("Bond closed"));
             continue;
           }
@@ -1453,7 +1541,7 @@
           const baseN = ed.base ? ed.base.n : 0, cut = (ed.base && ed.base.cut) || {};
           let myLane = ed.lanes[lane], born = s.laneBorn.get(ed.genesis.edge);
           if (born != null && born < baseN && !(lane in cut) && !myLane) {
-            s.lane = randHex(12); s.seq.delete(realm);
+            s.lane = randHex(12);
             s.laneBorn.set(ed.genesis.edge, baseN); born = baseN; myLane = null;
           }
           const activeLane = s.lane;
@@ -1487,13 +1575,13 @@
           }
           const prevOut = myLane ? BigInt(myLane.body.out) : 0n;
           const deltaOut = BigInt(curBody.out) - prevOut;
-          const seq = (s.seq.get(realm) || 0) + 1;
+          const seq = (s.seq.get(seqKey(activeLane, realm)) || 0) + 1;
           const draft = { v: 1, by: me, realm, lane: activeLane, seq, body: wireBody(curBody) };
           let line;
           try {
             const sig = U().hex(await k.id.sign(R().linePayload(draft)));
             line = Object.assign(draft, { sig });
-            s.seq.set(realm, seq);
+            s.seq.set(seqKey(activeLane, realm), seq);
             const now = nowMs();
             const rolled = rollPaceDay(ed, me, now);
             if (deltaOut > 0n) addPaceDelta(ed, true, deltaOut, now);
@@ -1555,11 +1643,17 @@
       if (deltaOut < 0n) return { ok: false, why: "rewind" };
 
       let requiredPay = 0n;
-      const prevDone = new Set((cur && cur.body.done) || []), held = activeLocksOf(edge, line.by);
+      const prevDone = new Set((cur && cur.body.done) || []), alreadySettled = laneSets(edge, line.by).settled, held = activeLocksOf(edge, line.by);
       for (const h of new Set(line.body.done || [])) {
-        if (prevDone.has(h)) continue;
+        if (prevDone.has(h) || alreadySettled.has(h)) continue;
         const lk = held.find((x) => x.h === h);
         if (lk) { requiredPay += lk.amt; paid.push({ h, amt: Number(lk.amt) }); }
+        else {
+          // Cross-lane settlement arriving before the originating lock lane: reconcile against known invoice/relay!
+          const inv = s.invoices.get(h), rl = s.activeRelays.get(h);
+          const knownAmt = (inv && inv.fromPub === line.by) ? BigInt(inv.amt) : (rl && rl.prevPub === line.by ? BigInt(rl.inAmt) : 0n);
+          if (knownAmt > 0n && deltaOut >= requiredPay + knownAmt) { requiredPay += knownAmt; paid.push({ h, amt: Number(knownAmt) }); }
+        }
       }
       const prevDrop = new Set((cur && cur.body.drop) || []);
       for (const h of (line.body.drop || [])) {
@@ -1632,30 +1726,39 @@
 
   async function onIncomingSettled(k, by, paid) {
     const s = st(k);
+    if (s.closed) return;
     for (const item of paid) {
+      if (s.closed) return;
       const inv = s.invoices.get(item.h);
       if (inv && inv.fromPub === by) {
-        s.invoices.delete(item.h);
-        await saveRelays(k);
         if (inv.loop) {
+          s.invoices.delete(item.h);
+          await saveRelays(k);
           if (typeof inv.onSettled === "function") inv.onSettled();
         } else {
+          // Record flow to hotHist BEFORE deleting the invoice from relays so a crash between them
+          // always recovers on reboot instead of losing the payment record!
           const fid = inv.flowId || item.h.slice(0, 16);
           await recordFlow(k, {
             id: fid, ts: nowMs(), pub: by, dir: "in", amt: inv.amt, fee: 0,
             hops: inv.hops || 1, route: [{ pub: by, fee: 0 }], state: "done",
           });
+          if (s.closed) return;
           recordGain(k, { id: fid, ts: nowMs(), pub: by, amt: inv.amt, kind: "in" });
+          s.invoices.delete(item.h);
+          await saveRelays(k);
         }
       }
       const rl = s.activeRelays.get(item.h);
       if (rl && rl.prevPub === by) {
         rl.inSettled = true;
-        if (rl.pre && !rl.outSettled) {
+        if (rl.pre && !rl.outSettled && !rl.outSettling) {
           const nextEdge = s.edges.get(rl.nextPub);
           if (nextEdge && !nextEdge.faded && !nextEdge.moved) {
+            rl.outSettling = true;
             await settleOutgoingLock(k, nextEdge, item.h, BigInt(rl.outAmt));
             rl.outSettled = true;
+            rl.outSettling = false;
           }
         }
         if (rl.outSettled) {
@@ -1763,10 +1866,14 @@
       }
     } catch {}
   }
+  const isMovePendingWith = (s, pub) => !!(
+    s.renewMovePending.has(pub) || s.renewMoving.has(pub)
+    || (s.renewOut && Array.isArray(s.renewOut.asked) && s.renewOut.asked.includes(pub) && !(s.renewOut.confirmed || []).includes(pub))
+  );
   async function tryOpenWith(k, peer) {
     if (!peer || !peer.authed || !peer.pub) return;
     const pub = lc(peer.pub), me = k.id.pubHex, s = st(k);
-    if (!PUB_RE.test(pub) || pub === me || s.edges.has(pub) || s.echoes.has(pub)) return;
+    if (!PUB_RE.test(pub) || pub === me || s.edges.has(pub) || s.echoes.has(pub) || isMovePendingWith(s, pub)) return;
     const myWord = await getOwnShippedWord(k);
     if (!myWord || !(await isDirectPerson(k, pub))) return;
     if (me < pub) {
@@ -1892,7 +1999,13 @@
   async function settleOutgoingLock(k, edge, h, amtBig) {
     const me = k.id.pubHex;
     const line = await signBondLine(k, edge, (cur, e, curLane) => {
-      const hit = activeLocksOf(e, me).find((x) => x.h === h);
+      // Check the live batched body `cur` first so two batched settles/undos for the same hash
+      // can never both match the pre-batch snapshot of `e.lanes[curLane]` and pay twice!
+      if ((cur.done || []).includes(h) || (cur.drop || []).includes(h)) return null;
+      const inCur = (cur.locks || []).find((x) => x.h === h);
+      const hit = inCur
+        ? { h: inCur.h, amt: BigInt(inCur.amt), exp: inCur.exp, k: inCur.k || "htlc", lane: curLane }
+        : activeLocksOf(e, me).find((x) => x.h === h && x.lane !== curLane);
       if (!hit) return null;
       const pay = amtBig != null ? amtBig : hit.amt;
       const locks = (cur.locks || []).filter((x) => x.h !== h);
@@ -1911,7 +2024,11 @@
   async function undoOutgoingLock(k, edge, h) {
     const me = k.id.pubHex;
     const line = await signBondLine(k, edge, (cur, e, curLane) => {
-      const hit = activeLocksOf(e, me).find((x) => x.h === h);
+      if ((cur.done || []).includes(h) || (cur.drop || []).includes(h)) return null;
+      const inCur = (cur.locks || []).find((x) => x.h === h);
+      const hit = inCur
+        ? { h: inCur.h, amt: BigInt(inCur.amt), exp: inCur.exp, k: inCur.k || "htlc", lane: curLane }
+        : activeLocksOf(e, me).find((x) => x.h === h && x.lane !== curLane);
       if (!hit) return null;
       const locks = (cur.locks || []).filter((x) => x.h !== h);
       const drop = (cur.drop || []).slice();
@@ -1949,6 +2066,7 @@
   }
   async function expireDue(k) {
     const s = st(k), now = nowMs();
+    if (s.closed) return;
     for (const edge of s.edges.values()) {
       if (edge.faded || edge.moved) continue;
       for (const lk of activeLocksOf(edge, k.id.pubHex)) {
@@ -2031,11 +2149,13 @@
         }
       }
       // Never pay downstream until upstream has settled our incoming lock (or if already settled, pay now).
-      if (rl.inSettled && !rl.outSettled) {
+      if (rl.inSettled && !rl.outSettled && !rl.outSettling) {
         const nextEdge = s.edges.get(rl.nextPub);
         if (nextEdge && !nextEdge.faded && !nextEdge.moved) {
+          rl.outSettling = true;
           await settleOutgoingLock(k, nextEdge, h, BigInt(rl.outAmt));
           rl.outSettled = true;
+          rl.outSettling = false;
           const tNow = nowMs();
           recordPeerHold(k, rl.prevPub, rl.outAmt, "ok", tNow - (rl.startedAt || tNow), rl.outTtl || lockBaseMs(k), tNow);
           if (rl.fee > 0) recordGain(k, { id: "fee:" + h.slice(0, 16), ts: tNow, pub: rl.prevPub, amt: rl.fee, kind: "fee" });
@@ -2048,15 +2168,17 @@
     const fromPub = lc(peer.pub), edge = s.edges.get(fromPub);
     if (edge && !edge.faded && !edge.moved) {
       const lk = activeLocksOf(edge, k.id.pubHex).find((x) => x.h === h && x.k !== "pledge");
-      if (lk) {
-        await settleOutgoingLock(k, edge, h, lk.amt);
-        const was = s.sending.get(h);
-        await recordFlow(k, {
-          id: was ? was.id : h.slice(0, 16), ts: nowMs(), pub: was ? was.to : fromPub, dir: "out",
-          amt: was ? was.amt : Number(lk.amt), fee: was ? was.fee : 0, hops: was ? was.hops : 1,
-          route: (was && was.route) || [{ pub: fromPub, fee: 0 }], state: "done",
-        });
-        if (s.sending.delete(h)) await saveRelays(k);
+      const was = s.sending.get(h);
+      if (lk && was) {
+        const paid = await settleOutgoingLock(k, edge, h, lk.amt);
+        if (paid) {
+          await recordFlow(k, {
+            id: was.id, ts: nowMs(), pub: was.to, dir: "out",
+            amt: was.amt, fee: was.fee || 0, hops: was.hops || 1,
+            route: was.route || [{ pub: fromPub, fee: 0 }], state: "done",
+          });
+          if (s.sending.delete(h)) await saveRelays(k);
+        }
       }
     }
   }
@@ -2799,6 +2921,7 @@
     if (edge && (edge.moved || hasPendingMoveForOld(s, pub))) return;
     if (!edge) {
       if (h.t !== "bond.open.propose" && h.t !== "bond.open.accept" && h.t !== "bond.open.hello") return;
+      if (isMovePendingWith(s, pub)) return;
       if (s.echoes.has(pub) || !(await isDirectPerson(k, pub)) || !(await hasOwnWord(k))) return;
     }
 
@@ -2949,7 +3072,11 @@
       const ing = await ingestLine(k, edge, h.line, peer);
       if (!ing.ok) return failLock(ing.why || "Rejected");
       const lk = activeLocksOf(edge, pub).find((x) => x.h === hash && x.k !== "pledge");
-      if (!lk) { try { peer.send({ t: "bond.htlc.fail", edge: edge.genesis.edge, h: hash, why: "Missing lock" }); } catch {} return; }
+      if (!lk) {
+        if (laneSets(edge, pub).settled.has(hash)) return;
+        try { peer.send({ t: "bond.htlc.fail", edge: edge.genesis.edge, h: hash, why: "Missing lock" }); } catch {}
+        return;
+      }
 
       // Convert relative TTL into local expiry so peer clock skew (e.g. -10m) never breaks multi-hop flows.
       const inTtl = Number.isFinite(Number(h.ttl)) && Number(h.ttl) > 0
@@ -3020,9 +3147,10 @@
     if (h.t === "bond.htlc.preimage") { await handlePreimage(k, peer, lc(h.h), lc(h.pre)); return; }
     if (h.t === "bond.htlc.fail") {
       const hash = lc(h.h), why = str(h.why || "Flow failed", 120);
+      const ps = s.pendingSends.get(hash), rl = s.activeRelays.get(hash);
+      if ((ps && ps.settling) || (rl && rl.pre)) return;
       await undoOutgoingLock(k, edge, hash).catch(() => {});
-      if (s.pendingSends.has(hash)) finishSend(k, hash, { ok: false, why });
-      const rl = s.activeRelays.get(hash);
+      if (ps && !ps.settling) finishSend(k, hash, { ok: false, why });
       if (rl && rl.nextPub === pub && !rl.pre) {
         const fNow = nowMs();
         const fKind = /timed out/i.test(why) ? "timeout" : "fail";
@@ -3134,10 +3262,10 @@
       }
     }
 
-    // 1. Incoming echo mark signed by a peer (via Live or Port catch-up)
+    // 1. Incoming echo mark signed by a bonded peer (via Live or Port catch-up; stranger echoes ignored)
     if (sub === "echo" && segs.length === 5 && rec.hash) {
       const who = lc(segs[4]);
-      if (!PUB_RE.test(who) || owner === me) return;
+      if (!PUB_RE.test(who) || owner === me || !s.edges.has(owner)) return;
       const body = await k.blobs.getJSON(rec.hash).catch(() => null);
       if (!body) return; // blob not fetched yet; will be verified once fetched
       const res = await R().verifyProof(body, { getBlob: (h) => k.blobs.get(h), now: nowMs() });
@@ -3151,8 +3279,9 @@
     if (sub === "word" && segs.length === 5 && rec.hash) {
       const rh = lc(segs[4]);
       if (!HASH_RE.test(rh) || s.words.has(owner + ":" + rh)) return;
+      if (owner === me && s.selfWrite.has(pathStr + "\0" + rec.hash)) return;
       const body = await k.blobs.getJSON(rec.hash).catch(() => null);
-      if (!body) return;
+      if (!body || s.words.has(owner + ":" + rh)) return;
       const w = { path: pathStr, pub: owner, hash: rec.hash, meta: rec.meta || "", ts: rec.ts, sig: rec.sig, body };
       if ((await R().verifyWordClaim(w, owner, rh)).ok) s.words.set(owner + ":" + rh, w);
       return;
@@ -3566,7 +3695,7 @@
     const exp = nowMs() + ttl;
     const route = (q.hops || []).map((x) => (x.pub ? { pub: x.pub, fee: x.fee } : { fee: x.fee }));
 
-    s.sending.set(h, { h, id: flowId, to: q.to, amt: q.amt, fee: q.fee, hops: q.hops.length, route });
+    s.sending.set(h, { h, id: flowId, to: q.to, amt: q.amt, fee: q.fee, hops: q.hops.length, route, nextPub: q.nextPub });
     await saveRelays(k);
     let line;
     try {
@@ -3663,7 +3792,8 @@
     const res = await R().verifyProof(proof, { getBlob: (h) => k.blobs.get(h), now: nowMs() });
     if (!res.ok) return { ok: false, why: "Invalid proof", steps: res.steps };
     if (!(await isRuleAdopted(k, res.rule.hash))) return { ok: false, why: "Rule not adopted", id: res.id, rule: res.rule, steps: res.steps };
-    await applyVerifiedProof(k, proof, res, "");
+    const applied = await applyVerifiedProof(k, proof, res, "");
+    if (!applied) return { ok: false, why: "Unknown person", id: res.id, who: res.who };
     return { ok: true, id: res.id, who: res.who, kind: res.kind, rule: res.rule, check: res.check, steps: res.steps };
   }
 
@@ -4057,6 +4187,19 @@
       }
       if (hotHist.today && hotHist.today.day >= (s.ownTodayStats.day || -1)) s.ownTodayStats = hotHist.today;
     }
+    const hfKeys = await k.local.keys(["bond", "hotFlow"]).catch(() => []);
+    for (const hk of hfKeys) {
+      const segs = String(hk).split("\n");
+      if (segs.length !== 3) continue;
+      const f = await k.local.get(["bond", "hotFlow", segs[2]]).catch(() => null);
+      if (f && f.id && !s.ownFlows.some((x) => x.id === f.id && x.dir === f.dir)) s.ownFlows.push(f);
+    }
+    s.ownFlows.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (s.ownFlows.length > FLOWS_MAX) s.ownFlows.length = FLOWS_MAX;
+    s.ownGains.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (s.ownGains.length > GAINS_MAX) s.ownGains.length = GAINS_MAX;
+    s.ownSeries.sort((a, b) => (a.day || 0) - (b.day || 0));
+    if (s.ownSeries.length > SERIES_MAX) s.ownSeries = s.ownSeries.slice(-SERIES_MAX);
     rebuildMergedHistory(k);
     for (const [ak, c] of latestAllows) {
       if (!c.hash) continue;
@@ -4115,23 +4258,53 @@
         }
       }
     }
+    // Crash-safe reconciliation: if a node restarted after persisting a settled lane (`hot`)
+    // but before finishing `recordFlow` + `saveRelays`, finish recording the flow now!
+    {
+      let relaysDirty = false;
+      for (const [h, inv] of [...s.invoices.entries()]) {
+        const edge = s.edges.get(lc(inv.fromPub));
+        if (!edge || !laneSets(edge, lc(inv.fromPub)).settled.has(h)) continue;
+        if (!inv.loop) {
+          const fid = inv.flowId || h.slice(0, 16);
+          await recordFlow(k, { id: fid, ts: nowMs(), pub: lc(inv.fromPub), dir: "in", amt: inv.amt, fee: 0, hops: inv.hops || 1, route: [{ pub: lc(inv.fromPub), fee: 0 }], state: "done" });
+          recordGain(k, { id: fid, ts: nowMs(), pub: lc(inv.fromPub), amt: inv.amt, kind: "in" });
+        }
+        s.invoices.delete(h);
+        relaysDirty = true;
+      }
+      for (const [h, was] of [...s.sending.entries()]) {
+        const nextPub = lc(was.nextPub || (was.route && was.route[0] && was.route[0].pub) || was.to || "");
+        const edge = s.edges.get(nextPub);
+        if (!edge) continue;
+        const ls = laneSets(edge, me);
+        if (ls.settled.has(h)) {
+          await recordFlow(k, { id: was.id || h.slice(0, 16), ts: nowMs(), pub: was.to || nextPub, dir: "out", amt: was.amt, fee: was.fee || 0, hops: was.hops || 1, route: was.route || [], state: "done" });
+          s.sending.delete(h);
+          relaysDirty = true;
+        }
+      }
+      for (const [h, rl] of [...s.activeRelays.entries()]) {
+        const prevEdge = s.edges.get(lc(rl.prevPub));
+        const nextEdge = s.edges.get(lc(rl.nextPub));
+        if (prevEdge && laneSets(prevEdge, lc(rl.prevPub)).settled.has(h)) rl.inSettled = true;
+        if (nextEdge && laneSets(nextEdge, me).settled.has(h)) rl.outSettled = true;
+        if (rl.inSettled && rl.pre && !rl.outSettled && nextEdge && !nextEdge.faded && !nextEdge.moved) {
+          await settleOutgoingLock(k, nextEdge, h, BigInt(rl.outAmt)).catch(() => {});
+          if (laneSets(nextEdge, me).settled.has(h)) rl.outSettled = true;
+        }
+        if (rl.inSettled && rl.outSettled) {
+          if (rl.fee > 0) recordGain(k, { id: "fee:" + h.slice(0, 16), ts: nowMs(), pub: lc(rl.prevPub), amt: rl.fee, kind: "fee" });
+          s.activeRelays.delete(h);
+          relaysDirty = true;
+        }
+      }
+      if (relaysDirty) await saveRelays(k).catch(() => {});
+    }
     const gcList = await k.local.get(["bond", "gcQueue"]).catch(() => null);
     if (Array.isArray(gcList)) {
       for (const ent of gcList) if (Array.isArray(ent) && HASH_RE.test(ent[0])) s.gcQueue.set(ent[0], Number(ent[1]) || 0);
       if (s.gcQueue.size) scheduleBlobGc(k);
-    }
-    // Complete any downstream relay settlement that already had upstream inSettled + pre before restart!
-    for (const rl of [...s.activeRelays.values()]) {
-      if (rl.pre && rl.inSettled && !rl.outSettled) {
-        const nextEdge = s.edges.get(rl.nextPub);
-        if (nextEdge && !nextEdge.faded && !nextEdge.moved) {
-          await settleOutgoingLock(k, nextEdge, rl.h, BigInt(rl.outAmt)).catch(() => {});
-          rl.outSettled = true;
-          if (rl.fee > 0) recordGain(k, { id: "fee:" + rl.h.slice(0, 16), ts: nowMs(), pub: rl.prevPub, amt: rl.fee, kind: "fee" });
-          s.activeRelays.delete(rl.h);
-          await saveRelays(k);
-        }
-      }
     }
     await syncOwnWordRules(k).catch(() => {});
     const pls = await k.local.get(["bond", "pledges"]).catch(() => null);
@@ -4154,7 +4327,14 @@
   }
 
   function mount(k) {
+    // What was still being written when it closed finishes on the state it began with; only a new start begins anew.
+    if (S.get(k) && S.get(k).closed) S.delete(k);
     const s = st(k);
+    if (k.local) {
+      const gen = (localGen.get(k.local) || 0) + 1;
+      localGen.set(k.local, gen);
+      s.localGen = gen;
+    }
     if (k.trust) {
       byTrust.set(k.trust, k);
       k.trust.addTagSource("bond", () => {
@@ -4191,12 +4371,24 @@
       }
       k.blobs._bondWatchers.add(k);
     }
-    if (k.on) {
+    if (k.on && !k._bondListenersWired) {
+      k._bondListenersWired = true;
       k.on("identity", () => close(k));
       k.on("peer", (peer) => { onPeer(k, peer).catch(() => {}); });
     }
+    if (typeof document !== "undefined" && document.addEventListener) {
+      const onVis = () => { if (!document.hidden && st(k).lane) rotateLane(k); };
+      document.addEventListener("visibilitychange", onVis);
+      s._onVis = onVis;
+    }
+    if (typeof window !== "undefined" && window.addEventListener) {
+      const onOnline = () => { if (st(k).lane) rotateLane(k); };
+      window.addEventListener("online", onOnline);
+      s._onOnline = onOnline;
+    }
     if (k.trust && k.trust.onStance) k.trust.onStance(() => { tryOpenOnline(k).catch(() => {}); });
     if (k.frames) k.frames.on("bond", (peer, h) => { onFrame(k, peer, h).catch(() => {}); });
+    if (L().Pact && typeof L().Pact.onSplits === "function") L().Pact.onSplits(ingestPactSplits);
     s.ready = loadAll(k).catch((e) => console.warn("bond load", e.message || e));
 
     const coordsApi = async (k) => {
@@ -4274,11 +4466,35 @@
     s.renewMoveWait.clear();
     if (k.trust) k.trust.removeTagSource("bond");
     if (k.blobs && k.blobs._bondWatchers) k.blobs._bondWatchers.delete(k);
+    if (s._onVis && typeof document !== "undefined") { document.removeEventListener("visibilitychange", s._onVis); s._onVis = null; }
+    if (s._onOnline && typeof window !== "undefined") { window.removeEventListener("online", s._onOnline); s._onOnline = null; }
+  }
+
+  async function carryWordOnMove(k, oldRuleHashes) {
+    if (!Array.isArray(oldRuleHashes) || !oldRuleHashes.length) return 0;
+    const s = st(k);
+    let carried = 0;
+    for (const rawH of oldRuleHashes) {
+      const rh = lc(rawH);
+      if (!HASH_RE.test(rh)) continue;
+      if (await loadWordFromLedger(k, k.id.pubHex, rh)) { s.adopted.add(rh); carried++; continue; }
+      const resolved = await resolveRuleBody(k, { hash: rh });
+      if (!resolved) continue;
+      const body = { v: 1, rule: resolved.hash, path: resolved.path, text: R().WORD_TEXT };
+      const claim = await k.db.writeJSON(wordPath(k, resolved.hash), body, { kind: "bond-word" });
+      s.words.set(k.id.pubHex + ":" + resolved.hash, { path: claim.path, pub: claim.pub, hash: claim.hash, meta: claim.meta || "", ts: claim.ts, sig: claim.sig, body });
+      if (resolved.body) s.ownWordRules.set(resolved.hash, resolved.body);
+      s.refused.delete(resolved.hash); s.adopted.add(resolved.hash);
+      carried++;
+    }
+    if (carried) await saveAdopted(k);
+    return carried;
   }
 
   window.LT = Object.assign(window.LT || {}, {
     Bond: {
-      mount, close, hasBond, flushHistory, flushPaths, onPeer: (k, peer) => { onPeer(k, peer).catch(() => {}); },
+      mount, close, hasBond, flushHistory, flushPaths, signOwnLine, onPeer: (k, peer) => { onPeer(k, peer).catch(() => {}); },
+      _carryWordOnMove: carryWordOnMove,
       lineLimit, lineLimitMicro, hopFee, hopFeeForEdges, boundedHopFee, treeDist, landmarkScore, landmarkScoreMulti, edgeId, utcDay, dayOk,
       verifyLine, verifyFast, verifyStrict, verifyRouteHint, computeEdge,
       genesisPayload, verifyGenesis, basePayload, verifyBase, renewPayload, parseOldPub,

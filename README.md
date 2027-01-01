@@ -51,10 +51,13 @@ chooses whom to rely on, including which foundation, or none.
 > almost always among 100,000 people and about 83% of the time among a million.
 > Until then, do not rely on it for anything you cannot afford to lose.
 
-## What you will meet in PoC 2.1
+## What you will meet in PoC 2.2
 
 - **ConSense**: where people run their trust. What needs your word, who stands behind it, who may
   see what, and tables where matters are settled together, for a family or for millions.
+- **Promises**: one sentence signed beforehand, "once 2 of these 3 sign, it is done", kept by every
+  device that recognises it. The same sentence opens a door, settles a law or changes a lost key.
+- **People you have not met**: how many of those you trust know them, place by place, before you decide.
 - **Hub**: everything signed: programs, books, media.
 - **Your devices**: one identity on phone, computer, car or robot, each with exactly the reach you
   give it.
