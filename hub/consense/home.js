@@ -42,7 +42,7 @@ LT.registerApp("consense/home", function (kernel, LT, target) {
         $("w").style.display = (tree || ref) && (v.kids.length || (v.facets || []).length) ? "" : "none"; return v;
       }
 
-      const quiet = () => { const a = document.activeElement; return (a && host.contains(a) && (/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) || a.closest(".ca-in"))) || !!host.querySelector("[data-meet][data-used]"); };
+      const quiet = () => { const a = document.activeElement; return (a && host.contains(a) && (/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) || a.closest(".ca-in"))) || !!host.querySelector("[data-meet][data-used],.hold"); }; // a button being held is never taken from under the thumb
       async function paint(soft) {
         const g = ++gen, [v, b, sd] = await Promise.all([kernel.call("matter.view", { at: plain(ref), ref: ref || undefined, side: (!ref && part) || undefined, state: show, sort, limit: 20 }), kernel.call("bond.view").catch(() => null), kernel.call("matter.sides", { state: "open" }).catch(() => [])]);
         if (g !== gen || !alive) return;
@@ -58,10 +58,10 @@ LT.registerApp("consense/home", function (kernel, LT, target) {
         // A desk opens only the columns that have something in them.
         const hm = host.querySelector(".hm"), cols = wide && show === "open" && !ref && !part && parts.length > 1; hm.classList.toggle("no-r", show !== "open" || !v.piles.length); $("m").classList.toggle("one", !cols);
         if (soft && quiet()) return;
-        $("l").innerHTML = "";
+        if (!soft || show !== "open") $("l").innerHTML = "";
         if (show === "ways") return ways();
         if (show !== "open") return log();
-        const known = await ahead(v.piles); if (g !== gen || !alive) return;
+        const known = await ahead(v.piles); if (g !== gen || !alive || (soft && quiet())) return;
         $("l").innerHTML = ""; last = null; if (cols) await columns(g); else v.piles.forEach((p, i) => add(p, known[i])); if (g !== gen || !alive) return;
         // Someone new, with nobody yet: the beginning is a person, not an empty page.
         if (!v.piles.length && !ref && !(await link.people()).some((x) => x.kind === "dm" && !(LT.FOUNDATION && x.pub === LT.FOUNDATION.pub))) { if (g !== gen || !alive) return; $("l").innerHTML = `<div style="max-width:420px;margin:10px auto"><h2 style="font-size:20px;text-align:center;margin:0 0 14px">${esc(T.first)}</h2><div data-meet></div><button type="button" class="cs-b" data-hub style="width:100%;margin-top:12px">${esc(T.hub)}</button></div>`; $("l").querySelector("[data-hub]").onclick = () => kernel.call("shell.open", [["hub", "hub"], {}]).catch(fail); $("l").querySelector("[data-meet]").addEventListener("pointerdown", (e) => { e.currentTarget.dataset.used = 1; }); ctx.meetInto($("l").querySelector("[data-meet]"), (p) => go("people", { pick: p.pub })).catch(fail); }
@@ -88,7 +88,7 @@ LT.registerApp("consense/home", function (kernel, LT, target) {
       /** The first cards wait a blink for their numbers; a slow read never holds the screen. */
       const ahead = (ps) => Promise.all(ps.map((p) => Promise.race([Se.read(p), new Promise((r) => setTimeout(r, 200))])));
       const gone = (el) => () => { if (el) { el.style.transition = "opacity .2s"; el.style.opacity = "0"; } setTimeout(() => paint().catch(() => {}), 160); };
-      function put(at2, p, sense) { const el = C.row(at2, p, { sense, tone: tone(p.side || part || "me"), onOpen: openOne, onDone: (r) => gone(el)(r) }); return el; }
+      function put(at2, p, sense) { const el = C.row(at2, p, { sense, tone: `hsl(${hue(String([].concat(p.at || (p.one || p).at || [])[0] || ""))} 48% 44%)`, onOpen: openOne, onDone: (r) => gone(el)(r) }); return el; }
       /** In order of time there are two heaps, now and no hurry; in any other order there is one. */
       function add(p, sense) {
         const k = sort !== "due" ? "" : hot(p) ? T.soon : T.later; if (!last || last.k !== k) { $("l").insertAdjacentHTML("beforeend", `${k ? `<h2>${esc(k)}</h2>` : ""}<div class="hm-g"></div>`); last = { k, el: $("l").lastElementChild }; } put(last.el, p, sense);

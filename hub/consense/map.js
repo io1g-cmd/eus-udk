@@ -11,7 +11,7 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
     async render(host, ctx) {
       const { esc, zh, ic, kit, fail, sheet, tx, state, link } = ctx, { big, face, hue, ago } = kit;
       const T = {
-        as: { net: zh("Net", "圖", "图"), lines: zh("Lines", "行", "行") }, find: zh("Find anyone", "找任何人", "找任何人"), lens: { circle: zh("Circles", "圈子", "圈子"), intro: zh("Introduced by", "介紹人", "介绍人"), vouch: zh("Known by", "互相認識", "互相认识"), bond: zh("Bonds", "羈絆", "羁绊"), key: zh("Acts for", "授權", "授权") },
+        as: { net: zh("Net", "圖", "图"), lines: zh("List", "清單", "清单") }, find: zh("Find anyone", "找任何人", "找任何人"), lens: { circle: zh("Circles", "圈子", "圈子"), intro: zh("Introduced by", "介紹人", "介绍人"), vouch: zh("Known by", "互相認識", "互相认识"), bond: zh("Bonds", "羈絆", "羁绊"), key: zh("Acts for", "授權", "授权") },
         all: zh("Everyone", "所有人", "所有人"), root: zh("Everything", "全部領域", "全部领域"), enter: zh("Open", "進入", "进入"), none: zh("Nothing", "不往來", "不往来"), s: zh("They read mine", "對方讀我的", "对方读我的"), r: zh("I read theirs", "我讀對方的", "我读对方的"), e: zh("Both ways", "雙向", "双向"), t: zh("Both, and they may introduce others", "雙向，並可引介他人", "双向，并可引介他人"),
         mine: zh("My own data", "我的資料", "我的资料"), rest: zh("more", "其他", "其他"), mix: (a, b) => zh(a + " of " + b + " open", "開放 " + a + "／" + b, "开放 " + a + "／" + b), seek: zh("Find a place or thing", "找地方或東西", "找地方或东西"),
         manage: zh("People and circles", "人與圈子", "人与圈子"),

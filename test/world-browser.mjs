@@ -244,8 +244,8 @@ try {
   await page.waitForSelector(".rt-hd h1", { timeout: 5000 });
   const seatTexts = await page.locator("aside .ca-li").allTextContents();
   await snap(page, "phone-round-seats");
-  ok(seatTexts.some((t) => t.includes("Counted")) && seatTexts.some((t) => t.includes("Not yet checked")),
-    `Round table UI renders per-seat status (counted & claimed): ${seatTexts.join(" | ")}`);
+  ok(seatTexts.length === 2 && seatTexts.every((t) => t.includes("Counted")),
+    `Round table UI counts each seat whose signed lines came along with it: ${seatTexts.join(" | ")}`);
 
   // 5) Desk viewport (1280x820) screenshots
   await page.setViewportSize({ width: 1280, height: 820 });
