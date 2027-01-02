@@ -396,7 +396,7 @@ const PKG_LANG = ".lang";
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 232;
+  const BOOT_ABI = 233;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 

@@ -1249,12 +1249,20 @@ function makeCap(el, onUserExit) {
     fs = on;
     // The whole page, not #root: dialogs, asks and call overlays mount on body and must stay visible.
     const host = document.documentElement;
+    const nwWin = window.__EUS_WIN;
     if (fs) {
-      // EUS full screen = hide shell taskbar (is-fs). Browser Fullscreen API only if fab stays.
-      if (fabOn() && host.requestFullscreen) Promise.resolve(host.requestFullscreen()).then(lockKeys, () => {});
+      // True OS-level fullscreen on desktop host (covers Windows taskbar / macOS menu bar),
+      // falling back to Browser Fullscreen API on web.
+      if (nwWin && typeof nwWin.setFullscreen === "function") {
+        nwWin.setFullscreen(true);
+        if (fabOn()) lockKeys();
+      } else if (fabOn() && host.requestFullscreen) {
+        Promise.resolve(host.requestFullscreen()).then(lockKeys, () => {});
+      }
       sync();
     } else {
       unlockKeys();
+      if (nwWin && typeof nwWin.setFullscreen === "function" && nwWin.isFullscreen()) nwWin.setFullscreen(false);
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       sync();
     }
@@ -1317,10 +1325,20 @@ function makeCap(el, onUserExit) {
   window.addEventListener("focus", () => { clearTimeout(peekT); peekT = 0; });
   document.addEventListener("visibilitychange", () => { if (document.hidden) armPeek(); });
   document.addEventListener("fullscreenchange", () => {
+    if (window.__EUS_WIN && window.__EUS_WIN.isFullscreen()) return;
     const left = fs && !document.fullscreenElement;
     if (left) { fs = false; fabForce = null; unlockKeys(); }
     sync();
     if (left && onUserExit) onUserExit();
+  });
+  window.addEventListener("eus-win-fs", (e) => {
+    const isFs = !!(e && e.detail && e.detail.fullscreen);
+    if (!isFs && fs) {
+      fs = false; fabForce = null; unlockKeys(); sync();
+      if (onUserExit) onUserExit();
+    } else if (isFs && !fs) {
+      fs = true; sync();
+    }
   });
   const onEsc = () => {
     if (!fs) return false;
@@ -3820,6 +3838,15 @@ kernel.svc("shell", {
     }
     return { on: !!cap.on && key === active, fab: req.fab, kiosk };
   },
+  maximize: (on) => {
+    const w = window.__EUS_WIN;
+    if (!w) return { ok: false, maximized: false };
+    if (on === undefined) return { ok: true, maximized: w.isMaximized() };
+    if (on === "toggle") w.toggleMaximize();
+    else if (on) w.maximize();
+    else w.unmaximize();
+    return { ok: true, maximized: w.isMaximized() };
+  },
   /** Leave full screen → show taskbar. Same intent as an app’s “Meta Space” button. */
   desktop: (opts) => {
     const o = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
@@ -3959,7 +3986,8 @@ function systemKey(k) {
     return true;
   }
   if (mod && !k.shift && !k.alt && key.toLowerCase() === "k") { openCollectMenu(); return true; }
-  if (mod && k.shift && key.toLowerCase() === "f") { toggleFullscreen(); return true; }
+  if (key === "F11" || (mod && k.shift && key.toLowerCase() === "f")) { toggleFullscreen(); return true; }
+  if (k.alt && key === "F10" && window.__EUS_WIN && window.__EUS_WIN.toggleMaximize) { window.__EUS_WIN.toggleMaximize(); return true; }
   if (mod && !k.shift && key.toLowerCase() === "w" && keysLocked) { if (activeId) killSession(activeId); return true; }
   if (k.meta && !k.ctrl && !k.alt && !k.shift && /^Arrow(Left|Right|Up|Down)$/.test(key)) {
     const s = activeSess();

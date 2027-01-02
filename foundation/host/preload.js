@@ -197,6 +197,37 @@ function pageShot(b) {
     },
   };
 })();
+// Native desktop window controls (true OS fullscreen covering taskbar + windowed maximize).
+(function installWindowControl() {
+  let gui = null;
+  try { gui = require("nw.gui"); } catch (_) { return; }
+  const win = gui && gui.Window && gui.Window.get && gui.Window.get();
+  if (!win) return;
+  let maxed = false;
+  try {
+    win.on("maximize", () => { maxed = true; window.dispatchEvent(new CustomEvent("eus-win-max", { detail: { maximized: true } })); });
+    win.on("restore", () => { maxed = false; window.dispatchEvent(new CustomEvent("eus-win-max", { detail: { maximized: false } })); });
+    win.on("unmaximize", () => { maxed = false; window.dispatchEvent(new CustomEvent("eus-win-max", { detail: { maximized: false } })); });
+    win.on("enter-fullscreen", () => { window.dispatchEvent(new CustomEvent("eus-win-fs", { detail: { fullscreen: true } })); });
+    win.on("leave-fullscreen", () => { window.dispatchEvent(new CustomEvent("eus-win-fs", { detail: { fullscreen: false } })); });
+  } catch (_) {}
+  window.__EUS_WIN = {
+    isFullscreen: () => !!win.isFullscreen,
+    setFullscreen: (on) => { try { on ? win.enterFullscreen() : win.leaveFullscreen(); return true; } catch (_) { return false; } },
+    toggleFullscreen: () => { try { win.toggleFullscreen(); return true; } catch (_) { return false; } },
+    isMaximized: () => maxed,
+    maximize: () => { try { if (win.isFullscreen) win.leaveFullscreen(); win.maximize(); maxed = true; return true; } catch (_) { return false; } },
+    unmaximize: () => { try { win.unmaximize ? win.unmaximize() : win.restore(); maxed = false; return true; } catch (_) { return false; } },
+    toggleMaximize: () => {
+      try {
+        if (win.isFullscreen) win.leaveFullscreen();
+        if (maxed) { win.unmaximize ? win.unmaximize() : win.restore(); maxed = false; }
+        else { win.maximize(); maxed = true; }
+        return true;
+      } catch (_) { return false; }
+    },
+  };
+})();
 try {
   const data = process.env.EUS_DATA;
   if (data) {
