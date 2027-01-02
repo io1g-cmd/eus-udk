@@ -74,6 +74,7 @@
     _thing(path, mine, now) {
       const P = window.LT.Place; let at = null, n = 0;
       if (this._things.size) for (const [root, g] of this._things) if (root.length > n && under(path, root)) { at = g; n = root.length; }
+      if (!at && this.k._where) at = this.k._where.at(path); // as it was signed
       if (!at && !mine && P && P.ofPath) at = P.ofPath(path);
       return at ? this._near(at, now) : -1;
     }
@@ -111,7 +112,7 @@
 
     weight(pub, path) {
       const p = String(pub || "").toLowerCase(), now = U.now(), me = this.k.id && this.k.id.pubHex, mine = !p || p === me;
-      if (mine && !(path && this._things.size)) return 1;
+      if (mine && !(path && (this._things.size || (this.k._where && this.k._where.size)))) return 1;
       if (!mine && (this._pins.get(p) || 0) > now) return 1;
       if (path) {
         const s = String(path).split("\n");

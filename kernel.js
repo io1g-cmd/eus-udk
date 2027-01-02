@@ -124,6 +124,7 @@
       if (window.LT.Action) window.LT.Action.mount(k);
       if (window.LT.Sense) window.LT.Sense.mount(k);
       if (window.LT.About) window.LT.About.mount(k);
+      if (window.LT.Place && window.LT.Place.mount) await window.LT.Place.mount(k).catch((e) => console.warn("place", e));
       if (window.LT.Like) await window.LT.Like.mount(k);
       k._bindSignal(k.p2p);
       await k.startBg();

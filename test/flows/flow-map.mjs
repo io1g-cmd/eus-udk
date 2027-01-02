@@ -63,7 +63,7 @@ try {
   await rig.clearMasks(A.page, mA, "suggest-name");
   const savedTxt = await rig.waitUntil(async () => {
     const tx = await mA.locator("[data-sheet]").innerText().catch(() => "");
-    return /Signed by 1|簽署者 1|签署者 1/i.test(tx) ? "signed by 1" : null;
+    return /(Signed by|簽署者|签署者)\s*1 \/ 1/i.test(tx) ? "signed by 1" : null;
   }, 10000, 250);
   ok(!!savedTxt, `Alice added signed name 'Harbor Lantern' in 1 line on real screen (${savedTxt})`);
   await rig.shot(A.page, "03-map-desktop-name-signed");

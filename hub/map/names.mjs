@@ -317,32 +317,16 @@ export class NamesStore {
   async resolvePath(segs, defaultLayer = DEFAULT_LAYER) {
     const k = this.k;
     if (!k) return null;
-    const rootPrefix = segs.slice(0, -2);
-    let active = [];
-
     if (k.ledger && typeof k.ledger.at === 'function' && k.trust && typeof k.trust.votersFor === 'function') {
-      const voters = await this._getVoters(rootPrefix);
-      const rawClaims = await k.ledger.at(segs).catch(() => []);
-      if (!rawClaims || !rawClaims.length) return null;
-      // Filter to trusted voters BEFORE reading a single blob (stranger flood = O(1), zero blob I/O!)
-      const latest = new Map();
-      for (let i = 0; i < rawClaims.length; i++) {
-        const c = rawClaims[i];
-        if (!c || !c.pub) continue;
-        const pub = String(c.pub).toLowerCase();
-        if (voters && !voters.has(pub)) continue;
-        const prev = latest.get(pub);
-        if (!prev || (c.ts || 0) > (prev.ts || 0)) latest.set(pub, c);
-      }
-      active = [...latest.values()].filter((c) => c && c.hash);
-    } else if (k.db && typeof k.db.inspect === 'function') {
-      // Sandboxed guest path: db.inspect runs votersFor on the host and splits community vs stranger!
-      const ins = await k.db.inspect(segs).catch(() => null);
-      if (!ins) return null;
-      const comm = Array.isArray(ins.community) ? ins.community.filter((c) => c && c.hash) : [];
-      active = comm;
+      // Strangers are turned away before anything is read.
+      const voters = await this._getVoters(segs.slice(0, -2)), raw = await k.ledger.at(segs).catch(() => []);
+      if (!raw || !raw.some((c) => c && c.hash && (!voters || voters.has(String(c.pub).toLowerCase())))) return null;
     }
+    // One count for all of EUS: db.inspect gives the verdict and who signed what; about.standing says whether it is settled.
+    const ins = k.db && typeof k.db.inspect === 'function' ? await k.db.inspect(segs).catch(() => null) : null;
+    const active = ((ins && ins.community) || []).filter((c) => c && c.hash);
     if (!active.length) return null;
+    const best = (ins.best && ins.best.hash) || '';
 
     // Tally trusted votes by content hash (ordinary trust.best rules; me tie-break)
     const me = k.id && k.id.pubHex ? String(k.id.pubHex).toLowerCase() : '';
@@ -363,8 +347,8 @@ export class NamesStore {
     if (k && typeof k.call === 'function' && (!k._svc || k._svc.has('about'))) {
       try {
         const st = await k.call('about.standing', { path: segs }).catch(() => null);
+        if (st && Array.isArray(st.versions)) standing = st;
         if (st && st.settle && Array.isArray(st.versions)) {
-          standing = st;
           const settled = st.versions.filter((x) => x.settled).sort((a, b) => (b.trustHeads || b.heads || 0) - (a.trustHeads || a.heads || 0));
           if (settled.length && byHash.has(settled[0].hash)) settledHash = settled[0].hash;
         }
@@ -376,7 +360,7 @@ export class NamesStore {
         if (a.hash === settledHash) return -1;
         if (b.hash === settledHash) return 1;
       }
-      return (b.votes - a.votes) || ((b.mine ? 1 : 0) - (a.mine ? 1 : 0)) || (b.ts - a.ts);
+      return ((b.hash === best) - (a.hash === best)) || (b.votes - a.votes) || (b.ts - a.ts);
     });
 
     const readRec = async (row) => {
@@ -424,7 +408,7 @@ export class NamesStore {
       from: winNorm.record.from,
       to: winNorm.record.to,
       ref: winNorm.record.ref,
-      standing: winRow.votes + (settledHash === winRow.hash ? 10 : 0) + (winRow.mine ? 0.5 : 0),
+      standing: winRow.votes,
       votes: winRow.votes,
       signers: winRow.pubs,
       hash: winRow.hash,

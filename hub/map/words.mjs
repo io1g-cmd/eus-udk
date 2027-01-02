@@ -25,6 +25,8 @@ export const WORDS = {
   edit: ["Name or correct this place","命名或更正此地","命名或更正此地"],
   consensus: ["Consensus", "共識", "共识"],
   addSource: ["Put on the Earth, for everyone to keep", "放上地球，由大家維護", "放上地球，由大家维护"],
+  things: ["Things", "物件", "物件"],
+  open: ["Open", "開啟", "打开"],
   market: ["Needs and offers","供需","供需"],
   topics: ["Topics","話題","话题"],
   round: ["Round table","圓桌","圆桌"],
