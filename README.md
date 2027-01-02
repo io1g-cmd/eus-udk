@@ -17,41 +17,203 @@ shell, Node, and later on small boards. No centre has to approve anything.
 
 <img width="530" height="282" alt="image" src="site/media/readme-gate-en.png" />
 
-## How trust works here
+## What you get
 
-Two people who know each other sign one line together each day. That is all. From the number
-of days they share, each can lean on the other a little further:
+The same EUS body, screen by screen. Each clip is what lands in your hands.
 
-$$R(n) \;=\; n \times \min\!\left(1,\ \tfrac{n}{40}\right) \times \left(1 + \tfrac{n}{43830}\right)$$
+### Your key stays with you
 
-*n* is days shared. 40 days is how long it takes to stop being strangers; 43,830 is the number
-of days in 120 years.
+**Your identity is three things you remember.** No sign-up server holds a copy.
 
-![Trust opens with days shared; a crowd is only its real ties; it always adds up to zero](site/brand/trust-law.svg)
+![Three memories make your key on this device](site/media/readme/gate.gif)
 
-| Days shared | 1 | 10 | 40 | 1 year | 10 years | 120 years |
-|---|---|---|---|---|---|---|
-| **R** | 0.03 | 2.5 | 40 | 368 | 3,957 | 87,660 |
+**One device can hold several people.** Pick your face and unlock your own world.
 
-**Why it is safe to live with**
+![Several people unlock the same device](site/media/readme/who.gif)
 
-- **Nobody hands it out.** There is no issuer and no central list. It exists only between two
-  people who both signed.
-- **A crowd is only its real ties.** Invent 100,000 people and they reach exactly as far as the
-  few real people who trusted you, and never past the limit each of them set.
-- **It adds up to zero.** What one side leans, the other side carries. No one can add to the whole.
-- **It stops at the edge.** If a community fails, the most its neighbours can lose is what they
-  had chosen to extend to it.
-- **Accidents are not meant to count.** What counts is a signed line that contradicts another, or
-  a rule that person accepted, and anyone can check it alone.
+**Scan once to meet someone.** You see what that meeting would open before you agree.
 
-It sits beside the law of each place and does not replace it. Every person and every region
-chooses whom to rely on, including which foundation, or none.
+![Scan a card and meet](site/media/readme/meet.gif)
 
-> **Where it stands.** The arithmetic is checked for every day of 120 years, and repeated attempts
-> to break it have led to repairs; a few weaknesses are still open. In simulation, finding a way between two strangers succeeds
-> almost always among 100,000 people and about 83% of the time among a million.
-> Until then, do not rely on it for anything you cannot afford to lose.
+### Trust that grows between you
+
+**Your reach is the people who actually signed with you.** Days shared are the whole account.
+
+![Trust web built from real ties](site/media/readme/worth.gif)
+
+**You can lean further through a friend who already trusts you.** What one side leans, the other carries.
+
+![Friend-to-friend trust flow](site/media/readme/flow.gif)
+
+**If two signatures clash, anyone can check it alone.** The proof sits in the two lines.
+
+![Two clashing signatures shown side by side](site/media/readme/echo.gif)
+
+**Chat keeps the days you have shared, next to the messages.**
+
+![Ties shown beside chat](site/media/readme/chat.gif)
+
+### One inbox for what needs your word
+
+**Doors, parcels, clinics and cities all ask you in the same place.**
+
+![ConSense Now inbox](site/media/readme/now.gif)
+
+**Hold once and answer 1,720 of the same ask.** Each app can still check its own batch.
+
+![Answer a batch of 1,720 asks](site/media/readme/bulk.gif)
+
+**Write a rule, preview what it would do, then keep it.**
+
+![Preview a way before keeping it](site/media/readme/way.gif)
+
+**Worlds sit inside worlds.** Open only the depth you need.
+
+![Nested layers in My world](site/media/readme/tree.gif)
+
+**See who stands behind an opinion before you join it.** Unconnected crowds carry no weight.
+
+![Sense view of who backs an opinion](site/media/readme/sense.gif)
+
+**Your device learns how you decide, and shows why.** It stays on machines you hold.
+
+![On-device learner explaining a choice](site/media/readme/like.gif)
+
+### Decide with the people around you
+
+**Zoom from a crowd down to one person.** You set what each circle may share.
+
+![Semantic zoom across people and circles](site/media/readme/map.gif)
+
+**Pick people the way you pick a file.** Only you can sign.
+
+![Relation panel for choosing people](site/media/readme/relate.gif)
+
+**Decide with a family or a city.** Your device recounts the votes.
+
+![Round tables from family to city](site/media/readme/table.gif)
+
+### Apps, books and media you can check
+
+**Apps, books and media arrive signed, from people you trust.**
+
+![Hub browse of signed apps](site/media/readme/hub.gif)
+
+**Ratings favour people you know.** Strangers are counted apart.
+
+![Trust-weighted ratings and discussion](site/media/readme/about.gif)
+
+**The version your circle backs is the one that runs.** Trying another stays on your device.
+
+![Consensus versions people backed](site/media/readme/updates.gif)
+
+**Sign it and it is out.** Nobody has to approve the listing.
+
+![Publish a signed work to Hub](site/media/readme/publish.gif)
+
+**Even one screen can have versions.** Try one, or back it.
+
+![Swappable versions on your profile](site/media/readme/versions.gif)
+
+**Books grow notes from people you trust.** Only the pages you open are fetched.
+
+![Living library of editions and notes](site/media/readme/library.gif)
+
+### Devices that only reach as far as you allow
+
+**Phone, car or robot: each device gets only the reach you give.**
+
+![Your devices listed on your profile](site/media/readme/me-dev.gif)
+
+**Lost the key? Friends vouch, and move their bond to your new key.**
+
+![People who know you can confirm you](site/media/readme/me-kin.gif)
+
+**Carry authority with you.** Check a key offline, chain and all.
+
+![Keys you hold and keys you gave](site/media/readme/keys.gif)
+
+**Apps hold no keys.** They get only the access you grant.
+
+![An app asking for location access](site/media/readme/access.gif)
+
+**Devices talk directly, even over radio.** Content is checked against its hash.
+
+![Port graph of live peer links](site/media/readme/port.gif)
+
+**A whole desktop in the browser,** running the same signed apps.
+
+![Windows, files and library on one desktop](site/media/readme/windows.gif)
+
+**Everything lives as signed text at a path.** Browse it, edit it, sign it.
+
+![LineTree files with signatures](site/media/readme/files.gif)
+
+### Daily life, without a company in the middle
+
+**A public square owned by no one.** Every post and reply is its own signed branch.
+
+![Topic tree for a rooftop garden](site/media/readme/topic.gif)
+
+**Apps plug into your chats.** Signed forms and tools, one tap away.
+
+![A signed form inside a chat](site/media/readme/wtchat.gif)
+
+**Small group calls link peer to peer.** Larger ones relay through each other.
+
+![Mesh video call with six people](site/media/readme/call.gif)
+
+**Someone can point on your screen.** Control stays yours until you allow it.
+
+![Remote help with allow-control](site/media/readme/remote.gif)
+
+**Trade directly,** matched by words, place and time.
+
+![Market listings from people nearby](site/media/readme/market.gif)
+
+**Nearby work, with no dispatcher in the middle.** People ask and offer themselves.
+
+![Local job offers you can take](site/media/readme/offers.gif)
+
+**AI helpers with limits,** their own records, and a checkpoint you can roll back to.
+
+![MI agent writing notes with restore](site/media/readme/mi.gif)
+
+**The same identity can reach EVM chains.**
+
+![Outer key balances and sends](site/media/readme/outer.gif)
+
+**Choose your own network,** and your own foundation, or none.
+
+![Pick a network and foundation](site/media/readme/net.gif)
+
+**The app picks up your language from the device.**
+
+![Language follows the device](site/media/readme/lang.gif)
+
+**Same body on phone, dashboard and TV.**
+
+![EUS identity screen on a wide display](site/media/readme/car.gif)
+
+### The map engine, from a street to space
+
+AD33 runs on this same EUS engine. One continuous flight:
+
+**Walk a living street.** Villagers and animals are already in the world.
+
+![Village street with villagers, a horse and goats](site/media/readme/ad33-village.gif)
+
+**Pull back from that street to the whole Earth in one motion.**
+
+![High-speed zoom from the village to Earth in space](site/media/readme/ad33-space.gif)
+
+**Fly to a historical city and land,** with the same world still running.
+
+![Flight from space down onto a historical city](site/media/readme/ad33-luoyang.gif)
+
+**Box-select villagers like a strategy game and send them walking.**
+
+![CNC-style selection and move of villagers](site/media/readme/ad33-cnc.gif)
 
 ## What you will meet in PoC 2.2
 
@@ -71,17 +233,21 @@ This **UDK** is the working tree for developers. It merges back into the mainlin
 > This GitHub repository is a **backup and distribution mirror only**. It is not the
 > primary maintenance channel and should not be treated as the source of truth.
 >
-> - **Formal changes** should be submitted through the future official consensus
->   standard, as **real-name** contributions that require **no review**.
-> - **GitHub is kept open for anonymous collaboration.** Anything merged here will be
->   **AI-reviewed** and then submitted to consensus **under the Foundation's name**.
-> - All of the above is **temporary**, because the Foundation handshake services are
->   not yet finished or released.
+> Formal changes belong to the future official consensus standard, as real-name
+> contributions that need no review. Until that handshake is finished, GitHub stays
+> open for collaboration, including anonymous work. This is temporary.
+>
+> **Review.** A submission is taken up when it states its purpose and the scope it
+> touches. Merge is a review decision. Anything merged here is treated as public:
+> anyone may use it. Merged work may be AI-reviewed and then submitted to consensus
+> under the Foundation's name.
 >
 > 本 GitHub 倉庫僅作**備份與發佈**用途，並非主力維護渠道，亦非唯一事實來源。
-> 正式變更請透過日後**正式的共識標準**以**實名**提交（**不需審查**）；此 GitHub
-> 保留作**匿名協作**，其內容將交由 **AI 審查**後以**基金會名義**提交共識。以上皆為
-> **臨時性質**，因 Foundation 握手相關服務尚未完善及發佈。
+> 正式變更請透過日後正式的共識標準以實名提交（不需審查）。握手完成前，GitHub
+> 保留作協作，包括匿名提交。以上仍屬臨時。
+>
+> **審查。** 提交須寫明用途或目的，以及影響涉及的範圍，才進入審查。合併即視為
+> 公共，任何人可用。合併內容可經 AI 審查後，以基金會名義提交共識。
 
 ---
 
