@@ -65,7 +65,7 @@
     if (window.LT.Vault && LT.Vault.list) {
       for (const v of await LT.Vault.list()) {
         const cur = by.get(v.suffix) || { suffix: v.suffix, tids: [] };
-        cur.vault = true;
+        cur.vault = !!v.vault;
         cur.tid = cur.tid || v.tid;
         cur.pub = cur.pub || v.pub;
         cur.seen = Math.max(Number(cur.seen) || 0, Number(v.seen) || 0);

@@ -494,23 +494,17 @@ function setAuto(sfx, on, secret) {
     else if (autoSuffix() === sfx) { localStorage.removeItem(AUTO_KEY); localStorage.removeItem(autoSecretKey(sfx)); }
   } catch {}
 }
-function randomSecret() {
-  const b = new Uint8Array(24);
-  crypto.getRandomValues(b);
-  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-}
 /** After a key opens: keep or forget auto-open, and wrap a PIN-less key in a device secret. */
 async function applyAuto(identity) {
   const sfx = LT.Vault.suffix(identity);
   if (!autoEl.checked || identity._guest) { setAuto(sfx, false); return; }
-  if (await LT.Vault.has(sfx)) {
+  if (autoSecret(sfx) || await LT.Vault.hasPin(sfx)) {
     // Either the user's own PIN (gate opens on it) or our device secret from before.
     setAuto(sfx, true);
     return;
   }
-  const secret = randomSecret();
-  await LT.Vault.lock(identity, secret);
-  setAuto(sfx, true, secret);
+  await LT.Vault.lockDevice(identity);
+  setAuto(sfx, true);
 }
 
 /** The people of this device, as people. The hidden list stays the one source of who is chosen. */
@@ -524,7 +518,7 @@ function paintWho() {
     b.append(i, n, m); el.appendChild(b);
     b.onclick = () => { if (gateBusy) return; slotEl.value = sfx; slotEl.onchange(); if (sfx && autoSuffix() === sfx && autoSecret(sfx)) gateGo(); };
   };
-  for (const p of packages) { const name = String(p.tid || (p.tids && p.tids[0]) || p.suffix).split("@")[0]; const hasPin = p.vault && !autoSecret(p.suffix); tile(p.suffix, name, G(p.locked ? "Sealed" : autoSuffix() === p.suffix && autoSecret(p.suffix) ? "Opens at once" : hasPin ? "PIN" : "Answers"), ([...name][0] || "?").toUpperCase()); }
+  for (const p of packages) { const name = String(p.tid || (p.tids && p.tids[0]) || p.suffix).split("@")[0]; tile(p.suffix, name, G(p.locked ? "Sealed" : autoSuffix() === p.suffix && autoSecret(p.suffix) ? "Opens at once" : p.vault ? "PIN" : "Answers"), ([...name][0] || "?").toUpperCase()); }
   tile("", G("New"), " ", "+", "add");
   const on = el.querySelector("[aria-pressed=true]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
 }
@@ -592,7 +586,7 @@ function syncSlot() {
   const hasSecret = !!(pkg && autoSecret(pkg.suffix));
   const auto = !!(pkg && autoSuffix() === pkg.suffix);
   const deviceSecret = auto && hasSecret;
-  const vault = !!(pkg && pkg.vault && !hasSecret);
+  const vault = !!(pkg && pkg.vault);
   const useKey = !!(useKeyEl && useKeyEl.checked);
   const showAnswers = !pkg || (!vault && !deviceSecret) || useKey;
   newEl.style.display = showAnswers ? "" : "none";
@@ -630,6 +624,7 @@ async function showGate(opts) {
   errEl.textContent = "";
   clearGateSecrets();
   if (useKeyEl) useKeyEl.checked = false;
+  await LT.Vault.settle().catch(() => {});
   packages = await LT.Restore.paintSelect(slotEl, { newRow: true });
   const auto = autoSuffix();
   if (auto && packages.some((p) => p.suffix === auto)) slotEl.value = auto;
@@ -713,7 +708,7 @@ async function startKernel(identity, pin, opts) {
     try { await LT.Vault.markSeen(sfx); } catch {}
     clearGateSecrets();
     useKeyEl.checked = false;
-    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
+    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.hasPin(sfx))) {
       try {
         const p = await LT.Vault.askNewPin();
         if (p) await LT.Vault.lock(identity, p);
@@ -761,7 +756,7 @@ async function authorizeDrop(sfx, kernel) {
     if (sealed) await LT.Restore.proveSeal(kernel.id);
     return true;
   }
-  if (!sealed && !(await LT.Vault.has(sfx))) return true;
+  if (!sealed && !(await LT.Vault.hasPin(sfx))) return true;
   const id = await openKey(sfx, "Drop");
   if (!id) return false;
   try {

@@ -9,6 +9,7 @@ import { NamesStore, DEFAULT_LAYER } from './names.mjs';
 import { plainWeatherAt } from './weather.mjs';
 import { t, currentLang, pickName, setActiveLang } from './i18n.mjs';
 import { createGlobe } from './globe.mjs';
+import { createChrome, sameGround, CHROME_CSS, CHROME_HTML } from './chrome.mjs';
 
 const R_EARTH_M = 6371000;
 const D = Math.PI / 180;
@@ -156,6 +157,8 @@ export function createMapService({ kernel, namesStore, getEnvAsync, LT }) {
       }
       return { kind: 'great-circle', meters, km: +(meters / 1000).toFixed(3), points };
     },
+    /** Drives the Map window that is open in this frame; says so when none is. */
+    async show(p) { const m = typeof window !== 'undefined' && window.__eusMap; return m ? m.show(p || {}) : { open: false }; },
     async elevation(input) {
       const raw = Array.isArray(input) ? input : (input && Array.isArray(input.points) ? input.points : []);
       const pts = raw.slice(0, 512);
@@ -181,77 +184,31 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
   const props = (vh && vh.props) || (target && target.props) || {};
   const emit = (type, data) => { if (vh && typeof vh.send === 'function') vh.send(type, data); };
 
+  const full = !embedded || !!props.chrome; // the whole map, not a window in another program
   const STYLE = `
     .mp{position:relative;width:100%;height:100%;overflow:hidden;background:#050a14;color:#eef4fc;font:14px/1.35 -apple-system,Segoe UI,system-ui,sans-serif;user-select:none;-webkit-user-select:none;touch-action:none}
     .mp *{box-sizing:border-box}
     .mp-gl{position:absolute;inset:0;opacity:0;transition:opacity .35s}
     .mp-gl.on{opacity:1}
     .mp-lbs{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
-    .mp-lb{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:rgba(7,13,24,.78);border:1px solid rgba(180,215,255,.24);color:#eef5ff;font:600 12px/1.2 -apple-system,Segoe UI,sans-serif;white-space:nowrap;pointer-events:auto;cursor:pointer;backdrop-filter:blur(6px);transition:background .15s}
-    .mp-lb:hover{background:rgba(24,48,84,.92)}
-    .mp-lb[data-r="0"]{font-size:13px;font-weight:700;border-color:rgba(255,205,120,.45)}
-    .mp-lb[data-src="signed"]{border-color:rgba(80,225,180,.55)}
-    .mp-lb i{font-style:normal;opacity:.75;font-size:11px}
-    .mp-top{position:absolute;left:10px;right:10px;top:10px;z-index:5;display:flex;gap:8px;align-items:center;pointer-events:none}
-    .mp-top>*{pointer-events:auto}
-    .mp-srch{position:relative;flex:1;max-width:360px}
-    .mp-srch input{width:100%;height:42px;border-radius:21px;border:1px solid rgba(180,215,255,.25);background:rgba(9,16,30,.86);backdrop-filter:blur(10px);color:#f3f7ff;padding:0 16px 0 38px;font:500 16px/1 -apple-system,Segoe UI,sans-serif;outline:none}
-    .mp-srch input::placeholder{color:#8fa6c4}
-    .mp-srch .ico{position:absolute;left:13px;top:50%;transform:translateY(-50%);opacity:.75;pointer-events:none}
-    .mp-res{position:absolute;left:0;right:0;top:48px;background:rgba(10,18,32,.96);border:1px solid rgba(180,215,255,.2);border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.45);display:none;max-height:280px;overflow-y:auto}
-    .mp-res.on{display:block}
-    .mp-res button{display:flex;align-items:center;gap:10px;width:100%;padding:10px 14px;border:0;border-bottom:1px solid rgba(255,255,255,.06);background:none;color:#eef4fc;text-align:left;cursor:pointer;font:500 14px/1.3 inherit}
-    .mp-res button:hover{background:rgba(255,255,255,.08)}
-    .mp-res small{margin-left:auto;color:#8fa6c4;font-size:12px}
-    .mp-chip{height:42px;padding:0 14px;border-radius:21px;border:1px solid rgba(180,215,255,.25);background:rgba(9,16,30,.86);backdrop-filter:blur(10px);color:#eef4fc;font:600 13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-    .mp-ctl{position:absolute;right:10px;bottom:18px;z-index:5;display:flex;flex-direction:column;gap:7px}
-    .mp-ctl button{width:42px;height:42px;border-radius:14px;border:1px solid rgba(180,215,255,.24);background:rgba(9,16,30,.86);backdrop-filter:blur(10px);color:#eef4fc;font:700 18px/1 sans-serif;cursor:pointer;display:grid;place-items:center}
-    .mp-sh{position:absolute;left:10px;right:10px;bottom:10px;z-index:6;max-width:440px;background:rgba(10,18,32,.95);backdrop-filter:blur(14px);border:1px solid rgba(180,215,255,.22);border-radius:20px;padding:14px 16px;box-shadow:0 14px 40px rgba(0,0,0,.55);display:none;color:#eef4fc}
-    .mp-sh.on{display:block}
-    @media (min-width:720px){.mp-sh{left:14px;right:auto;bottom:14px;width:390px}}
-    .mp-sh-hd{display:flex;align-items:flex-start;gap:10px}
-    .mp-sh-hd b{font-size:18px;line-height:1.2;word-break:break-word}
-    .mp-sh-hd small{display:block;color:#93acc9;font-size:12px;margin-top:2px}
-    .mp-sh-x{margin-left:auto;width:32px;height:32px;border-radius:50%;border:0;background:rgba(255,255,255,.1);color:#eef4fc;font-size:16px;cursor:pointer;flex:none}
-    .mp-wx{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 8px;font-size:13px;color:#c7dbf2}
-    .mp-wx span{background:rgba(255,255,255,.07);padding:4px 9px;border-radius:10px}
-    .mp-alts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-    .mp-alts button{border:1px solid rgba(180,215,255,.24);background:rgba(255,255,255,.07);color:#dceaff;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}
-    .mp-row{display:flex;gap:6px;margin-top:10px}
-    .mp-row input{flex:1;min-width:0;height:40px;border-radius:12px;border:1px solid rgba(180,215,255,.25);background:rgba(255,255,255,.08);color:#fff;padding:0 12px;font:500 16px/1 inherit;outline:none}
-    .mp-row select{height:40px;border-radius:12px;border:1px solid rgba(180,215,255,.25);background:#101c31;color:#fff;padding:0 8px;font:500 13px/1 inherit}
-    .mp-row button,.mp-btn{height:40px;padding:0 14px;border-radius:12px;border:0;background:#1a73e8;color:#fff;font:700 14px/1 inherit;cursor:pointer;white-space:nowrap}
-    .mp-btn.sec{background:rgba(255,255,255,.11);color:#e6f0ff}
-    .mp-msg{margin-top:6px;font-size:12px;color:#8ee4c8;min-height:16px}
-    .mp-msg.err{color:#ff9494}
-    .mp-menu{position:absolute;right:10px;top:58px;z-index:7;background:rgba(10,18,32,.96);border:1px solid rgba(180,215,255,.24);border-radius:14px;padding:6px;display:none;min-width:140px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
-    .mp-menu.on{display:grid;gap:4px}
-    .mp-menu button{border:0;background:none;color:#eef4fc;padding:8px 12px;border-radius:10px;text-align:left;cursor:pointer;font:600 13px/1 inherit}
-    .mp-menu button.on{background:rgba(26,115,232,.35);color:#fff}
-  `;
+    .mp-lb{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:5px;padding:3px 5px;border:0;background:none;color:#fff;font:500 12.5px/1.2 -apple-system,Segoe UI,system-ui,sans-serif;text-shadow:0 0 2px #0b1320,0 0 3px #0b1320,0 1px 4px #0b1320;white-space:nowrap;pointer-events:auto;cursor:pointer}
+    .mp-lb:hover span{text-decoration:underline}
+    .mp-lb[data-r="0"]{font-size:14px;font-weight:650}
+    .mp-lb[data-k=country],.mp-lb[data-k=continent]{font-weight:650;letter-spacing:.04em}
+    .mp-lb[data-k=sea],.mp-lb[data-k=ocean],.mp-lb[data-k=water]{font-style:italic;color:#cfe6ff}
+    .mp-lb i{width:5px;height:5px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #0b1320;flex:none}
+    .mp-lb[data-src="signed"] i{background:#5fe3b4}
+    .mp-ctl.min{position:absolute;right:10px;bottom:12px;z-index:5;display:flex;flex-direction:column;gap:6px}
+    .mp-ctl.min button{width:36px;height:36px;border:0;border-radius:10px;background:var(--lt-surface,#fff);color:var(--lt-text,#1c1f24);box-shadow:0 1px 4px rgba(0,0,0,.3);font:600 18px/1 sans-serif;cursor:pointer}
+    ${full ? CHROME_CSS : ''}
+    `;
 
   container.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;margin:0;padding:0;';
   container.innerHTML = `<style>${STYLE}</style>
     <div class="mp">
       <div class="mp-gl" data-gl></div>
       <div class="mp-lbs" data-lbs></div>
-      ${embedded && !props.chrome ? '' : `
-      <div class="mp-top">
-        <div class="mp-srch">
-          <span class="ico" aria-hidden="true">⌕</span>
-          <input type="search" data-q autocomplete="off" placeholder="${esc(t('search', LT))}" aria-label="${esc(t('search', LT))}">
-          <div class="mp-res" data-res></div>
-        </div>
-        <button type="button" class="mp-chip" data-layer-btn><span>▤</span><b data-layer-txt>${esc(t('today', LT))}</b></button>
-      </div>
-      <div class="mp-menu" data-layer-menu></div>
-      `}
-      <div class="mp-ctl">
-        <button type="button" data-zin aria-label="Zoom in">+</button>
-        <button type="button" data-zout aria-label="Zoom out">−</button>
-        <button type="button" data-north aria-label="North">⌖</button>
-      </div>
-      <div class="mp-sh" data-sheet></div>
+      ${full ? CHROME_HTML(LT) : `<div class="mp-ctl min"><button type="button" data-zin aria-label="Zoom in">+</button><button type="button" data-zout aria-label="Zoom out">−</button></div>`}
     </div>`;
 
   const rootEl = container.querySelector('.mp');
@@ -260,8 +217,9 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
   const sheetEl = container.querySelector('[data-sheet]');
 
   let envRef = null;
-  const startLat = props.center && Number.isFinite(Number(props.center.lat)) ? Number(props.center.lat) : 22.3;
-  const startLng = props.center && Number.isFinite(Number(props.center.lng)) ? Number(props.center.lng) : 114.17;
+  const region = LT && LT.Place && LT.Place.guess ? LT.Place.guess() : { lat: 22.3, lng: 114.17 };
+  const startLat = props.center && Number.isFinite(Number(props.center.lat)) ? Number(props.center.lat) : region.lat;
+  const startLng = props.center && Number.isFinite(Number(props.center.lng)) ? Number(props.center.lng) : region.lng;
   const startDist = props.dist != null ? Number(props.dist) : zoomToDistM(props.zoom != null ? props.zoom : 3.2);
 
   let globe = null;
@@ -289,6 +247,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
   let destroyed = false;
   let hoverT = 0;
   let longPressTimer = 0;
+  let chrome = null, labelsOn = true, groundNames = false, lastFrameSig = '';
   let customMarkers = Array.isArray(props.markers) ? props.markers.slice() : (Array.isArray(props.pins) ? props.pins.slice() : []);
   let customLines = Array.isArray(props.lines) ? props.lines.slice() : (Array.isArray(props.route) ? [{ points: props.route }] : []);
   let customAreas = Array.isArray(props.areas) ? props.areas.slice() : [];
@@ -337,10 +296,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
       if (r.width <= 0 || r.height <= 0) return;
       rects.push([r.left - base.left - pad, r.top - base.top - pad, r.right - base.left + pad, r.bottom - base.top + pad]);
     };
-    addEl('.mp-srch');
-    addEl('[data-layer-btn]');
-    addEl('.mp-ctl');
-    if (sheetEl && sheetEl.classList.contains('on')) addEl('[data-sheet]');
+    for (const s of ['[data-bar]', '[data-chips]', '[data-res]', '[data-sheet]', '[data-rail]', '.mp-ctl']) addEl(s);
     obstacleRects = rects;
   }
 
@@ -354,7 +310,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     lastViewSig = sig;
     const layers = activeOverlays.length ? [activeLayer, ...activeOverlays] : null;
     const q = namesStore.queryNames({ bounds: b, zoom: z, layer: activeLayer, layers, lang, limit: MAX_DRAW_LABELS });
-    visibleLabels = q.items;
+    visibleLabels = !labelsOn ? [] : groundNames ? q.items.filter((x) => x.source === 'signed') : q.items; // a street picture brings its own names
 
     // Rebuild label DOM pool (<= 60 items); measure each uncached label ONCE (exact CJK/proportional width!)
     lbsEl.innerHTML = '';
@@ -367,14 +323,15 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
       btn.className = 'mp-lb';
       btn.dataset.r = String(it.rank);
       btn.dataset.src = it.source || 'seed';
+      btn.dataset.k = it.kind || '';
       btn.dataset.id = it.id;
       btn.dataset.lng = String(it.lng);
       btn.dataset.lat = String(it.lat);
-      btn.innerHTML = `<i>${KIND_ICON[it.kind] || '⌖'}</i><span>${esc(it.label)}</span>`;
+      btn.innerHTML = `${/country|continent|sea|ocean|water/.test(it.kind) ? '' : '<i></i>'}<span>${esc(it.label)}</span>`;
       btn.onclick = (ev) => {
         ev.stopPropagation();
         emit('select', { id: it.id, lat: it.lat, lng: it.lng, label: it.label, kind: it.kind, path: it.path });
-        if (!embedded || props.chrome) openSheet({ lat: it.lat, lng: it.lng, feature: it });
+        if (chrome) chrome.tap(it, it);
       };
       lbsEl.appendChild(btn);
       const ck = `${it.rank}|${it.label}`;
@@ -454,98 +411,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     }
   }
 
-  // ---- Standalone bottom sheet: inspect place, weather, signers, competing names, 1-line add/correct ----
-  async function openSheet({ lat, lng, feature = null }) {
-    if (!sheetEl) return;
-    sheetEl.classList.add('on');
-    const lang = currentLang(LT);
-    const rev = await service.reverse({ lat, lng, layer: activeLayer, lang }).catch(() => ({ lat, lng, elev: 0, isLand: false, weather: plainWeatherAt(envRef, { lng, lat }) }));
-    const det = feature ? await service.name({ id: feature.id, path: feature.path, layer: feature.layer || activeLayer }).catch(() => null) : null;
-    const title = feature ? (feature.label || pickName(feature.name, lang)) : (rev.isLand ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : t('ocean', LT));
-    const sub = `${lat.toFixed(4)}, ${lng.toFixed(4)} · ${rev.elev} m${feature ? ' · ' + t(feature.kind, LT) : ''}`;
-    const wx = rev.weather || {};
-    const wxIcon = WEATHER_ICON[wx.condition] || '☀';
-    const alts = (det && det.alternatives) || [];
-    const signCount = det && det.signers ? det.signers.length : 0;
-
-    const kinds = ['landmark', 'city', 'town', 'place', 'nature', 'water', 'road'];
-    const curKind = (feature && feature.kind) || 'landmark';
-    const curName = feature ? (pickName(feature.name, lang) || '') : '';
-
-    sheetEl.innerHTML = `
-      <div class="mp-sh-hd">
-        <div><b>${esc(title)}</b><small>${esc(sub)}</small></div>
-        <button type="button" class="mp-sh-x" data-sh-x aria-label="Close">✕</button>
-      </div>
-      <div class="mp-wx">
-        <span>${wxIcon} ${wx.tempC != null ? wx.tempC + '°C' : ''}</span>
-        <span>💧 ${wx.humidity != null ? wx.humidity + '%' : ''}</span>
-        <span>💨 ${wx.windKmh != null ? wx.windKmh + ' km/h' : ''}</span>
-        <span>${signCount ? esc(t('signedBy', LT)) + ' ' + signCount : esc(t('seed', LT))}</span>
-      </div>
-      ${alts.length ? `<div class="mp-alts"><small style="width:100%;color:#93acc9">${esc(t('other', LT))}</small>${alts.map((a, i) => `<button type="button" data-alt="${i}">${esc(pickName(a.record.name, lang))} (${a.votes})</button>`).join('')}</div>` : ''}
-      <form class="mp-row" data-suggest-form>
-        <input type="text" name="nm" maxlength="100" value="${esc(curName)}" placeholder="${esc(t('add', LT))}" aria-label="${esc(t('name', LT))}">
-        <select name="kd" aria-label="Kind">${kinds.map((k) => `<option value="${k}"${k === curKind ? ' selected' : ''}>${esc(t(k, LT))}</option>`).join('')}</select>
-        <button type="submit">${esc(t('save', LT))}</button>
-      </form>
-      ${det && det.path ? `<div class="mp-row" style="margin-top:8px"><button type="button" class="mp-btn sec" data-discuss style="flex:1">💬 ${esc(t('discuss', LT))}</button></div>` : ''}
-      <div class="mp-msg" data-sh-msg></div>
-    `;
-
-    sheetEl.querySelector('[data-sh-x]').onclick = () => { sheetEl.classList.remove('on'); updateObstacles(); positionLabels(); };
-    for (const b of sheetEl.querySelectorAll('[data-alt]')) {
-      b.onclick = () => {
-        const alt = alts[+b.dataset.alt];
-        if (!alt) return;
-        const inp = sheetEl.querySelector('input[name=nm]');
-        if (inp) inp.value = pickName(alt.record.name, lang);
-      };
-    }
-    const discBtn = sheetEl.querySelector('[data-discuss]');
-    if (discBtn && det && det.path) {
-      discBtn.onclick = () => {
-        // Open existing ConSense about screen for this exact place path (not rebuilt!)
-        if (kernel && typeof kernel.call === 'function') {
-          kernel.call('shell.open', [['hub', 'consense'], { cmd: 'about', arg: det.path }]).catch(() => {});
-        }
-      };
-    }
-    updateObstacles();
-    positionLabels();
-    const form = sheetEl.querySelector('[data-suggest-form]');
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const nm = form.elements.nm.value.trim();
-      const kd = form.elements.kd.value;
-      const msgEl = sheetEl.querySelector('[data-sh-msg]');
-      if (!nm) return;
-      try {
-        // Sign ONLY the reader's language so signing zh-tw never replaces what an English reader sees!
-        const res = await service.suggest({
-          id: feature ? feature.id : undefined,
-          kind: kd,
-          at: { lng, lat },
-          name: { [lang]: nm },
-          rank: feature ? feature.rank : (kd === 'city' ? 1 : kd === 'town' ? 2 : 3),
-          layer: activeLayer,
-        });
-        if (res && res.ok) {
-          msgEl.className = 'mp-msg';
-          msgEl.textContent = t('done', LT) + ' · ' + nm;
-          const head = sheetEl.querySelector('.mp-sh-hd b');
-          if (head) head.textContent = nm;
-          refreshLabels(true);
-        } else {
-          msgEl.className = 'mp-msg err';
-          msgEl.textContent = (res && res.why) || 'Cancelled';
-        }
-      } catch (err) {
-        msgEl.className = 'mp-msg err';
-        msgEl.textContent = String((err && err.message) || err);
-      }
-    };
-  }
+  const openSheet = (o) => { if (chrome) chrome.place(o); };
 
   // ---- Wire mapHands (principal's one set of hands, unchanged!) ----
   const hands = mapHands(glEl, rig, {
@@ -559,13 +425,14 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
         const m = picked.marker;
         emit('select', { id: m.id, lat: m.lat, lng: m.lng, label: m.label || '' });
         emit('press', { lat: m.lat, lng: m.lng, alt: picked.alt, x, y, feature: m });
+        if (chrome) chrome.tap(picked, null, m);
         return;
       }
       const near = namesStore.nearest(picked.lng, picked.lat, { layer: activeLayer, maxKm: Math.max(1, rig.dist / 80000) });
       const feat = near && near.distM < Math.max(500, rig.dist * 0.03) ? near : null;
       emit('pick', { lat: picked.lat, lng: picked.lng, alt: picked.alt });
       emit('press', { lat: picked.lat, lng: picked.lng, alt: picked.alt, x, y, feature: feat });
-      if (!embedded || props.chrome) openSheet({ lat: picked.lat, lng: picked.lng, feature: feat });
+      if (chrome) chrome.tap(picked, feat);
     },
   });
 
@@ -592,67 +459,26 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
   glEl.addEventListener('pointerup', cancelLP);
   glEl.addEventListener('pointercancel', cancelLP);
 
-  // ---- Search & Layer switcher (standalone chrome) ----
-  const qInput = container.querySelector('[data-q]');
-  const resBox = container.querySelector('[data-res]');
-  if (qInput && resBox) {
-    let qt = 0;
-    const paintRes = () => {
-      const q = qInput.value.trim();
-      if (!q) { resBox.classList.remove('on'); resBox.innerHTML = ''; return; }
-      const hits = service.geocode({ q, layer: activeLayer, limit: 8 });
-      if (!hits.length) { resBox.classList.remove('on'); return; }
-      resBox.innerHTML = hits.map((h, i) => `<button type="button" data-hi="${i}"><span>${KIND_ICON[h.kind] || '⌖'}</span><b>${esc(h.label)}</b><small>${h.lat.toFixed(2)}, ${h.lng.toFixed(2)}</small></button>`).join('');
-      resBox.classList.add('on');
-      for (const b of resBox.querySelectorAll('[data-hi]')) {
-        b.onclick = () => {
-          const h = hits[+b.dataset.hi];
-          resBox.classList.remove('on');
-          qInput.value = h.label;
-          const dist = h.rank <= 0 ? 4e6 : h.rank === 1 ? 1.2e6 : h.rank === 2 ? 2.5e5 : 3e4;
-          rig.flyTo({ lng: h.lng, lat: h.lat, dist });
-          namesStore.prefetchFor(h.lng, h.lat, dist);
-          openSheet({ lat: h.lat, lng: h.lng, feature: h });
-        };
-      }
-    };
-    qInput.addEventListener('input', () => { clearTimeout(qt); qt = setTimeout(paintRes, 80); });
-    qInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        paintRes();
-        const first = resBox.querySelector('[data-hi]');
-        if (first) first.click();
-      } else if (e.key === 'Escape') { resBox.classList.remove('on'); }
+  let small = null;
+  if (!full) sameGround({ kernel, THREE, globe, root: rootEl, touch: () => { lastFrameSig = ''; }, names: (street) => { groundNames = street; refreshLabels(true); } }).then((g) => { if (destroyed && g) g.destroy(); else small = g; }).catch((e) => console.warn('[map] ground', e));
+  const fitTo = (pts) => handleFit({ points: pts.length > 400 ? pts.filter((_, i) => i % Math.ceil(pts.length / 400) === 0) : pts });
+  if (full) {
+    service.geocodeNow = (p) => namesStore.geocode(p, { lang: currentLang(LT) });
+    chrome = createChrome({
+      kernel, root: rootEl, LT, THREE, rig, globe, service, namesStore,
+      view: { touch: () => { lastFrameSig = ''; }, obstacles: () => { updateObstacles(); positionLabels(); }, layer: () => activeLayer, bounds: currentBounds, fit: fitTo, relabel: () => refreshLabels(true) },
+      draw(pins, lines, areas) { globe.setMarkers([...customMarkers, ...pins]); globe.setLines([...customLines, ...lines]); globe.setAreas([...customAreas, ...areas]); positionLabels(); },
+      onLayer(id) { activeLayer = id; refreshLabels(true); },
+      labels(on, street) { labelsOn = on; if (street != null) groundNames = street; refreshLabels(true); },
     });
-  }
-
-  const layerBtn = container.querySelector('[data-layer-btn]');
-  const layerMenu = container.querySelector('[data-layer-menu]');
-  const layerTxt = container.querySelector('[data-layer-txt]');
-  if (layerBtn && layerMenu) {
-    layerBtn.onclick = () => {
-      const list = namesStore.listLayers();
-      layerMenu.innerHTML = list.map((l) => `<button type="button" data-ly="${esc(l)}" class="${l === activeLayer ? 'on' : ''}">${esc(l === DEFAULT_LAYER ? t('today', LT) : l)}</button>`).join('');
-      layerMenu.classList.toggle('on');
-      for (const b of layerMenu.querySelectorAll('[data-ly]')) {
-        b.onclick = () => {
-          activeLayer = b.dataset.ly;
-          if (layerTxt) layerTxt.textContent = activeLayer === DEFAULT_LAYER ? t('today', LT) : activeLayer;
-          layerMenu.classList.remove('on');
-          refreshLabels(true);
-        };
-      }
-    };
   }
 
   // ---- Zoom / North buttons ----
   container.querySelector('[data-zin]').onclick = () => { rig.zoom(0.5); };
   container.querySelector('[data-zout]').onclick = () => { rig.zoom(2.0); };
-  container.querySelector('[data-north]').onclick = () => { rig.flyTo({ lng: rig.lng, lat: rig.lat, dist: rig.dist, az: 0, pol: 0.25, ms: 350 }); };
+  if (full) container.querySelector('[data-north]').onclick = () => { rig.flyTo({ lng: rig.lng, lat: rig.lat, dist: rig.dist, az: 0, pol: 0.25, ms: 350 }); };
 
   // ---- Main animation loop (ZERO ledger reads per frame!) ----
-  let lastFrameSig = '';
   function tick(now) {
     if (destroyed) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - prevT) / 1000));
@@ -664,6 +490,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
       lastFrameSig = fsig;
       globe.setCamera(rig);
       positionLabels();
+      if (chrome) chrome.frame();
       if (moving) {
         if (!wasMoving) emit('view', viewPayload('change'));
         wasMoving = true;
@@ -699,8 +526,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     if (raw) setActiveLang(raw);
     const lang = currentLang(LT);
     if (typeof ensureLang === 'function') await ensureLang(lang).catch(() => {});
-    if (qInput) { qInput.placeholder = t('search', LT); qInput.setAttribute('aria-label', t('search', LT)); }
-    if (layerTxt && activeLayer === DEFAULT_LAYER) layerTxt.textContent = t('today', LT);
+    if (chrome) chrome.relang();
     updateObstacles();
     refreshLabels(true);
   };
@@ -768,7 +594,6 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
           if (ov && ov.id && ov.root) { await namesStore.addLayer(ov.id, ov.root).catch(() => {}); activeOverlays.push(ov.id); }
         }
       }
-      if (layerTxt) layerTxt.textContent = activeLayer === DEFAULT_LAYER ? t('today', LT) : activeLayer;
       refreshLabels(true);
     });
     vh.on('setPins', (d) => {
@@ -818,10 +643,18 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
 
   const uiApi = {
     rig, globe, hands, service, namesStore,
-    refreshLabels, openSheet, applyLangChange,
+    refreshLabels, openSheet, applyLangChange, chrome,
+    /** For programs and agents: go somewhere, put things on the map, choose the ground. Says what it shows now. */
+    async show(p = {}) {
+      if (Number.isFinite(p.lat) && Number.isFinite(p.lng)) rig.flyTo({ lng: p.lng, lat: p.lat, dist: p.dist || (p.zoom != null ? zoomToDistM(p.zoom) : rig.dist), az: p.az, pol: p.pol, ms: p.ms });
+      if (Array.isArray(p.markers)) customMarkers = p.markers.slice(0, 500); if (Array.isArray(p.lines)) customLines = p.lines.slice(0, 200); if (Array.isArray(p.areas)) customAreas = p.areas.slice(0, 100);
+      if (chrome) { chrome.paint(); if (p.ground) await chrome.base(String(p.ground)); if (Array.isArray(p.from) || p.to) chrome.ways(p.from || null, p.to || null, p.by); } else { globe.setMarkers(customMarkers); globe.setLines(customLines); globe.setAreas(customAreas); }
+      if (Array.isArray(p.fit)) fitTo(p.fit);
+      return Object.assign(viewPayload('now'), chrome ? chrome.state() : {});
+    },
     setChromeVisible(on) {
       const disp = on ? '' : 'none';
-      for (const sel of ['.mp-top', '.mp-ctl', '[data-lbs]', '[data-sheet]']) {
+      for (const sel of ['.mc', '.mr.top', '.mp-ctl', '.m-ft', '[data-lbs]']) {
         const el = container.querySelector(sel);
         if (el) el.style.display = disp;
       }
@@ -834,6 +667,8 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
       for (const fn of offLangs) { try { fn(); } catch {} }
       if (ro) ro.disconnect();
       hands.destroy();
+      if (chrome) chrome.destroy();
+      if (small) small.destroy();
       globe.destroy();
     },
   };

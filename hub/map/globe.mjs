@@ -44,6 +44,17 @@ export function createGlobe(THREE, opts = {}) {
   let envRef = opts.env || null;
   let curRig = null;
   let fixedSunLocked = false;
+  let ground = null;        // pictures laid on the terrain (ground.mjs)
+  /** The planet, then the pictures on it with a depth of their own; what people put on the map is drawn with the last one. */
+  function finish() {
+    const on = !!(ground && ground.on), home = on ? ground.scene : engine.scene;
+    if (markerGroup && markerGroup.parent !== home) home.add(areaGroup, lineGroup, markerGroup, placedGroup, userGroup);
+    engine.render();
+    if (!on) return;
+    ground.frame(engine.camera, engine.camECEF, height);
+    const r = engine.renderer, was = r.autoClear;
+    r.autoClear = false; r.clearDepth(); r.render(ground.scene, engine.camera); r.autoClear = was;
+  }
   let unsubUpdate = null;
 
   let markerGroup = null, lineGroup = null, areaGroup = null;
@@ -93,6 +104,7 @@ export function createGlobe(THREE, opts = {}) {
     }
   }
 
+  const rimMat = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, depthWrite: false });
   function rebuildMarkers() {
     markerEntries = [];
     if (!markerGroup) return;
@@ -104,8 +116,9 @@ export function createGlobe(THREE, opts = {}) {
       const lift = m.alt != null ? Number(m.alt) : 0;
       const origin = lngLatAltToECEF(lng, lat, elevationAt(lng, lat) + lift);
       const col = new THREE.Color(m.colour || m.color || '#ff6b4a');
-      const mat = new THREE.MeshBasicMaterial({ color: col, depthTest: true, depthWrite: false });
-      const mesh = new THREE.Mesh(geo.clone(), mat);
+      const mat = new THREE.MeshBasicMaterial({ color: col, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(geo.clone(), mat), rim = new THREE.Mesh(mesh.geometry, rimMat);
+      rim.scale.setScalar(1.35); rim.renderOrder = 9; rim.frustumCulled = false; mesh.add(rim);
       mesh.frustumCulled = false;
       mesh.renderOrder = 10;
       mesh.userData.marker = m;
@@ -114,6 +127,39 @@ export function createGlobe(THREE, opts = {}) {
     }
     geo.dispose();
     syncOverlaysRTC();
+  }
+
+  /** A way as a strip of constant width on the screen (WebGL lines are one pixel thin). */
+  function strip(rel, colour, px) {
+    const n = rel.length / 3 - 1, a = new Float32Array(n * 12), b = new Float32Array(n * 12), s = new Float32Array(n * 8), idx = [];
+    for (let i = 0, k = 0; i < n; i++) {
+      for (let c = 0; c < 4; c++, k++) { for (let j = 0; j < 3; j++) { a[k * 3 + j] = rel[i * 3 + j]; b[k * 3 + j] = rel[i * 3 + 3 + j]; } s[k * 2] = c & 1 ? 1 : -1; s[k * 2 + 1] = c >> 1; }
+      idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); g.setAttribute('to', new THREE.BufferAttribute(b, 3)); g.setAttribute('s', new THREE.BufferAttribute(s, 2)); g.setIndex(idx);
+    const m = new THREE.ShaderMaterial({
+      transparent: true, side: THREE.DoubleSide, depthWrite: false, uniforms: { c: { value: new THREE.Color(colour) }, px: { value: px }, v: { value: new THREE.Vector2(width, height) } },
+      vertexShader: `#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute vec3 to; attribute vec2 s; uniform vec2 v; uniform float px; varying float e; void main(){ vec4 a=projectionMatrix*modelViewMatrix*vec4(position,1.), b=projectionMatrix*modelViewMatrix*vec4(to,1.); const float n=.3; if(a.w<n&&b.w<n){gl_Position=vec4(2.,2.,2.,1.);return;} if(a.w<n)a=mix(a,b,(n-a.w)/(b.w-a.w)); else if(b.w<n)b=mix(b,a,(n-b.w)/(a.w-b.w)); vec2 d=(b.xy/b.w-a.xy/a.w)*v; d=length(d)<1e-4?vec2(1.,0.):normalize(d); vec4 p=s.y<.5?a:b; vec2 o=(vec2(-d.y,d.x)*s.x+d*(s.y*2.-1.)*.6)*(px+1.5); p.xy+=o/v*p.w; e=s.x; gl_Position=p;
+#include <logdepthbuf_vertex>
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+vFragDepth*=.996;
+#endif
+#ifdef USE_LOGDEPTHBUF
+vFragDepth*=.996;
+#endif
+}`,
+      fragmentShader: `#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 c; uniform float px; varying float e;
+void main(){
+#include <logdepthbuf_fragment>
+float w=abs(e)*(px+1.5); gl_FragColor=vec4(mix(c,vec3(1.),smoothstep(px*.68,px*.78,w)),1.-smoothstep(px,px+1.5,w)); 
+#include <colorspace_fragment>
+}`,
+    });
+    return Object.assign(new THREE.Mesh(g, m), { onBeforeRender() { m.uniforms.v.value.set(width, height); } });
   }
 
   function rebuildLines() {
@@ -138,14 +184,7 @@ export function createGlobe(THREE, opts = {}) {
         rel[i * 3 + 1] = ecefs[i][1] - anchor[1];
         rel[i * 3 + 2] = ecefs[i][2] - anchor[2];
       }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(rel, 3));
-      const mat = new THREE.LineBasicMaterial({
-        color: new THREE.Color(ln.colour || ln.color || '#61c2ff'),
-        transparent: true,
-        opacity: 0.92,
-      });
-      const obj = new THREE.Line(geo, mat);
+      const obj = strip(rel, ln.colour || ln.color || '#1a73e8', Number(ln.width) || 5);
       obj.frustumCulled = false;
       obj.renderOrder = 8;
       lineGroup.add(obj);
@@ -177,14 +216,7 @@ export function createGlobe(THREE, opts = {}) {
         rel[i * 3 + 1] = ecefs[i][1] - anchor[1];
         rel[i * 3 + 2] = ecefs[i][2] - anchor[2];
       }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(rel, 3));
-      const mat = new THREE.LineBasicMaterial({
-        color: new THREE.Color(ar.colour || ar.color || '#ffd166'),
-        transparent: true,
-        opacity: 0.95,
-      });
-      const obj = new THREE.Line(geo, mat);
+      const obj = strip(rel, ar.colour || ar.color || '#ffd166', 3.5);
       obj.frustumCulled = false;
       obj.renderOrder = 9;
       areaGroup.add(obj);
@@ -318,7 +350,7 @@ export function createGlobe(THREE, opts = {}) {
       predictECEF: camOpts.predictECEF !== undefined ? camOpts.predictECEF : predictFlyECEF(rig),
     });
     syncOverlaysRTC();
-    engine.render();
+    finish();
   }
 
   function setCameraECEF(posECEF, targetECEF, upVec, camOpts = {}) {
@@ -330,13 +362,13 @@ export function createGlobe(THREE, opts = {}) {
       timeSec: camOpts.timeSec ?? 0,
     });
     syncOverlaysRTC();
-    engine.render();
+    finish();
   }
 
   function render() {
     if (!engine || destroyed) return;
     syncOverlaysRTC();
-    engine.render();
+    finish();
   }
 
   function project(lng, lat, altM = null) {
@@ -447,7 +479,7 @@ export function createGlobe(THREE, opts = {}) {
   }
 
   function needsRender() {
-    return !!(engine && engine.needsRender());
+    return !!(engine && (engine.needsRender() || (ground && ground.dirty)));
   }
 
   function destroy() {
@@ -469,6 +501,7 @@ export function createGlobe(THREE, opts = {}) {
     mount, setCamera, setCameraECEF, setSunDir, project, pick,
     setMarkers, setLines, setAreas, resize, destroy,
     setEnv, render, addObject, removeObject, posVec3, place, elevationAt, needsRender,
+    get ground() { return ground; }, set ground(g) { ground = g; },
     get engine() { return engine; },
     get ready() { return engine ? engine.ready : Promise.resolve(false); },
     get hydrated() { return engine ? engine.hydrated : Promise.resolve(false); },

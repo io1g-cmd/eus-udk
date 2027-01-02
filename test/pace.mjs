@@ -57,7 +57,14 @@ const has = async (k, p) => (await k.ledger.at(p)).length > 0;
   const g = Place.geo({ lat: 1, lng: 2, alt: -40.26, space: "m".repeat(50) });
   ok(g.alt === -40.3 && g.space.length === 32, "alt to 0.1 m, space to 32 chars");
   ok(Place.geo({ lat: 1, lng: 2, alt: 0 }).alt === 0 && !("alt" in Place.geo({ lat: 1, lng: 2, alt: null })) && !("alt" in Place.geo({ lat: 1, lng: 2, alt: "up" })), "alt only when finite");
-  ok(Place.distKm(HK, { ...HK, space: "mars" }) === null && Place.distKm(HK, { ...HK, space: "earth" }) === 0, "spaces are isolated, earth is the default");
+  ok(Place.distKm(HK, { ...HK, space: "nowhere" }) === null && Place.distKm(HK, { ...HK, space: "earth" }) === 0, "a frame that lies nowhere known is no distance, earth is the default");
+  const up = Place.distKm(HK, { lat: 22.28, lng: 114.16, alt: 0, space: "moon" }); ok(up > 3.7e5 && up < 4e5 && Place.distKm(HK, { ...HK, space: "mars" }) > 1e8, "the Moon is far, Mars farther");
+  Place.frame("hab", { in: "mars", at: { lat: 4, lng: 137, alt: 10 } }); const bed = { x: 0, y: .002, z: 0, space: "hab" }, door = { x: .03, y: 0, z: .04, space: "hab" };
+  ok(Math.abs(Place.distKm({ ...bed, y: 0 }, door) - .05) < 1e-9 && Place.distKm(bed, { lat: 4, lng: 137, space: "mars" }) < 1 && Place.distKm(bed, HK) > 1e8, "a house on Mars measures its rooms in metres, its town in km, and Earth from afar");
+  let bad = 0; for (const f of [() => Place.frame("earth", { in: "", at: [0, 0, 0] }), () => Place.frame("hab", { in: "hab" })]) try { f(); } catch { bad++; } ok(bad === 2, "nobody moves the Earth, and nothing lies in itself");
+  const g1 = Place.guess({ tz: "Asia/Hong_Kong" }), g2 = Place.guess({ tz: "Asia/Calcutta" }), g3 = Place.guess({ tz: "UTC", offset: 540, langs: ["ja-JP"] }), g4 = Place.guess({ tz: "UTC", offset: -300, langs: ["en"] });
+  ok(Place.km(g1, HK) < 80 && g2.label === "Kolkata" && g3.label === "Tokyo" && Math.abs(g4.lng + 75) < 1, "a region from the clock, then language, then the sun");
+  const r = Place.rough(g1); ok(r.lat % 5 === 0 && r.lng % 5 === 0 && !r.label, "what others hear is a cell of five degrees without a name");
   ok(Math.abs(Place.distKm({ ...HK, alt: 500 }, { ...HK, alt: -500 }) - 1) < 1e-9, "tower over a mine is 1 km");
   ok(Place.distKm(HK, ANTI) === Place.km(HK, ANTI) && Place.km(HK, { ...HK, alt: 9000 }) === 0, "km stays flat");
 }
@@ -69,10 +76,19 @@ const K = await node();
   ok(w[0] === 1 && w[1] === 1 && w.every((v, i) => !i || v <= w[i - 1]) && w[2] < 1 && w[4] < 0.3, "falls outward from near");
   ok(Math.abs(w[7] - 0.03) < 1e-6 && w[7] > 0, "antipode keeps the floor");
   const p = K.port.pace;
+  {
+    const F = await node(), q = F.port.pace; await Place.home(F, { at: HK }); await q.settle();
+    ok(q.weight(X) === 0.5 && q.tell().accKm === 600, "from the first second I have a region; who says nothing is neutral");
+    q.hear(X, { lat: 25, lng: 115 }); q.hear(Y, { lat: 50, lng: -5 }); q.hear(Z, { lat: 0, lng: 0, alt: 0, space: "moon" });
+    ok(q.weight(X) === 1 && q.weight(Y) < .2 && q.weight(Z) < .04 && q.weight(Y) > q.weight(Z), "same region at once, across the world later, the Moon last: " + [X, Y, Z].map((v) => q.weight(v).toFixed(3)));
+    q.set({ focus: [Z] }, "app"); ok(q.weight(Z) === 1, "but whoever I look at comes first, wherever he is"); q.set({ clear: true }, "app");
+    await Place.home(F, { off: true }); ok(!q.tell() && q.weight(Y) === 0.5, "turned off: nothing told, everyone equal again");
+    await Place.home(F, { off: false, share: false }); ok(!q.tell(), "or used and not told");
+  }
   ok(p.weight(X) === 0.5, "nothing known is neutral");
   p.setSelf("earth", HK);
   p.set({ peers: [{ pub: X, at: ANTI }, { pub: Y, at: { lat: 22.3, lng: 114.2 } }] }, "app");
-  p.set({ space: "mars", peers: [{ pub: Z, at: HK }] }, "app");
+  p.set({ space: "elsewhere", peers: [{ pub: Z, at: HK }] }, "app");
   ok(p.weight(Y) === 1 && p.weight(X) < 0.04, "near 1, antipode at the floor");
   ok(p.weight(Z) === 0.5, "a peer in another space is not measured from earth");
   p.set(Place.scope({ at: ANTI, km: 50 }), "map");

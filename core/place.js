@@ -13,6 +13,86 @@
     "這裡", "这里", "我的位置", "目前位置", "地圖上", "地图上", "附近", "我的範圍", "我的范围"]);
   const STYLE_ID = "lt-place-style";
 
+  // Space is the ground everything lies in, and it has no edge. A place is a position in a frame; a frame lies in
+  // another, or in space. Earth stands at the centre only because we start there. Kilometres, mean distances: enough
+  // to tell near from far. A game or a station names its own frame; one that lies nowhere known is no distance at all.
+  const FRAMES = {
+    space: { in: "", at: [0, 0, 0] },
+    earth: { in: "space", at: [0, 0, 0], r: 6371 }, moon: { in: "space", at: [384400, 0, 0], r: 1737.4 },
+    sun: { in: "space", at: [149.6e6, 0, 0], r: 695700 }, mars: { in: "space", at: [225e6, 0, 0], r: 3389.5 },
+    iss: { in: "earth", at: { lat: 0, lng: 0, alt: 420000 } },
+  };
+  /** Read a frame, or name one: frame("hab", { in: "mars", at: {lat,lng,alt} | [x,y,z] km, r? km }). */
+  function frame(id0, def) {
+    const id = String(id0 || "earth").slice(0, 32);
+    if (!def) return FRAMES[id] || null;
+    if (!/^[a-z][\w.:/-]{0,31}$/i.test(id) || (FRAMES[id] && !FRAMES[id].own)) throw new Error("frame name taken or not allowed: " + id);
+    const up = def.in ? String(def.in) : "";
+    for (let p = up, n = 0; p; p = (FRAMES[p] || {}).in) if (p === id || ++n > 16) throw new Error("a frame cannot lie in itself");
+    const at = Array.isArray(def.at) ? def.at.slice(0, 3).map(Number) : geo(def.at) || [0, 0, 0];
+    if (Array.isArray(at) && (at.length < 3 || !at.every(Number.isFinite))) throw new Error("frame needs at: [x, y, z] km or {lat, lng, alt}");
+    FRAMES[id] = { in: up, at, own: true };
+    if (Number(def.r) > 0) FRAMES[id].r = Number(def.r);
+    return FRAMES[id];
+  }
+  /** A place as [x, y, z] km from the frame that holds all its frames, with that frame's name. */
+  function inSpace(p) {
+    let id = p.space || "earth", v = p, out = [0, 0, 0];
+    for (let n = 0; n < 16; n++) {
+      const f = FRAMES[id];
+      if (!f) return { root: id, at: null };
+      if (Array.isArray(v)) out = [out[0] + v[0], out[1] + v[1], out[2] + v[2]];
+      else if (v.x != null) out = [out[0] + v.x, out[1] + v.y, out[2] + v.z];
+      else { const k = Math.PI / 180, r = (f.r || 0) + (Number(v.alt) || 0) / 1000, c = Math.cos(v.lat * k) * r; out = [out[0] + c * Math.cos(v.lng * k), out[1] + Math.sin(v.lat * k) * r, out[2] - c * Math.sin(v.lng * k)]; }
+      if (!f.in) return { root: id, at: out };
+      v = f.at; id = f.in;
+    }
+    return { root: id, at: null };
+  }
+
+  // Where I am, without asking: the clock's zone names a city, and language settles it when the clock names none.
+  // (IANA tz database, public domain: zone, country, whole degrees.)
+  const ZONES = "Europe/AndorraAD43,2 TiraneAL41,20 ViennaAT48,16 MariehamnAX60,20 SarajevoBA44,18 BrusselsBE51,4 SofiaBG43,23 MinskBY54,28 ZurichCH47,9 PragueCZ50,14 BerlinDE53,13 BusingenDE48,9 CopenhagenDK56,13 TallinnEE59,25 MadridES40,-4 HelsinkiFI60,25 ParisFR49,2 LondonGB52,0 GuernseyGG49,-3 GibraltarGI36,-5 AthensGR38,24 ZagrebHR46,16 BudapestHU48,19 DublinIE53,-6 Isle_of_ManIM54,-4 RomeIT42,12 JerseyJE49,-2 VaduzLI47,10 VilniusLT55,25 LuxembourgLU50,6 RigaLV57,24 MonacoMC44,7 ChisinauMD47,29 PodgoricaME42,19 SkopjeMK42,21 MaltaMT36,15 AmsterdamNL52,5 OsloNO60,11 WarsawPL52,21 LisbonPT39,-9 BucharestRO44,26 BelgradeRS45,21 KaliningradRU55,21 MoscowRU56,38 SimferopolUA45,34 KirovRU59,50 VolgogradRU49,44 AstrakhanRU46,48 SaratovRU52,46 UlyanovskRU54,48 SamaraRU53,50 StockholmSE59,18 LjubljanaSI46,15 BratislavaSK48,17 San_MarinoSM44,12 IstanbulTR41,29 KyivUA50,31 VaticanVA42,12|Asia/DubaiAE25,55 KabulAF35,69 YerevanAM40,45 BakuAZ40,50 DhakaBD24,90 BahrainBH26,51 BruneiBN5,115 ThimphuBT27,90 ShanghaiCN31,121 UrumqiCN44,88 NicosiaCY35,33 FamagustaCY35,34 TbilisiGE42,45 Hong_KongHK22,114 JakartaID-6,107 PontianakID0,109 MakassarID-5,119 JayapuraID-3,141 JerusalemIL32,35 KolkataIN23,88 BaghdadIQ33,44 TehranIR36,51 AmmanJO32,36 TokyoJP36,140 BishkekKG43,75 Phnom_PenhKH12,105 PyongyangKP39,126 SeoulKR38,127 KuwaitKW29,48 AlmatyKZ43,77 QyzylordaKZ45,65 QostanayKZ53,64 AqtobeKZ50,57 AqtauKZ45,50 AtyrauKZ47,52 OralKZ51,51 VientianeLA18,103 BeirutLB34,36 ColomboLK7,80 YangonMM17,96 UlaanbaatarMN48,107 HovdMN48,92 MacauMO22,114 Kuala_LumpurMY3,102 KuchingMY2,110 KathmanduNP28,85 MuscatOM24,59 ManilaPH15,121 KarachiPK25,67 GazaPS32,34 HebronPS32,35 QatarQA25,52 YekaterinburgRU57,61 OmskRU55,73 NovosibirskRU55,83 BarnaulRU53,84 TomskRU57,85 NovokuznetskRU54,87 KrasnoyarskRU56,93 IrkutskRU52,104 ChitaRU52,113 YakutskRU62,130 KhandygaRU63,136 VladivostokRU43,132 Ust-NeraRU65,143 MagadanRU60,151 SakhalinRU47,143 SrednekolymskRU67,154 KamchatkaRU53,159 AnadyrRU65,177 RiyadhSA25,47 SingaporeSG1,104 DamascusSY34,36 BangkokTH14,101 DushanbeTJ39,69 DiliTL-9,126 AshgabatTM38,58 TaipeiTW25,122 SamarkandUZ40,67 TashkentUZ41,69 Ho_Chi_MinhVN11,107 AdenYE13,45|America/AntiguaAG17,-62 AnguillaAI18,-63 Argentina/Buenos_AiresAR-35,-58 Argentina/CordobaAR-31,-64 Argentina/SaltaAR-25,-65 Argentina/JujuyAR-24,-65 Argentina/TucumanAR-27,-65 Argentina/CatamarcaAR-28,-66 Argentina/La_RiojaAR-29,-67 Argentina/San_JuanAR-32,-69 Argentina/MendozaAR-33,-69 Argentina/San_LuisAR-33,-66 Argentina/Rio_GallegosAR-52,-69 Argentina/UshuaiaAR-55,-68 ArubaAW13,-70 BarbadosBB13,-60 St_BarthelemyBL18,-63 La_PazBO-16,-68 KralendijkBQ12,-68 NoronhaBR-4,-32 BelemBR-1,-48 FortalezaBR-4,-38 RecifeBR-8,-35 AraguainaBR-7,-48 MaceioBR-10,-36 BahiaBR-13,-39 Sao_PauloBR-24,-47 Campo_GrandeBR-20,-55 CuiabaBR-16,-56 SantaremBR-2,-55 Porto_VelhoBR-9,-64 Boa_VistaBR3,-61 ManausBR-3,-60 EirunepeBR-7,-70 Rio_BrancoBR-10,-68 NassauBS25,-77 BelizeBZ18,-88 St_JohnsCA48,-53 HalifaxCA45,-64 Glace_BayCA46,-60 MonctonCA46,-65 Goose_BayCA53,-60 Blanc-SablonCA51,-57 TorontoCA44,-79 IqaluitCA64,-68 AtikokanCA49,-92 WinnipegCA50,-97 ResoluteCA75,-95 Rankin_InletCA63,-92 ReginaCA50,-105 Swift_CurrentCA50,-108 EdmontonCA54,-113 Cambridge_BayCA69,-105 InuvikCA68,-134 VancouverCA49,-123 CrestonCA49,-117 Dawson_CreekCA56,-120 Fort_NelsonCA59,-123 WhitehorseCA61,-135 DawsonCA64,-139 SantiagoCL-33,-71 CoyhaiqueCL-46,-72 Punta_ArenasCL-53,-71 BogotaCO5,-74 Costa_RicaCR10,-84 HavanaCU23,-82 CuracaoCW12,-69 DominicaDM15,-61 Santo_DomingoDO18,-70 GuayaquilEC-2,-80 GrenadaGD12,-62 CayenneGF5,-52 NuukGL64,-52 DanmarkshavnGL77,-19 ScoresbysundGL70,-22 ThuleGL77,-69 GuadeloupeGP16,-62 GuatemalaGT15,-91 GuyanaGY7,-58 TegucigalpaHN14,-87 Port-au-PrinceHT19,-72 JamaicaJM18,-77 St_KittsKN17,-63 CaymanKY19,-81 St_LuciaLC14,-61 MarigotMF18,-63 MartiniqueMQ15,-61 MontserratMS17,-62 Mexico_CityMX19,-99 CancunMX21,-87 MeridaMX21,-90 MonterreyMX26,-100 MatamorosMX26,-97 ChihuahuaMX29,-106 Ciudad_JuarezMX32,-106 OjinagaMX30,-104 MazatlanMX23,-106 Bahia_BanderasMX21,-105 HermosilloMX29,-111 TijuanaMX33,-117 ManaguaNI12,-86 PanamaPA9,-80 LimaPE-12,-77 MiquelonPM47,-56 Puerto_RicoPR18,-66 AsuncionPY-25,-58 ParamariboSR6,-55 El_SalvadorSV14,-89 Lower_PrincesSX18,-63 Grand_TurkTC21,-71 Port_of_SpainTT11,-62 New_YorkUS41,-74 DetroitUS42,-83 Kentucky/LouisvilleUS38,-86 Kentucky/MonticelloUS37,-85 Indiana/IndianapolisUS40,-86 Indiana/VincennesUS39,-88 Indiana/WinamacUS41,-87 Indiana/MarengoUS38,-86 Indiana/PetersburgUS38,-87 Indiana/VevayUS39,-85 ChicagoUS42,-88 Indiana/Tell_CityUS38,-87 Indiana/KnoxUS41,-87 MenomineeUS45,-88 North_Dakota/CenterUS47,-101 North_Dakota/New_SalemUS47,-101 North_Dakota/BeulahUS47,-102 DenverUS40,-105 BoiseUS44,-116 PhoenixUS33,-112 Los_AngelesUS34,-118 AnchorageUS61,-150 JuneauUS58,-134 SitkaUS57,-135 MetlakatlaUS55,-132 YakutatUS60,-140 NomeUS65,-165 AdakUS52,-177 MontevideoUY-35,-56 St_VincentVC13,-61 CaracasVE11,-67 TortolaVG18,-65 St_ThomasVI18,-65|Africa/LuandaAO-9,13 OuagadougouBF12,-2 BujumburaBI-3,29 Porto-NovoBJ6,3 GaboroneBW-25,26 KinshasaCD-4,15 LubumbashiCD-12,27 BanguiCF4,19 BrazzavilleCG-4,15 AbidjanCI5,-4 DoualaCM4,10 DjiboutiDJ12,43 AlgiersDZ37,3 CairoEG30,31 El_AaiunEH27,-13 AsmaraER15,39 CeutaES36,-5 Addis_AbabaET9,39 LibrevilleGA0,9 AccraGH6,0 BanjulGM13,-17 ConakryGN10,-14 MalaboGQ4,9 BissauGW12,-16 NairobiKE-1,37 MonroviaLR6,-11 MaseruLS-29,28 TripoliLY33,13 CasablancaMA34,-8 BamakoML13,-8 NouakchottMR18,-16 BlantyreMW-16,35 MaputoMZ-26,33 WindhoekNA-23,17 NiameyNE14,2 LagosNG6,3 KigaliRW-2,30 KhartoumSD16,33 FreetownSL9,-13 DakarSN15,-17 MogadishuSO2,45 JubaSS5,32 Sao_TomeST0,7 MbabaneSZ-26,31 NdjamenaTD12,15 LomeTG6,1 TunisTN37,10 Dar_es_SalaamTZ-7,39 KampalaUG0,32 JohannesburgZA-26,28 LusakaZM-15,28 HarareZW-18,31|Antarctica/McMurdoAQ-78,167 CaseyAQ-66,111 DavisAQ-69,78 DumontDUrvilleAQ-67,140 MawsonAQ-68,63 PalmerAQ-65,-64 RotheraAQ-68,-68 SyowaAQ-69,40 TrollAQ-72,3 VostokAQ-78,107 MacquarieAU-54,159|Pacific/Pago_PagoAS-14,-171 RarotongaCK-21,-160 EasterCL-27,-109 GalapagosEC-1,-90 FijiFJ-18,178 ChuukFM7,152 PohnpeiFM7,158 KosraeFM5,163 GuamGU13,145 TarawaKI1,173 KantonKI-3,-172 KiritimatiKI2,-157 MajuroMH7,171 KwajaleinMH9,167 SaipanMP15,146 NoumeaNC-22,166 NorfolkNF-29,168 NauruNR-1,167 NiueNU-19,-170 AucklandNZ-37,175 ChathamNZ-44,-177 TahitiPF-18,-150 MarquesasPF-9,-139 GambierPF-23,-135 Port_MoresbyPG-9,147 BougainvillePG-6,156 PitcairnPN-25,-130 PalauPW7,134 GuadalcanalSB-10,160 FakaofoTK-9,-171 TongatapuTO-21,-175 FunafutiTV-9,179 MidwayUM28,-177 WakeUM19,167 HonoluluUS21,-158 EfateVU-18,168 WallisWF-13,-176 ApiaWS-14,-172|Australia/Lord_HoweAU-32,159 HobartAU-43,147 MelbourneAU-38,145 SydneyAU-34,151 Broken_HillAU-32,141 BrisbaneAU-27,153 LindemanAU-20,149 AdelaideAU-35,139 DarwinAU-12,131 PerthAU-32,116 EuclaAU-32,129|Atlantic/BermudaBM32,-65 Cape_VerdeCV15,-24 CanaryES28,-15 StanleyFK-52,-58 FaroeFO62,-7 South_GeorgiaGS-54,-37 ReykjavikIS64,-22 MadeiraPT33,-17 AzoresPT38,-26 St_HelenaSH-16,-6|Indian/CocosCC-12,97 ChristmasCX-10,106 ChagosIO-7,72 ComoroKM-12,43 AntananarivoMG-19,48 MauritiusMU-20,58 MaldivesMV4,74 ReunionRE-21,55 MaheSC-5,55 KerguelenTF-49,70 MayotteYT-13,45|Arctic/LongyearbyenSJ78,16";
+  const ZONE_OLD = { "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Katmandu": "Asia/Kathmandu", "Asia/Rangoon": "Asia/Yangon", "Europe/Kiev": "Europe/Kyiv", "America/Buenos_Aires": "America/Argentina/Buenos_Aires", "Atlantic/Faeroe": "Atlantic/Faroe", "Africa/Asmera": "Africa/Asmara", "America/Godthab": "America/Nuuk" };
+  const GUESS_KM = 600;
+  let zoneMap = null;
+  function zones() {
+    if (zoneMap) return zoneMap;
+    zoneMap = new Map();
+    for (const part of ZONES.split("|")) {
+      const i = part.indexOf("/"), area = part.slice(0, i + 1);
+      for (const z of part.slice(i + 1).split(" ")) { const m = /^(.+?)([A-Z]{2})(-?\d+),(-?\d+)$/.exec(z); if (m) zoneMap.set(area + m[1], { cc: m[2], lat: +m[3], lng: +m[4], label: m[1].split("/").pop().replace(/_/g, " ") }); }
+    }
+    return zoneMap;
+  }
+  function guess(o) {
+    const q = o || {}, nav = typeof navigator !== "undefined" ? navigator : {};
+    let tz = q.tz; if (tz == null) try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch {}
+    const off = q.offset != null ? q.offset : -new Date().getTimezoneOffset(), Z = zones();
+    let z = Z.get(ZONE_OLD[tz] || tz);
+    if (!z) {
+      const langs = q.langs || nav.languages || [nav.language || ""], want = langs.map((l) => (/[-_]([A-Z]{2})\b/i.exec(String(l)) || [])[1]).filter(Boolean).map((c) => c.toUpperCase());
+      for (const cc of want) { let best = 1e9; for (const x of Z.values()) if (x.cc === cc) { const d = Math.abs(x.lng * 4 - off); if (d < best) { best = d; z = x; } } if (z && best <= 120) break; z = null; }
+      if (!z) z = { lat: 20, lng: Math.max(-180, Math.min(180, Math.round(off / 4))), label: "" };
+    }
+    return { lat: z.lat, lng: z.lng, label: z.label, space: "earth", accKm: GUESS_KM };
+  }
+  /** My region on this device: { lat, lng, label, accKm, set, share, off }. A guess until I choose; never a request for location. */
+  async function home(kernel, patch) {
+    const v = kernel && kernel.local ? await kernel.local.get(["place", "home"]).catch(() => null) : null;
+    let o = v && typeof v === "object" ? v : {};
+    if (patch) {
+      o = Object.assign({}, o, patch);
+      await kernel.local.set(["place", "home"], o).catch(() => {});
+      const P = kernel.port && kernel.port.pace; if (P) await P.settle();
+      if (kernel.greet && kernel.greet.pushTerms) kernel.greet.pushTerms();
+    }
+    const at = geo(o.at);
+    return Object.assign(at ? Object.assign({ accKm: 30, set: true }, at) : guess(), { share: o.share !== false, off: !!o.off });
+  }
+  /** What others may hear of it: a cell of five degrees, hundreds of km wide. */
+  const rough = (p) => ({ lat: Math.max(-90, Math.min(90, Math.round(p.lat / 5) * 5)), lng: Math.round(p.lng / 5) * 5, accKm: GUESS_KM, space: p.space || "earth" });
+
   function L(en, hant, hans) {
     if (window.LT && LT.Lang && LT.Lang.t) return LT.Lang.t(en, hant, hans);
     const nav = typeof navigator !== "undefined" ? navigator : {};
@@ -38,6 +118,13 @@
   }
   const kmText = (d) => (d < 1 ? Math.round(d * 1000) + " m" : (d < 10 ? +d.toFixed(1) : Math.round(d)).toLocaleString("en") + " km");
   function geo(v) {
+    if (v && typeof v === "object" && v.x != null && v.space) {
+      const p = [v.x, v.y, v.z].map(Number);
+      if (!p.every(Number.isFinite)) return null;
+      const g = { x: p[0], y: p[1], z: p[2], space: String(v.space).slice(0, 32) };
+      if (v.label) g.label = String(v.label).slice(0, 80);
+      return g;
+    }
     if (!v || typeof v !== "object" || v.lat == null || v.lng == null) return null;
     const lat = Number(v.lat), lng = Number(v.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
@@ -47,9 +134,14 @@
     if (v.space) g.space = String(v.space).slice(0, 32);
     return g;
   }
-  /** Height and space count: a tower and the mine below it are apart, another space is no distance at all (null). */
+  /** Height counts, and so does space: along the ground on one body, straight between two. Nothing in common = null. */
   function distKm(a, b) {
-    if (!a || !b || (a.space || "earth") !== (b.space || "earth")) return null;
+    if (!a || !b) return null;
+    if ((a.space || "earth") !== (b.space || "earth") || a.x != null || b.x != null) {
+      if (a.x != null && b.x != null && a.space === b.space) return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+      const p = inSpace(a), q = inSpace(b);
+      return p.at && q.at && p.root === q.root ? Math.hypot(p.at[0] - q.at[0], p.at[1] - q.at[1], p.at[2] - q.at[2]) : null;
+    }
     return Math.hypot(km(a, b), ((Number(a.alt) || 0) - (Number(b.alt) || 0)) / 1000);
   }
   /** One spelling per name: width, case, spaces and punctuation do not make two places. */
@@ -397,7 +489,7 @@
   }
 
   window.LT = Object.assign(window.LT || {}, {
-    Place: { TIERS, WIDE, geo, km, distKm, scope, match, named, distance, query, text, kmText, key, generic, load, save, resolve, places, picker },
+    Place: { frame, inSpace, guess, home, rough, TIERS, WIDE, geo, km, distKm, scope, match, named, distance, query, text, kmText, key, generic, load, save, resolve, places, picker },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/place.js", __lt_core_place);
 })();

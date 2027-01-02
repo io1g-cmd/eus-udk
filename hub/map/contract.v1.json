@@ -2,7 +2,7 @@
   "v": "eus.contract/1",
   "role": "map",
   "major": 1,
-  "minor": 1,
+  "minor": 2,
   "description": "Plain Earth map engine, community-signed place names, geodetic helpers, and swappable 3D globe view/shared-module interface. Zero permissions required to display the map or read names; writing a name always asks the user.",
   "methods": [
     "distance",
@@ -14,7 +14,8 @@
     "name",
     "suggest",
     "route",
-    "elevation"
+    "elevation",
+    "show"
   ],
   "events": [
     "ready",
@@ -109,6 +110,11 @@
         "readOnly": true,
         "params": "{ points:Array<{lat,lng}>(<=512) } | Array<{lat,lng}>",
         "returns": "{ points:Array<{lat,lng,elev:number,isLand:boolean}> }"
+      },
+      "show": {
+        "readOnly": false,
+        "params": "{ lat?, lng?, zoom?|dist?, az?, pol?, ground?:'earth'|'<source>#<layer>', markers?, lines?, areas?, fit?, from?, to?, by?:'car'|'foot'|'bike' } — drives the open Map window",
+        "returns": "{ lat, lng, zoom, dist, az, pol, bounds, base, online, names, grid, saved, mode } | { open:false }"
       }
     },
     "view": {

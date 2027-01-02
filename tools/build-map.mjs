@@ -9,7 +9,8 @@
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve, posix, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 
 const TOOLS_DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const HUB_DIR = resolve(TOOLS_DIR, '..', 'hub');
@@ -492,8 +493,28 @@ return {
 
 new Function(engineSrc);
 
+async function minifyEngine(src) {
+  const req = createRequire(pathToFileURL(join(TOOLS_DIR, '..', '..', 'package.json')));
+  let minify;
+  try { ({ minify } = await import(pathToFileURL(req.resolve('terser')).href)); }
+  catch { throw new Error('terser missing (parent node_modules)'); }
+  const res = await minify(src, {
+    ecma: 2022,
+    parse: { bare_returns: true },
+    compress: { defaults: true, drop_debugger: true, unsafe: false, passes: 2 },
+    mangle: { toplevel: true },
+    format: { comments: false, ascii_only: true, semicolons: true },
+    sourceMap: false,
+  });
+  if (!res || typeof res.code !== 'string' || !res.code.length) throw new Error('terser returned empty output');
+  if (!/gl_FragColor|gl_Position|precision highp|void main/.test(res.code)) throw new Error('GLSL template strings lost in minify');
+  new Function(res.code);
+  return res.code;
+}
+
+const packedEngine = await minifyEngine(engineSrc);
 mkdirSync(PKG_DIR, { recursive: true });
-writeFileSync(join(PKG_DIR, 'engine.js'), engineSrc, 'utf8');
+writeFileSync(join(PKG_DIR, 'engine.js'), packedEngine, 'utf8');
 
 /* ── 2. Emit tiny EUS/hub/map.js entry (triple-mode: App + Service + View + Shared Module) ── */
 
@@ -632,6 +653,7 @@ if (typeof module === "object" && module && typeof exports === "object" && modul
     suggest: async (p) => (await openSharedMap()).service.suggest(p),
     route: async (p) => (await openSharedMap()).service.route(p),
     elevation: async (p) => (await openSharedMap()).service.elevation(p),
+    show: async (p) => (await openSharedMap()).service.show(p),
   };
   Object.assign(exports, modApi);
   return exports;
@@ -674,7 +696,7 @@ if (kernel && typeof kernel.svc === "function") {
   const docs = { _hint: "map@1.1 plain Earth map engine, geodetic helpers, and community-signed place names" };
   for (const m of CONTRACT.methods) {
     svc[m] = wrap(m);
-    docs[m] = { hint: "map." + m, readOnly: m !== "suggest" };
+    docs[m] = { hint: "map." + m, readOnly: m !== "suggest" && m !== "show" };
   }
   try { kernel.svc(__svcName, svc, docs); } catch {}
 }

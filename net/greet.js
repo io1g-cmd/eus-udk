@@ -212,6 +212,7 @@
         t: "greet.hi", sig,
         policy: fresh ? policy : undefined,
         claim: fresh ? claim : undefined,
+        at: claim && this.k.port && this.k.port.pace ? this.k.port.pace.tell() : undefined, // my region, only to someone I signed a tie with
         ask: opts.ask ? 1 : 0,
         reply: opts.reply ? 1 : 0,
       });
@@ -236,6 +237,7 @@
         return;
       }
       const sig = String(h.sig || "");
+      if (h.at && this.k.port && this.k.port.pace && await this._claim(peer)) this.k.port.pace.hear(peer.pub, h.at);
       let miss = false;
       if (h.policy) {
         delete h.policy.rosters; // a greet never carries roster membership

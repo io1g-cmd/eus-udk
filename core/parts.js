@@ -16,13 +16,18 @@
       v: CONTRACT_V,
       role: "map",
       major: 1,
-      minor: 1,
-      methods: ["distance", "bounds", "info", "geocode", "reverse", "names", "name", "suggest", "route", "elevation"],
+      minor: 2,
+      methods: ["distance", "bounds", "info", "geocode", "reverse", "names", "name", "suggest", "route", "elevation", "show"],
       events: ["ready", "pick", "move", "select", "hover", "press", "longpress", "view", "names"],
       view: {
         in: ["setCenter", "setZoom", "setPins", "setRoute", "setRadius", "resize", "flyTo", "setLayer", "setMarkers", "setLines", "setAreas", "fit", "lockRotation"],
         out: ["ready", "pick", "move", "select", "error", "hover", "press", "longpress", "view", "names"],
       },
+    },
+    // Whoever has pictures, names or ways of a world: the map lays them on its own ground, and is whole without them.
+    "mapsource@1": {
+      v: CONTRACT_V, role: "mapsource", major: 1, minor: 0,
+      methods: ["info", "tile", "search", "reverse", "route"], events: [], view: { in: [], out: [] },
     },
   };
 
@@ -200,6 +205,8 @@
     } catch {}
     const defs = await getDefaults(k);
     for (const segs of Object.values(defs)) add(segs);
+    // Parts that come with EUS below another program (the Map's own source of online pictures)
+    for (const m of (window.LT && LT.SEED_MODULES) || []) if ((LT.appSeedMeta(m) || {}).provides) add(["hub", ...String(m).split("/")]);
     if (k._hosts) for (const hk of k._hosts.keys()) add(hk.split("\n"));
     for (const key of st(k).pathHandlers.keys()) add(key);
     // Also discover direct signed nodes under /hub (e.g., pure shared modules not pinned on Start)
@@ -246,7 +253,8 @@
   async function resolveProvider(k, roleOrSpec, opts) {
     const spec = parseRoleSpec(roleOrSpec, opts);
     const defs = await getDefaults(k);
-    const defPath = defs[spec.key] || defs[spec.role] || null;
+    const asked = toSegs(obj(opts).path || obj(roleOrSpec).path);
+    const defPath = asked.length ? asked : defs[spec.key] || defs[spec.role] || null;
     if (defPath && (await k.canRun(defPath).catch(() => false))) {
       const meta = await k.db.meta(defPath).catch(() => null);
       const prov = normProvides(meta).find((pr) => compatible(pr, spec));
@@ -258,7 +266,7 @@
         };
       }
     }
-    const provs = await listProviders(k, spec);
+    const provs = asked.length ? [] : await listProviders(k, spec);
     if (provs.length) {
       const p = provs[0];
       return {
@@ -477,7 +485,7 @@
   async function useRole(k, roleOrSpec, opts, callerPath) {
     const spec = parseRoleSpec(roleOrSpec, opts);
     const contract = await getContract(k, spec);
-    const res = await resolveProvider(k, spec);
+    const res = await resolveProvider(k, spec, { path: obj(opts).path || obj(roleOrSpec).path });
     const s = st(k);
     const leaseId = "L" + (++s.seq);
     let fallback = res.fallback;

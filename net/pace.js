@@ -41,7 +41,31 @@
       this._pins = new Map();    // pub → until
       this._paths = new Map();   // conversation root → until
       this.stats = { flushes: 0, drained: 0, reads: 0 };
+      this._tell = null;         // what people I know may hear of my region
       if (this.k.db) this.k.db.beforeWrite = (path) => this.onActiveWrite(path);
+      this.settle().catch(() => {});
+    }
+    /** My region, from the start and without asking. A real position takes over when one is given. */
+    async settle() {
+      const P = window.LT.Place;
+      if (!P || !P.home) return;
+      const h = await P.home(this.k), s = this._space(h.space);
+      this._tell = !h.off && h.share ? P.rough(h) : null;
+      const own = s.anchors.get("");
+      if (own && !own.rough) return;
+      if (h.off) { s.anchors.delete(""); for (const x of this._spaces.values()) for (const [pub, at] of x.peers) if (at.accKm) x.peers.delete(pub); }
+      else s.anchors.set("", { at: this._at(h, s.name), near: NEAR_KM, far: FAR_KM, until: Infinity, rough: true });
+    }
+    tell() { return this._tell || undefined; }
+    /** Someone I know says roughly where they are. A finer place an app knows is kept. */
+    hear(pub0, v) {
+      const P = window.LT.Place, pub = pubOf(pub0), g = pub && P && P.geo ? P.geo(v) : null;
+      if (!g) return false;
+      const s = this._space(g.space), old = s.peers.get(pub);
+      if (old && !old.accKm) return false;
+      const at = this._at(P.rough(g), s.name);
+      put(s.peers, pub, at, PEER_MAX);
+      return true;
     }
 
     /** Distance → weight: 1 up to near, then an even fall per doubling, down to W_MIN at far. */
@@ -82,10 +106,10 @@
       for (const s of this._spaces.values()) {
         const at = s.peers.get(pub);
         if (!at) continue;
-        for (const [app, a] of s.anchors) {
-          if (a.until <= now) { s.anchors.delete(app); continue; }
+        for (const t of this._spaces.values()) for (const [app, a] of t.anchors) {
+          if (a.until <= now) { t.anchors.delete(app); continue; }
           const d = P.distKm(a.at, at);
-          if (d != null) w = Math.max(w, Pace.radial(d, a.near, a.far));
+          if (d != null) w = Math.max(w, Pace.radial(Math.max(0, d - (a.at.accKm || 0) - (at.accKm || 0)), a.near, a.far));
         }
       }
       return w;
@@ -99,7 +123,7 @@
     }
     _at(v, space) {
       const P = window.LT.Place, g = P && P.geo ? P.geo(v) : null;
-      return g ? Object.assign(g, { space }) : null;
+      return g ? Object.assign(g, { space }, v.accKm > 0 ? { accKm: Math.min(2000, Number(v.accKm)) } : null) : null;
     }
     /** Where I am. Fed by geo.pos; an app's own anchor sits beside it and never replaces it. */
     setSelf(space, pos) {

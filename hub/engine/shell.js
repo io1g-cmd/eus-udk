@@ -3374,8 +3374,7 @@ async function renderIdentity(wrap) {
   acts.className = "sh-id-acts";
   acts.setAttribute("data-lt-protect", "1");
   acts.appendChild(idBtn("Export identity…", "", () => exportIdentity()));
-  const hasUserPin = !!(mine.vault && !(typeof localStorage !== "undefined" && localStorage.getItem("eus-auto-k:" + me)));
-  acts.appendChild(idBtn(hasUserPin ? "Change PIN" : "Set PIN", "", async () => {
+  acts.appendChild(idBtn(mine.vault ? "Change PIN" : "Set PIN", "", async () => {
     await deskAct(() => LT.rekeyNow(kernel), "PIN saved");
     if (window.kernel) renderDesk();
   }));
@@ -3655,6 +3654,7 @@ async function renderSystem(wrap) {
   const apps = await kernel.call("app.list").catch(() => []);
   const bgN = apps.filter((r) => !r.lock && r.background && r.on !== false).length;
   const bootN = apps.filter((r) => !r.lock && serviceBoot(r)).length;
+  const where = await LT.Place.home(kernel), esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
   const pct = est && est.quota ? Math.min(100, Math.max(1, Math.round((est.usage / est.quota) * 100))) : 0;
   const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
   box.innerHTML = `
@@ -3674,6 +3674,12 @@ async function renderSystem(wrap) {
     <div class="card">
       ${item("Background and sign-in", (bgN || bootN ? `${plural(bgN, "app")} kept running, ${plural(bootN, "app")} opened at sign-in.` : "Nothing starts by itself yet.") + " Choose which apps do, and which open full screen.", ["service", "Manage"])}
     </div>
+    <h4>Where I am</h4>
+    <div class="card">
+      ${item(where.off ? "Not used" : "About " + esc(where.label || "here"), where.off ? "Everyone counts as equally near." : where.set ? "You chose this. What is near comes first; what is far may come a little later." : "Guessed from this device's clock and language, without asking for your location. What is near comes first; what is far may come a little later.", ["wherepick", "Change"])}
+      ${where.off ? "" : item("Tell people I know my region", where.share ? "On. They get a rough region hundreds of km wide, never a spot, and it is not stored." : "Off. Nobody is told, so others cannot put you first when you are near.", ["whereshare", where.share ? "Turn off" : "Turn on"])}
+      ${item(where.off ? "Use a region" : "Do not use any region", where.off ? "Guess it again from the clock and language." : "Nothing is guessed and nothing is told.", ["whereoff", where.off ? "Turn on" : "Turn off"])}
+    </div>
     <h4>Advanced</h4>
     <div class="card">
       ${item("Network and sync", "Peers, relays and how much this device shares (Port).", ["net", "Open"])}
@@ -3685,6 +3691,15 @@ async function renderSystem(wrap) {
     closeMenu();
     try { await kernel.reloadSystem(); } catch (e) { await LT.ui.fail(e); }
   });
+  const place = async (patch) => { await LT.Place.home(kernel, patch); renderDesk(); };
+  on("wherepick", async (b) => {
+    const s = await LT.Place.picker(kernel, b, { key: "home", value: { at: where, km: 300 }, here: where, tier: 300, ok: LT.Lang.t("Use", "使用", "使用") });
+    const at = s && (s.at || s.nat);
+    if (at) await place({ at: { lat: at.lat, lng: at.lng, label: s.name || at.label || "" }, off: false });
+    else if (s) await place({ at: null });
+  });
+  on("whereshare", () => place({ share: !where.share }));
+  on("whereoff", () => place({ off: !where.off }));
   on("persist", async (b) => {
     const ok = await st.persist().catch(() => false);
     if (!ok) { toast("The browser did not allow it", 2400); return; }

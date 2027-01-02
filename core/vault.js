@@ -118,8 +118,11 @@
     return id;
   }
 
-  async function write(identity, pin) {
+  const devKey = (sfx) => "eus-auto-k:" + sfx;
+  const devSecret = (sfx) => { try { return localStorage.getItem(devKey(sfx)) || ""; } catch { return ""; } };
+  async function write(identity, pin, device) {
     const rec = await wrap(identity, pin);
+    if (device) rec.dev = true;
     const sfx = Vault.suffix(identity);
     const db = await idb();
     await put(db, slot(sfx), rec);
@@ -165,9 +168,33 @@
       const keys = await allKeys(db);
       return keys.some((k) => String(k).startsWith("v:"));
     }
+    /** A PIN somebody chose. A lock this device made to stay signed in is not one, and never asks for one. */
+    static async hasPin(suffix) {
+      const rec = suffix ? await get(await idb(), slot(suffix)) : null;
+      return !!rec && !rec.dev && !devSecret(suffix);
+    }
     static async lock(identity, pin) {
-      if (await Vault.has(Vault.suffix(identity))) throw new Error("use rekey");
+      const sfx = Vault.suffix(identity);
+      if (await Vault.hasPin(sfx)) throw new Error("use rekey");
       await write(identity, pin);
+      try { localStorage.removeItem(devKey(sfx)); } catch {}
+    }
+    /** Stay signed in without a PIN: a random secret kept on this device. Returns the secret. */
+    static async lockDevice(identity) {
+      const sfx = Vault.suffix(identity), secret = U.hex(crypto.getRandomValues(new Uint8Array(24)));
+      if (await Vault.hasPin(sfx)) throw new Error("use rekey");
+      await write(identity, secret, true);
+      try { localStorage.setItem(devKey(sfx), secret); } catch {}
+      return secret;
+    }
+    /** Locks made before they remembered what they are: told apart while the device secret is still here. */
+    static async settle() {
+      const db = await idb();
+      for (const k of await allKeys(db)) {
+        if (!String(k).startsWith("v:")) continue;
+        const rec = await get(db, k);
+        if (rec && !rec.dev && devSecret(String(k).slice(2))) { rec.dev = true; await put(db, k, rec); }
+      }
     }
     static async stamp(identity, pin) {
       await Vault.prove(pin, identity);
@@ -263,7 +290,7 @@
     }
     static async openInteractive(suffix, opts) {
       opts = opts || {};
-      const has = await Vault.has(suffix);
+      const has = await Vault.hasPin(suffix);
       let v = null;
       if (opts.answers && opts.answers.some((s) => String(s || "").trim())) {
         v = { answers: opts.answers, tid: opts.tid };
@@ -288,7 +315,7 @@
     }
     static async proveInteractive(identity) {
       const sfx = Vault.suffix(identity);
-      if (!(await Vault.has(sfx))) return { pin: null };
+      if (!(await Vault.hasPin(sfx))) return { pin: null };
       const v = await Vault.askUnlock("PIN", { mode: "both", tid: identity.traceid });
       if (v == null) return null;
       if (v.pin) {
@@ -301,14 +328,10 @@
     }
     static async rekeyInteractive(identity) {
       const ui = window.LT.ui;
-      const sfx = Vault.suffix(identity);
-      const hasDevSecret = (() => { try { return typeof localStorage !== "undefined" && !!localStorage.getItem("eus-auto-k:" + sfx); } catch { return false; } })();
-      const has = (await Vault.has(sfx)) && !hasDevSecret;
-      if (!has) {
+      if (!(await Vault.hasPin(Vault.suffix(identity)))) {
         const pin = await Vault.askNewPin();
         if (!pin) return false;
         await Vault.lock(identity, pin);
-        try { if (typeof localStorage !== "undefined") localStorage.removeItem("eus-auto-k:" + sfx); } catch {}
         return true;
       }
       const pair = await ui.ask({ type: "pinchange", message: "Change PIN" });
@@ -342,7 +365,7 @@
         const rec = await get(db, k);
         if (!rec) continue;
         const sfx = String(k).slice(2);
-        out.push({ suffix: sfx, pub: rec.pub || "", tid: rec.tid || "", seen: rec.seen || 0, active: act === sfx, vault: true });
+        out.push({ suffix: sfx, pub: rec.pub || "", tid: rec.tid || "", seen: rec.seen || 0, active: act === sfx, vault: !rec.dev && !devSecret(sfx), device: !!rec.dev });
       }
       return out;
     }

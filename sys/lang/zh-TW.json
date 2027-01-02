@@ -2,8 +2,25 @@
   "v": 1,
   "lang": "zh-TW",
   "strings": {
+    "Change": "更改",
+    "Do not use any region": "不使用任何地區",
+    "Everyone counts as equally near.": "所有人都視為一樣近。",
+    "Guess it again from the clock and language.": "再依時鐘和語言推測。",
+    "Guessed from this device's clock and language, without asking for your location. What is near comes first; what is far may come a little later.": "依這部裝置的時鐘和語言推測，沒有詢問你的位置。近的會先出現；遠的可能稍後才出現。",
+    "Not used": "未使用",
+    "Nothing is guessed and nothing is told.": "不會推測，也不會告訴任何人。",
+    "Off. Nobody is told, so others cannot put you first when you are near.": "關。不會告訴任何人，所以別人無法在你附近時把你排在前面。",
+    "On. They get a rough region hundreds of km wide, never a spot, and it is not stored.": "開。對方只會知道大約數百公里寬的地區，不會知道確切位置，也不會儲存。",
+    "OpenStreetMap": "OpenStreetMap",
     "Show ": "展開 ",
+    "Streets, satellite pictures, search and directions from the internet, for the Map.": "從網上取得街道、衛星圖、搜尋和路線，供地圖使用。",
+    "Tell people I know my region": "讓認識的人知道我的地區",
     "This device now runs ": "這台裝置現在使用 ",
+    "Turn off": "關閉",
+    "Turn on": "開啟",
+    "Use a region": "使用地區",
+    "Where I am": "所在地",
+    "You chose this. What is near comes first; what is far may come a little later.": "這是你選的。近的會先出現；遠的可能稍後才出現。",
     "in ": "內 "
   }
 }

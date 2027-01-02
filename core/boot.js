@@ -90,6 +90,21 @@
     return p;
   }
 
+  /** Payload this device already took from an older image is renewed with the system, so engine and data never come from two. */
+  async function renewBundledPkg(db, abi, seedOpts) {
+    const walk = async (segs, depth) => {
+      for (const c of await db.ledger.childrenOf(segs).catch(() => [])) {
+        const p = [...segs, c], meta = await db.meta(p).catch(() => null), was = Number(meta && meta.builtin) || 0;
+        if (was && was < abi) {
+          const bytes = await fetchLocalBytes([p[0], p[1], "pkg", ...p.slice(3)].join("/"));
+          if (bytes) await db.write(p, bytes, Object.assign({}, meta, { builtin: abi }), seedOpts);
+        }
+        if (depth < 4) await walk(p, depth + 1);
+      }
+    };
+    for (const a of SEED_APPS) if (!String(a).includes("/")) await walk(["hub", String(a), ".pkg"], 0);
+  }
+
   const globalEval = (0, eval);
 
   /** Write cold preload into signed tree only when empty or BOOT_ABI behind this page. */
@@ -141,6 +156,7 @@
         await db.writeJSON(LT.Parts.contractPath(c.role, c.major), c, { kind: "contract", name: c.role + "@" + c.major, builtin: pageAbi }, seedOpts);
       }
     }
+    if (treeAbi) await renewBundledPkg(db, pageAbi, seedOpts);
     const cat = await catalog();
     await db.writeText(abiPath, String(pageAbi), { kind: "sys-abi" }, seedOpts);
     return { seeded: true, treeAbi, pageAbi, catalog: cat };

@@ -348,10 +348,7 @@ async function gunzipBytes(gzBytes) {
   return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
 }
 
-export async function loadTypedLayer(relPath, type, baseUrl = '') {
-  const raw = await fetchBytes(relPath, baseUrl);
-  if (!raw) return null;
-  const bytes = relPath.endsWith('.gz') ? await gunzipBytes(raw) : raw;
+function typedFromBytes(bytes, type) {
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   switch ((type || 'int16').toLowerCase()) {
     case 'int8': case 'i8': return new Int8Array(ab);
@@ -363,6 +360,66 @@ export async function loadTypedLayer(relPath, type, baseUrl = '') {
     case 'float32': case 'f32': return new Float32Array(ab);
     default: return new Int16Array(ab);
   }
+}
+
+function paethPred(a, b, c) {
+  const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+function undoPred(src, w, h, kind) {
+  const n = w * h, bits16 = src.BYTES_PER_ELEMENT === 2, signed = src instanceof Int16Array;
+  const out = signed ? new Int16Array(n) : bits16 ? new Uint16Array(n) : new Uint8Array(n);
+  const mask = bits16 ? 0xffff : 0xff;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const left = x ? out[i - 1] : 0, up = y ? out[i - w] : 0, ul = x && y ? out[i - w - 1] : 0;
+      let pred = 0;
+      if (kind === 'left') pred = left;
+      else if (kind === 'up') pred = up;
+      else if (kind === 'avg') pred = (left + up) >> 1;
+      else if (kind === 'paeth') pred = paethPred(left, up, ul);
+      else if (kind === 'grad') pred = left + up - ul;
+      const v = (src[i] + pred) & mask;
+      out[i] = signed ? (v << 16) >> 16 : v;
+    }
+  }
+  return out;
+}
+
+/* spec.pack: planes | left|up|avg|paeth|grad | *-planes | delta | delta-* */
+export function unpackLayer(bytes, spec, prev = null) {
+  const pack = spec && spec.pack;
+  if (!pack) return typedFromBytes(bytes, spec && spec.type);
+  const w = spec.w, h = spec.h, n = w * h;
+  let kind = pack, delta = false;
+  if (kind === 'delta' || kind.startsWith('delta-')) { delta = true; kind = kind === 'delta' ? '' : kind.slice(6); }
+  let raw = bytes;
+  if (kind === 'planes' || kind.endsWith('-planes')) {
+    const joined = new Uint8Array(n * 2);
+    for (let i = 0; i < n; i++) { joined[i * 2] = bytes[i]; joined[i * 2 + 1] = bytes[n + i]; }
+    raw = joined;
+    kind = kind === 'planes' ? '' : kind.slice(0, -7);
+  }
+  let arr = typedFromBytes(raw, spec.type);
+  if (kind) arr = undoPred(arr, w, h, kind);
+  if (delta) {
+    if (!prev) throw new Error('delta pack missing previous month');
+    const out = arr instanceof Int16Array ? new Int16Array(n) : arr instanceof Uint16Array ? new Uint16Array(n) : new Uint8Array(n);
+    if (out instanceof Uint8Array) for (let i = 0; i < n; i++) out[i] = (arr[i] + prev[i]) & 255;
+    else for (let i = 0; i < n; i++) out[i] = arr[i] + prev[i];
+    arr = out;
+  }
+  return arr;
+}
+
+export async function loadTypedLayer(relPath, type, baseUrl = '', spec = null, prev = null) {
+  const raw = await fetchBytes(relPath, baseUrl);
+  if (!raw) return null;
+  const bytes = relPath.endsWith('.gz') ? await gunzipBytes(raw) : raw;
+  if (spec && spec.pack) return unpackLayer(bytes, spec, prev);
+  return typedFromBytes(bytes, type);
 }
 
 function decodeBase64(b64) {
@@ -379,6 +436,10 @@ function decodeBase64(b64) {
 /* ── Decode v1 (scaled i16) OR v2 (left_up_avg predictor + variable-step levels table) elevation ── */
 function decodeElevBuffer(rawBytes, w, h, spec) {
   const n = w * h;
+  if (spec && spec.pack) {
+    const unpacked = unpackLayer(rawBytes, spec);
+    rawBytes = new Uint8Array(unpacked.buffer, unpacked.byteOffset, unpacked.byteLength);
+  }
   const ab = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
   let codes = new Int16Array(ab, 0, Math.min(n, (ab.byteLength / 2) | 0));
   if (spec && spec.predictor === 'left_up_avg') {
@@ -1865,25 +1926,22 @@ async function _hydrateEnvDeferred(envInst, d) {
   // Stream deferred layers in small gentle batches so interactive walking, rendering & EUS writes never stall
   const [envElevBytes, envRelief, envRDist, envRDis] = await runBatched([
     () => elevEntry?.spec.file ? (async () => { const r = await fetchBytes('data/env/' + elevEntry.spec.file, baseUrl); return r ? (elevEntry.spec.file.endsWith('.gz') ? gunzipBytes(r) : r) : null; })() : Promise.resolve(null),
-    () => relEntry?.spec.file ? loadTypedLayer('data/env/' + relEntry.spec.file, relEntry.spec.type, baseUrl) : Promise.resolve(null),
-    () => rDistEntry?.spec.file ? loadTypedLayer('data/env/' + rDistEntry.spec.file, rDistEntry.spec.type, baseUrl) : Promise.resolve(null),
-    () => rDisEntry?.spec.file ? loadTypedLayer('data/env/' + rDisEntry.spec.file, rDisEntry.spec.type, baseUrl) : Promise.resolve(null),
+    () => relEntry?.spec.file ? loadTypedLayer('data/env/' + relEntry.spec.file, relEntry.spec.type, baseUrl, relEntry.spec) : Promise.resolve(null),
+    () => rDistEntry?.spec.file ? loadTypedLayer('data/env/' + rDistEntry.spec.file, rDistEntry.spec.type, baseUrl, rDistEntry.spec) : Promise.resolve(null),
+    () => rDisEntry?.spec.file ? loadTypedLayer('data/env/' + rDisEntry.spec.file, rDisEntry.spec.type, baseUrl, rDisEntry.spec) : Promise.resolve(null),
   ], 2);
 
-  const remMonths = [];
-  for (let m = 0; m < 12; m++) {
-    if (has12Temp && !anchorTempBands[m]) remMonths.push({ kind: 't', m, sp: layers['temp_' + String(m + 1).padStart(2, '0')] });
-    if (has12Prec && !anchorPrecBands[m]) remMonths.push({ kind: 'p', m, sp: layers[precPrefix + String(m + 1).padStart(2, '0')] });
-  }
-  const remClimateVals = await runBatched(
-    remMonths.map((item) => () => loadTypedLayer('data/env/' + item.sp.file, item.sp.type, baseUrl)),
-    4
-  );
   const fullTempBands = anchorTempBands.slice();
   const fullPrecBands = anchorPrecBands.slice();
-  for (let i = 0; i < remMonths.length; i++) {
-    if (remMonths[i].kind === 't') fullTempBands[remMonths[i].m] = remClimateVals[i];
-    else fullPrecBands[remMonths[i].m] = remClimateVals[i];
+  for (let m = 0; m < 12; m++) {
+    if (has12Temp && !fullTempBands[m]) {
+      const sp = layers['temp_' + String(m + 1).padStart(2, '0')];
+      fullTempBands[m] = await loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl, sp, m ? fullTempBands[m - 1] : null);
+    }
+    if (has12Prec && !fullPrecBands[m]) {
+      const sp = layers[precPrefix + String(m + 1).padStart(2, '0')];
+      fullPrecBands[m] = await loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl, sp, m ? fullPrecBands[m - 1] : null);
+    }
   }
 
 
@@ -1978,20 +2036,25 @@ async function _loadEnvImpl(baseUrl, opts = {}) {
 
   const deferHeavy = !!(fastStart && climElevEntry?.spec.file && has12Temp && has12Prec);
 
-  const tempBandPromises = has12Temp
-    ? Array.from({ length: 12 }, (_, m) => {
-      if (deferHeavy && !ANCHOR_MONTHS.has(m)) return null;
-      const sp = layers['temp_' + String(m + 1).padStart(2, '0')];
-      return loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl);
-    })
-    : [];
-  const precBandPromises = has12Prec
-    ? Array.from({ length: 12 }, (_, m) => {
-      if (deferHeavy && !ANCHOR_MONTHS.has(m)) return null;
-      const sp = layers[precPrefix + String(m + 1).padStart(2, '0')];
-      return loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl);
-    })
-    : [];
+  const loadMonths = async (prefix) => {
+    const specs = Array.from({ length: 12 }, (_, m) => layers[prefix + String(m + 1).padStart(2, '0')]);
+    const seq = specs.some((s) => s && String(s.pack || '').startsWith('delta'));
+    const bands = new Array(12);
+    if (!seq) {
+      return Promise.all(specs.map((sp, m) => {
+        if (deferHeavy && !ANCHOR_MONTHS.has(m)) return null;
+        return loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl, sp);
+      }));
+    }
+    for (let m = 0; m < 12; m++) {
+      if (deferHeavy && !ANCHOR_MONTHS.has(m)) { bands[m] = null; continue; }
+      const sp = specs[m];
+      bands[m] = await loadTypedLayer('data/env/' + sp.file, sp.type, baseUrl, sp, m ? bands[m - 1] : null);
+    }
+    return bands;
+  };
+  const tempBandPromises = has12Temp ? loadMonths('temp_') : [];
+  const precBandPromises = has12Prec ? loadMonths(precPrefix) : [];
 
   const [
     envElevBytes, envRelief, envClimElevBytes, envSoil, envSoilFert, envSoilTex, envRealm, envBiome, envEco, envRDist, envRDis, envLakes, envPopRaw,
@@ -1999,18 +2062,18 @@ async function _loadEnvImpl(baseUrl, opts = {}) {
     loadedTempBandsRaw, loadedPrecBandsRaw,
   ] = await Promise.all([
     (!deferHeavy && elevEntry?.spec.file) ? (async () => { const r = await fetchBytes('data/env/' + elevEntry.spec.file, baseUrl); return r ? (elevEntry.spec.file.endsWith('.gz') ? gunzipBytes(r) : r) : null; })() : null,
-    (!deferHeavy && relEntry?.spec.file) ? loadTypedLayer('data/env/' + relEntry.spec.file, relEntry.spec.type, baseUrl) : null,
+    (!deferHeavy && relEntry?.spec.file) ? loadTypedLayer('data/env/' + relEntry.spec.file, relEntry.spec.type, baseUrl, relEntry.spec) : null,
     climElevEntry?.spec.file ? (async () => { const r = await fetchBytes('data/env/' + climElevEntry.spec.file, baseUrl); return r ? (climElevEntry.spec.file.endsWith('.gz') ? gunzipBytes(r) : r) : null; })() : null,
-    soilEntry?.spec.file ? loadTypedLayer('data/env/' + soilEntry.spec.file, soilEntry.spec.type, baseUrl) : null,
-    soilFertEntry?.spec.file ? loadTypedLayer('data/env/' + soilFertEntry.spec.file, soilFertEntry.spec.type, baseUrl) : null,
-    soilTexEntry?.spec.file ? loadTypedLayer('data/env/' + soilTexEntry.spec.file, soilTexEntry.spec.type, baseUrl) : null,
-    realmEntry?.spec.file ? loadTypedLayer('data/env/' + realmEntry.spec.file, realmEntry.spec.type, baseUrl) : null,
-    biomeEntry?.spec.file ? loadTypedLayer('data/env/' + biomeEntry.spec.file, biomeEntry.spec.type, baseUrl) : null,
-    ecoEntry?.spec.file ? loadTypedLayer('data/env/' + ecoEntry.spec.file, ecoEntry.spec.type, baseUrl) : null,
-    (!deferHeavy && rDistEntry?.spec.file) ? loadTypedLayer('data/env/' + rDistEntry.spec.file, rDistEntry.spec.type, baseUrl) : null,
-    (!deferHeavy && rDisEntry?.spec.file) ? loadTypedLayer('data/env/' + rDisEntry.spec.file, rDisEntry.spec.type, baseUrl) : null,
-    lakeEntry?.spec.file ? loadTypedLayer('data/env/' + lakeEntry.spec.file, lakeEntry.spec.type, baseUrl) : null,
-    popEntry?.spec.file ? loadTypedLayer('data/env/' + popEntry.spec.file, popEntry.spec.type, baseUrl) : null,
+    soilEntry?.spec.file ? loadTypedLayer('data/env/' + soilEntry.spec.file, soilEntry.spec.type, baseUrl, soilEntry.spec) : null,
+    soilFertEntry?.spec.file ? loadTypedLayer('data/env/' + soilFertEntry.spec.file, soilFertEntry.spec.type, baseUrl, soilFertEntry.spec) : null,
+    soilTexEntry?.spec.file ? loadTypedLayer('data/env/' + soilTexEntry.spec.file, soilTexEntry.spec.type, baseUrl, soilTexEntry.spec) : null,
+    realmEntry?.spec.file ? loadTypedLayer('data/env/' + realmEntry.spec.file, realmEntry.spec.type, baseUrl, realmEntry.spec) : null,
+    biomeEntry?.spec.file ? loadTypedLayer('data/env/' + biomeEntry.spec.file, biomeEntry.spec.type, baseUrl, biomeEntry.spec) : null,
+    ecoEntry?.spec.file ? loadTypedLayer('data/env/' + ecoEntry.spec.file, ecoEntry.spec.type, baseUrl, ecoEntry.spec) : null,
+    (!deferHeavy && rDistEntry?.spec.file) ? loadTypedLayer('data/env/' + rDistEntry.spec.file, rDistEntry.spec.type, baseUrl, rDistEntry.spec) : null,
+    (!deferHeavy && rDisEntry?.spec.file) ? loadTypedLayer('data/env/' + rDisEntry.spec.file, rDisEntry.spec.type, baseUrl, rDisEntry.spec) : null,
+    lakeEntry?.spec.file ? loadTypedLayer('data/env/' + lakeEntry.spec.file, lakeEntry.spec.type, baseUrl, lakeEntry.spec) : null,
+    popEntry?.spec.file ? loadTypedLayer('data/env/' + popEntry.spec.file, popEntry.spec.type, baseUrl, popEntry.spec) : null,
     elevEntry ? null : fetchJSON('data/dem.json', baseUrl),
     elevEntry ? null : loadTypedLayer('data/dem.bin', 'int16', baseUrl),
     (rDistEntry && rDisEntry) ? null : loadTypedLayer('data/accum.bin', 'float32', baseUrl),
@@ -2018,8 +2081,8 @@ async function _loadEnvImpl(baseUrl, opts = {}) {
     rDistEntry ? null : loadTypedLayer('data/riverdist.bin', 'uint8', baseUrl),
     (has12Temp && has12Prec) ? null : fetchJSON('data/climate-real.json', baseUrl),
     (has12Temp && has12Prec) ? null : fetchJSON('data/climate-truth.json', baseUrl),
-    Promise.all(tempBandPromises),
-    Promise.all(precBandPromises),
+    tempBandPromises,
+    precBandPromises,
   ]);
 
   const loadedTempBands = deferHeavy ? interpolateSeasonalBands(loadedTempBandsRaw) : loadedTempBandsRaw;

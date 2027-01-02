@@ -18,7 +18,7 @@ for (const f of [
   "hub/engine/shell.js", "hub/engine/filer.js", "hub/engine/port.js", "hub/poc/contact.js", "hub/engine/ops.js", "hub/engine/editor.js", "hub/engine/viewer.js", "hub/engine/mi.js", "hub/engine/key.js", "hub/hub.js", "hub/worldtalk.js", "hub/poc/message.js", "hub/poc/agents.js", "hub/poc/market.js", "hub/engine/knowledge.js",
   "hub/consense.js", "hub/consense/home.js", "hub/consense/map.js", "hub/consense/case.js", "hub/consense/sense.js", "hub/consense/tree.js", "hub/consense/worth.js", "hub/consense/people.js", "hub/consense/field.js", "hub/consense/tie.js", "hub/consense/link.js", "hub/consense/table.js", "hub/consense/me.js", "hub/consense/setting.js", "hub/consense/guide.js", "hub/consense/about.js", "hub/consense/outer.js",
 ]) if (existsSync(join(root, f))) (0, eval)(readFileSync(join(root, f), "utf8"));
-if (existsSync(join(root, "hub/map.js"))) globalThis.LT.SOURCES["hub/map.js"] = readFileSync(join(root, "hub/map.js"), "utf8");
+for (const f of ["hub/map.js", "hub/map/osm.js"]) if (existsSync(join(root, f))) globalThis.LT.SOURCES[f] = readFileSync(join(root, f), "utf8"); // fetched, not preloaded
 
 const { LT, LineTree } = globalThis;
 const { U, PATHS, USER_ROOTS, WIRE_KEYS, DEFAULTS, CONFIG_DEFAULTS, CONFIG_PART_NAMES } = LT;

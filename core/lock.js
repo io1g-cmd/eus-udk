@@ -711,10 +711,9 @@
     if (V) {
       const usePin = (o && (o.newPin || o.pin)) || "";
       if (usePin || hadAuto || (o && o.autoOpen)) {
-        const sec = usePin || randHex(24);
         if (await V.has(newSfx).catch(() => false)) await V.clear(newSfx).catch(() => {});
-        await V.lock(newId, sec).catch(() => {});
-        if (!usePin || hadAuto) try { if (typeof localStorage !== "undefined") { localStorage.setItem("eus-auto", newSfx); if (!usePin) localStorage.setItem("eus-auto-k:" + newSfx, sec); } } catch {}
+        await (usePin ? V.lock(newId, usePin) : V.lockDevice(newId)).catch(() => {});
+        if (!usePin || hadAuto) try { if (typeof localStorage !== "undefined") localStorage.setItem("eus-auto", newSfx); } catch {}
       }
       await V.clear(oldSfx).catch(() => {});
     }

@@ -338,6 +338,7 @@ try {
   ok(!afterRevoke.ok && afterRevoke.name === "PermissionDenied", "browser: after revoke, A -> B geo is denied again");
 
   // 4. Role default, fallback & version mismatch (real sandboxed provider started on demand!)
+  await page.evaluate(() => window.__K.db.remove(["hub", "map"])); // the Map comes with EUS; here somebody took it off
   const mapFb = await page.evaluate(() => window.__K.call("demoa.useMap", {}));
   ok(mapFb.fallback === true && mapFb.provider === "builtin:map@1" && mapFb.dist.km > 1, "browser: map@1 falls back to built-in MapKit when no provider installed");
 
