@@ -1,0 +1,15 @@
+{
+  "v": "eus.github/1",
+  "name": "OpenStreetMap",
+  "version": "1.0.0",
+  "kind": "app",
+  "description": "Streets, satellite pictures, search and ways from the internet, for the Earth.",
+  "entry": "osm.js",
+  "minAbi": 223,
+  "provides": [
+    {
+      "role": "mapsource",
+      "v": 1
+    }
+  ]
+}

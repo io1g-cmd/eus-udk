@@ -45,7 +45,6 @@
     "consense/home", "consense/map", "consense/case", "consense/sense", "consense/tree", "consense/worth",
     "consense/people", "consense/field", "consense/tie",
     "consense/link", "consense/table", "consense/me", "consense/setting", "consense/guide", "consense/about", "consense/outer",
-    "map/osm",
   ];
   const SEED_MODULE_SET = new Set(SEED_MODULES);
   // What installing a base app brings beyond its body and icon (signed meta.need, core/node.js).
@@ -87,7 +86,7 @@
   const BASE_APP_SHELF = SHELF_ENGINE;
   // Human label for a nested app whose leaf is not presentable on its own ("consense" → "ConSense").
   const APP_DISPLAY = {
-    consense: "ConSense", hub: "Hub", map: "Map", osm: "OpenStreetMap", filer: "Files", port: "Port", ops: "Terminal",
+    consense: "ConSense", hub: "Hub", map: "Map", filer: "Files", port: "Port", ops: "Terminal",
     editor: "Editor", viewer: "Viewer", mi: "MI", key: "Keys", knowledge: "Library",
     contact: "Contacts", worldtalk: "WorldTalk", message: "Messages", agents: "Offers", market: "Market",
   };
@@ -191,7 +190,6 @@
     outer: ["A key for software of the older address format.", "給採用舊位址格式的軟件使用的鑰匙。", "给采用旧地址格式的软件使用的钥匙。"],
     about: ["Ratings, discussion and reports on anything.", "任何東西的評分、討論和檢舉。", "任何东西的评分、讨论和检举。"],
     setting: ["Versions of ConSense and who stands behind them.", "ConSense 的版本，以及誰為它們背書。", "ConSense 的版本，以及谁为它们背书。"],
-    osm: ["Streets, satellite pictures, search and directions from the internet, for the Map.", "從網上取得街道、衛星圖、搜尋和路線，供地圖使用。", "从网上取得街道、卫星图、搜索和路线，供地图使用。"],
     guide: ["Bonds, trust points, growth and flows in plain words.", "以白話說明羈絆、信任點、成長和流動。", "以白话说明羁绊、信任点、成长和流动。"],
     signal: ["Finds other devices and connects them.", "尋找並連接其他裝置。", "寻找并连接其他设备。"],
     push: ["Alerts for new messages and calls, without their content.", "新訊息和來電的提示，不含內容。", "新消息和来电的提示，不含内容。"],
@@ -231,7 +229,6 @@ const PKG_LANG = ".lang";
       + `<path d="${d[1]}" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
   const BASE_APP_PROVIDES = {
-    "map/osm": [{ role: "mapsource", v: 1, minor: 0, methods: ["info", "tile", "search", "reverse", "route"] }],
     map: [{
       role: "map", v: 1, minor: 2, view: true,
       methods: ["distance", "bounds", "info", "geocode", "reverse", "names", "name", "suggest", "route", "elevation", "show"],
@@ -250,7 +247,7 @@ const PKG_LANG = ".lang";
     }
     const shelf = appShelf(name);
     if (shelf.length) meta.shelf = shelf;
-    if (full === "map") meta.description = "The Earth as it is, with community-signed place names.";
+    if (full === "map") meta.description = "The Earth everyone shares: places people sign, talk about and trade in.";
     else if (BASE_APP_ABOUT[leaf]) meta.description = BASE_APP_ABOUT[leaf];
     if (BASE_APP_ICON[leaf]) meta.icon = PKG_ICON;
     const need = BASE_APP_NEED[full];
@@ -399,7 +396,7 @@ const PKG_LANG = ".lang";
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 222;
+  const BOOT_ABI = 223;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 

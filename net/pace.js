@@ -1,12 +1,14 @@
 // net/pace.js — how much attention each peer gets right now, as one weight in [0, 1].
 // Local and one-sided: looking at someone raises them here and tells them nothing.
-//   weight = max(focus, distance, read). It only orders and spaces work inside config.live and
+//   weight = max(focus, distance, read). Distance is that of the thing when its path has a place (my own fridge on a
+//   station is as far as the station), else that of the person. It only orders and spaces work inside config.live and
 //   claimRateLimit; it is never a second limit. A peer nothing is known about is NEUTRAL, which is
 //   exactly the pace every peer had before this file existed.
 (function __lt_net_pace(){
   const { U } = window.LT;
   const FAST = 0.5;            // at or above: full share, own clock, verified on arrival
   const NEUTRAL = 0.5;
+  const ROUGH_W = 0.75;        // near as far as anybody can tell: full speed, yet after who is surely near
   const READ_W = 0.8;          // read by an app: ahead of neutral, behind what is on screen
   const W_MIN = 0.03;
   const NEAR_KM = 30;
@@ -41,9 +43,11 @@
       this._pins = new Map();    // pub → until
       this._paths = new Map();   // conversation root → until
       this.stats = { flushes: 0, drained: 0, reads: 0 };
+      this._things = new Map();  // path root → its place
+      this.turn = 0;             // moves when what is near changed; the byte queue then weighs again
       this._tell = null;         // what people I know may hear of my region
       if (this.k.db) this.k.db.beforeWrite = (path) => this.onActiveWrite(path);
-      this.settle().catch(() => {});
+      this.settle().then(() => this.allowed()).catch(() => {});
     }
     /** My region, from the start and without asking. A real position takes over when one is given. */
     async settle() {
@@ -52,9 +56,34 @@
       const h = await P.home(this.k), s = this._space(h.space);
       this._tell = !h.off && h.share ? P.rough(h) : null;
       const own = s.anchors.get("");
-      if (own && !own.rough) return;
+      this._moved();
+      this._off = h.off;
+      if (own && !own.rough && !h.off) return;
       if (h.off) { s.anchors.delete(""); for (const x of this._spaces.values()) for (const [pub, at] of x.peers) if (at.accKm) x.peers.delete(pub); }
       else s.anchors.set("", { at: this._at(h, s.name), near: NEAR_KM, far: FAR_KM, until: Infinity, rough: true });
+    }
+    _moved() { const n = U.now(); if (n - (this._turnAt || 0) > 1000) { this._turnAt = n; this.turn++; } }
+    /** Location somebody already allowed here is used from the start; nobody is ever asked by this. */
+    async allowed() {
+      const nav = typeof navigator !== "undefined" ? navigator : null, p = nav && nav.permissions && nav.permissions.query ? await nav.permissions.query({ name: "geolocation" }).catch(() => null) : null;
+      if (p && p.state === "granted" && !(await window.LT.Place.home(this.k)).off) await this.k.call("geo.once").catch(() => null);
+    }
+    /** Weight of a thing by its own place, or -1 when its path has none. Said by a program, or read from the address. */
+    _thing(path, mine, now) {
+      const P = window.LT.Place; let at = null, n = 0;
+      if (this._things.size) for (const [root, g] of this._things) if (root.length > n && under(path, root)) { at = g; n = root.length; }
+      if (!at && !mine && P && P.ofPath) at = P.ofPath(path);
+      return at ? this._near(at, now) : -1;
+    }
+    _near(at, now) {
+      const P = window.LT.Place; let w = -1;
+      for (const t of this._spaces.values()) for (const [app, a] of t.anchors) {
+        if (a.until <= now) { t.anchors.delete(app); continue; }
+        const d = P.distKm(a.at, at); if (d == null) continue;
+        const acc = (a.at.accKm || 0) + (at.accKm || 0), v = Pace.radial(Math.max(0, d - acc), a.near, a.far);
+        w = Math.max(w, acc > a.near ? Math.min(ROUGH_W, v) : v);
+      }
+      return w;
     }
     tell() { return this._tell || undefined; }
     /** Someone I know says roughly where they are. A finer place an app knows is kept. */
@@ -79,14 +108,16 @@
     static share(w) { return Math.max(W_MIN, Math.min(1, w / FAST)); }
 
     weight(pub, path) {
-      const p = String(pub || "").toLowerCase(), now = U.now(), me = this.k.id && this.k.id.pubHex;
-      if (!p || p === me) return 1;
-      if ((this._pins.get(p) || 0) > now) return 1;
+      const p = String(pub || "").toLowerCase(), now = U.now(), me = this.k.id && this.k.id.pubHex, mine = !p || p === me;
+      if (mine && !(path && this._things.size)) return 1;
+      if (!mine && (this._pins.get(p) || 0) > now) return 1;
       if (path) {
         const s = String(path).split("\n");
         if (s[0] === "profile" && s[3] === "to" && (s[5] === me || s[5] === p)) return 1; // a letter between us two
         if (this._paths.size) for (const [root, until] of this._paths) if (until > now && under(path, root)) return 1;
       }
+      const own = path ? this._thing(String(path), mine, now) : -1;
+      if (mine) return own < 0 ? 1 : own;
       let w = -1;
       for (const [k, f] of this._focus) {
         if (f.until <= now) { this._focus.delete(k); continue; }
@@ -94,24 +125,22 @@
         if (v > w) w = v;
       }
       if (w >= 1) return 1;
-      const r = this._radial(p, now);
+      const r = own >= 0 ? own : this._radial(p, now);
       if (r > w) w = r;
+      if (own >= 0) return w;
       if ((this._reads.get(p) || 0) > now && READ_W > w) w = READ_W;
       return w < 0 ? NEUTRAL : w;
     }
+    /** Looked at, read or spoken with right now: attention, not distance. It passes every line. */
+    watched(pub0) {
+      const pub = String(pub0 || "").toLowerCase(), now = U.now();
+      if ((this._pins.get(pub) || 0) > now || (this._reads.get(pub) || 0) > now) return true;
+      for (const f of this._focus.values()) if (f.until > now && (f.peers.get(pub) || 0) >= READ_W) return true;
+      return false;
+    }
     _radial(pub, now) {
-      const P = window.LT.Place;
       let w = -1;
-      if (!P || !P.distKm) return w;
-      for (const s of this._spaces.values()) {
-        const at = s.peers.get(pub);
-        if (!at) continue;
-        for (const t of this._spaces.values()) for (const [app, a] of t.anchors) {
-          if (a.until <= now) { t.anchors.delete(app); continue; }
-          const d = P.distKm(a.at, at);
-          if (d != null) w = Math.max(w, Pace.radial(Math.max(0, d - (a.at.accKm || 0) - (at.accKm || 0)), a.near, a.far));
-        }
-      }
+      if (window.LT.Place && LT.Place.distKm) for (const s of this._spaces.values()) { const at = s.peers.get(pub); if (at) w = Math.max(w, this._near(at, now)); }
       return w;
     }
 
@@ -128,8 +157,9 @@
     /** Where I am. Fed by geo.pos; an app's own anchor sits beside it and never replaces it. */
     setSelf(space, pos) {
       const s = this._space(space), at = this._at(pos, s.name);
-      if (!at) return false;
+      if (!at || this._off) return false; // turned off means off, whoever brings it
       s.anchors.set("", { at, near: NEAR_KM, far: FAR_KM, until: Infinity });
+      this._moved();
       return true;
     }
 
@@ -146,6 +176,11 @@
         const pub = pubOf(x && x.pub), at = pub && this._at(x.at || x, s.name);
         if (at) put(s.peers, pub, at, PEER_MAX);
       }
+      for (const x of (Array.isArray(o.things) ? o.things : []).slice(0, PEER_MAX)) {
+        const root = segsOf(x && x.path).join("\n"), g = root && x.at ? this._at(x.at, (x.at && x.at.space) || s.name) : null;
+        if (g) put(this._things, root, g, PEER_MAX); else if (root) this._things.delete(root);
+      }
+      if (o.at || o.focus || o.things || o.clear) this._moved();
       const at = o.at ? this._at(o.at, s.name) : null;
       const own = s.anchors.get(who) || (o.nearKm || o.farKm ? s.anchors.get("") : null);
       if (at || (own && (o.nearKm || o.farKm))) {

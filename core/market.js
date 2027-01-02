@@ -106,8 +106,10 @@
     }
     return h;
   }
-  const cellOf = (g) => "g" + geohash(g.lat, g.lng, CELL_P);
+  const off = (g) => g.x != null || (g.space && g.space !== "earth");
+  const cellOf = (g) => (off(g) ? PLACELESS + "at-" + g.space : "g" + geohash(g.lat, g.lng, CELL_P)); // off the Earth one shard per frame
   function nearCells(g) {
+    if (off(g)) return [cellOf(g)];
     const out = new Set();
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       out.add(cellOf({ lat: Math.max(-89.9, Math.min(89.9, g.lat + dy * CELL_LAT)), lng: ((g.lng + dx * CELL_LNG + 540) % 360) - 180 }));
@@ -115,6 +117,7 @@
     return [...out];
   }
   function km(a, b) {
+    if (off(a) || off(b) || a.alt || b.alt) { const d = LT.Place.distKm(a, b); return d == null ? 1e12 : d; }
     const R = 6371, r = Math.PI / 180;
     const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
@@ -122,6 +125,7 @@
   }
   /** Distance from p to the segment a→b, and how far along it (0 at a, 1 at b). */
   function toSegment(p, a, b) {
+    if (off(p) || off(a) || off(b)) { const d = km(p, a), e = km(p, b); return { d: Math.min(d, e), t: d <= e ? 0 : 1 }; }
     const c = Math.cos(((a.lat + b.lat) / 2) * Math.PI / 180);
     const X = (g) => (g.lng - a.lng) * 111.32 * c, Y = (g) => (g.lat - a.lat) * 110.57;
     const bx = X(b), by = Y(b), px = X(p), py = Y(p);
@@ -130,6 +134,7 @@
     return { d: Math.hypot(px - t * bx, py - t * by), t: L ? (px * bx + py * by) / L : 0 };
   }
   function routeCells(rt) {
+    if (off(rt.a) || off(rt.b)) return [...new Set([cellOf(rt.a), cellOf(rt.b)])];
     const out = [cellOf(rt.a)];
     const n = Math.min(ROUTE_CELLS, Math.ceil(km(rt.a, rt.b) / 15));
     for (let i = 1; i < n; i++) {
@@ -143,10 +148,13 @@
   /** Public places are blurred to ~100 m for asks; a shop wants to be found where it is. */
   function geoOf(v, blur) {
     const g = obj(v);
+    if (g.x != null && g.space) { const p = LT.Place.geo(g); return p; }
     const lat = Number(g.lat), lng = Number(g.lng);
     if (g.lat == null || g.lng == null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
     const dp = blur ? 3 : 5;
     const out = { lat: +lat.toFixed(dp), lng: +lng.toFixed(dp) };
+    if (g.alt != null && g.alt !== "" && Number.isFinite(Number(g.alt))) out.alt = +Number(g.alt).toFixed(1);
+    if (g.space && g.space !== "earth") out.space = str(g.space, 32);
     const label = str(g.label, 120);
     if (label) out.label = label;
     const city = str(g.city, 80);

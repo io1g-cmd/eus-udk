@@ -205,6 +205,7 @@ async function main() {
   ok(wide.items.some((c) => c.key === shopOffer.key), "a 1000 km reach takes in the next city");
   const pl = await M(E, "places", { at: HK.wanchai, km: 300 });
   ok(pl.some((p) => p.name === "火星東城" && p.km < 5) && pl.some((p) => p.kind === "city" && p.name === "Hong Kong") && !pl.some((p) => LT.Place.generic(p.name)), "places: community names and cities, near first, no generic pins");
+  { const at = { lat: 4.5, lng: 137.4, space: "mars" }, m = await M(E, "post", { side: "offer", kind: "goods", title: "Rover wheel", at, price: { amt: 3, cur: "TP" } }), f = async (near, km) => (await M(E, "feed", { near, km, remote: false, limit: 50 })).items.some((x) => x.title === "Rover wheel"); ok(/~at-mars/.test(JSON.stringify(m)) && await f({ lat: 4.5, lng: 137.5, space: "mars" }, 20) && !(await f({ lat: 4.5, lng: 137.4 }, 20)), "a market on Mars is near on Mars, and not at the same numbers on Earth"); }
   const sc = LT.Place.scope({ name: "火星東城", at: { lat: 22.3, lng: 114.2 }, km: 2 });
   ok(LT.Place.match(sc, { at: { lat: 22.301, lng: 114.201 } }) && LT.Place.match(sc, { at: { lat: 40, lng: 0, label: "火星東城北門" } }) && !LT.Place.match(sc, { at: HK.taipei }), "a named scope takes its region or its name");
   ok(LT.Place.match(LT.Place.scope({}), {}) && !LT.Place.match(LT.Place.scope({ me: true, km: 3, at: HK.central }), {}), "anywhere takes all; a reach drops placeless");

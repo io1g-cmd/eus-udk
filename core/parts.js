@@ -27,7 +27,7 @@
     // Whoever has pictures, names or ways of a world: the map lays them on its own ground, and is whole without them.
     "mapsource@1": {
       v: CONTRACT_V, role: "mapsource", major: 1, minor: 0,
-      methods: ["info", "tile", "search", "reverse", "route"], events: [], view: { in: [], out: [] },
+      methods: ["info", "tile", "features", "search", "route"], events: [], view: { in: [], out: [] },
     },
   };
 
@@ -205,8 +205,6 @@
     } catch {}
     const defs = await getDefaults(k);
     for (const segs of Object.values(defs)) add(segs);
-    // Parts that come with EUS below another program (the Map's own source of online pictures)
-    for (const m of (window.LT && LT.SEED_MODULES) || []) if ((LT.appSeedMeta(m) || {}).provides) add(["hub", ...String(m).split("/")]);
     if (k._hosts) for (const hk of k._hosts.keys()) add(hk.split("\n"));
     for (const key of st(k).pathHandlers.keys()) add(key);
     // Also discover direct signed nodes under /hub (e.g., pure shared modules not pinned on Start)

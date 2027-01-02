@@ -841,7 +841,7 @@ function paintQuick(box) {
     <div class="mk-f"><b>${esc(L("Category", "類別", "类别"))}</b><div class="mk-chips" id="mk-dcat"></div></div>
     <div class="mk-f"><b>${esc(L("Description", "描述", "描述"))}</b><textarea class="mk-in" id="mk-dx" rows="4" placeholder="${esc(L("Condition, size, what is included, how to hand over", "狀況、尺寸、包括甚麼、如何交收", "状况、尺寸、包括什么、如何交收"))}">${esc(d.text)}</textarea></div>
     <div class="mk-line"><label class="mk-f grow"><b>${esc(L("How many", "數量", "数量"))}</b><input class="mk-in" id="mk-ds" type="number" min="0" inputmode="numeric" value="${esc(d.stock)}"></label>
-      <div class="mk-f grow"><b>${esc(L("Where", "地點", "地点"))}</b><button type="button" class="mk-chip${d.near ? " on" : ""}" data-near>${ico(d.near ? "pin" : "globe", 14)}${esc(d.near ? L("Near me", "我附近", "我附近") : T.anywhere)}</button></div></div>
+      <div class="mk-f grow"><b>${esc(L("Where", "地點", "地点"))}</b><button type="button" class="mk-chip${d.near ? " on" : ""}" data-near>${ico(d.near ? "pin" : "globe", 14)}${esc(d.near ? (d.at && d.at.label) || L("Near me", "我附近", "我附近") : T.anywhere)}</button></div></div>
     <div class="mk-err" id="mk-de"></div>
     <div class="mk-line" style="margin-top:8px"><button type="button" class="mk-btn pri" id="mk-dgo">${esc(d.key ? T.save : T.post)}</button></div></div>`;
   const keep = () => {
@@ -1591,6 +1591,7 @@ container.addEventListener("keydown", (e) => {
 
 const cmd = target && typeof target === "object" ? String(target.cmd || "") : "";
 const arg = target && typeof target === "object" ? target.arg : null;
+if (cmd === "sell" && arg && arg.at) { const g = LT.Place.geo(arg.at); if (g) ui.draft = Object.assign(newDraft(), { near: true, at: g }); } // another program says where
 go(PAINT[cmd === "tab" ? arg : cmd] ? (cmd === "tab" ? arg : cmd) : "home");
 if (cmd === "open" && arg) openListing(String(arg));
 if (cmd === "store" && arg) openStore(typeof arg === "string" ? { pub: arg, tid: "" } : arg, null);

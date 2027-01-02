@@ -49,7 +49,7 @@ try {
   const qBox = mA.locator("[data-q]");
   await qBox.fill("Tokyo");
   await A.page.waitForTimeout(400);
-  const firstHit = mA.locator("[data-res] button").first();
+  const firstHit = mA.locator("[data-pop] [data-hi]").first();
   await firstHit.waitFor({ state: "visible", timeout: 8000 });
   await rig.press(firstHit);
   await A.page.waitForTimeout(1000);
@@ -62,8 +62,8 @@ try {
   await rig.press(sheetForm.locator("button[type=submit]"));
   await rig.clearMasks(A.page, mA, "suggest-name");
   const savedTxt = await rig.waitUntil(async () => {
-    const tx = await mA.locator("[data-sh-msg]").innerText().catch(() => "");
-    return /Saved|已簽署|已签署|Harbor Lantern/i.test(tx) ? tx : null;
+    const tx = await mA.locator("[data-sheet]").innerText().catch(() => "");
+    return /Signed by 1|簽署者 1|签署者 1/i.test(tx) ? "signed by 1" : null;
   }, 10000, 250);
   ok(!!savedTxt, `Alice added signed name 'Harbor Lantern' in 1 line on real screen (${savedTxt})`);
   await rig.shot(A.page, "03-map-desktop-name-signed");

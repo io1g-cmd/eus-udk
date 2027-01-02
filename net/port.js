@@ -554,7 +554,7 @@
         classOf: (h, path) => this._schedClass(h, path),
         rank: (h) => this._wantRank(h),
         laneOf: (h) => Sched.laneOf(this._needPath(h)),
-        epoch: () => this._schedEpoch(),
+        epoch: () => { const a = this._schedEpoch(), b = this.pace ? this.pace.turn : 0, e = this._epAt; return e && e.a === a && e.b === b ? e : (this._epAt = { a, b }); },
         quota: () => this._pfQuota(),
         persist: (h, rec) => {
           const op = rec ? this.k.local.set(["pf", h], rec) : this.k.local.del(["pf", h]);
@@ -3237,9 +3237,7 @@
         this.stats.refused++;
         return false;
       }
-      const g = this._groups();
-      if (g && peerPub) this._sendQ.push({ fn, pub: String(peerPub).toLowerCase() });
-      else this._sendQ.push(fn);
+      this._sendQ.push(peerPub ? { fn, pub: String(peerPub).toLowerCase(), at: U.now() } : fn);
       this._pumpSend();
       return true;
     }
@@ -3251,7 +3249,12 @@
         if (g && this._sendQ.some((x) => x && typeof x === "object" && x.fn)) {
           job = g.takeSend(this._sendQ);
           if (!job) job = this._sendQ.shift();
-        } else job = this._sendQ.shift();
+        } else {
+          // Serving: who is near or in sight first; twenty seconds of waiting outweigh any distance.
+          let best = 0, v = -1; const now = U.now();
+          if (this.pace) this._sendQ.forEach((x, i) => { const w = x && x.pub ? this.pace.weight(x.pub) + (now - x.at) / 20000 : 2; if (w > v) { v = w; best = i; } });
+          job = this._sendQ.splice(best, 1)[0];
+        }
         const fn = typeof job === "function" ? job : job && job.fn;
         if (typeof fn !== "function") continue;
         this._sendActive++;
@@ -3274,6 +3277,8 @@
       let s = 0;
       if (this._pathNeeded(p)) s += 4e6;
       if (m.meta) s += 2e6;
+      // Bytes follow the same circle as claims: what is near me, or in sight, before what is merely newer.
+      if (this.pace) { const q = p.split("\n"); s += 1.9e6 * this.pace.weight(/^[0-9a-f]{64}$/.test(q[2] || "") ? q[2] : "-", p); }
       if (m.ts) s += Math.max(0, 1e6 - (U.now() - m.ts) / 60000);
       return s;
     }

@@ -91,8 +91,10 @@
   function isPostPath(segs) { const h = homeOf(segs); return !!h && segs.length > h.len && isPost(segs[segs.length - 1]); }
   function geoOf(v) {
     const g = obj(v);
+    if (g.x != null && g.space) { const p = LT.Place.geo(g); if (p) delete p.label; return p; }
     const lat = Number(g.lat), lng = Number(g.lng);
-    return g.lat != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat: +lat.toFixed(6), lng: +lng.toFixed(6) } : null;
+    if (g.lat == null || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
+    return Object.assign({ lat: +lat.toFixed(6), lng: +lng.toFixed(6) }, g.alt != null && g.alt !== "" && Number.isFinite(Number(g.alt)) ? { alt: +Number(g.alt).toFixed(1) } : {}, g.space && g.space !== "earth" ? { space: str(g.space, 32) } : {});
   }
 
   // ---- kinds --------------------------------------------------------------------------------
@@ -483,7 +485,7 @@
       const geo = geoOf(b.event.geo);
       if (geo) out.event.geo = geo;
     }
-    if (b.place && geoOf(b.place)) out.place = { lat: Number(b.place.lat), lng: Number(b.place.lng), label: str(b.place.label, 120) };
+    if (b.place && geoOf(b.place)) out.place = Object.assign(geoOf(b.place), { label: str(b.place.label, 120) });
     if (kind === "portal" && b.portal) {
       const seg = subjectSeg(b.portal.seg || b.portal.title);
       out.portal = { seg, title: str(b.portal.title, 80), posts: seg ? (await kidsOf(k, [...ROOT, seg])).length : 0 };

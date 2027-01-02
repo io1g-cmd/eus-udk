@@ -247,7 +247,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
   let destroyed = false;
   let hoverT = 0;
   let longPressTimer = 0;
-  let chrome = null, labelsOn = true, groundNames = false, lastFrameSig = '';
+  let keepName = () => true, chrome = null, labelsOn = true, groundNames = false, lastFrameSig = '';
   let customMarkers = Array.isArray(props.markers) ? props.markers.slice() : (Array.isArray(props.pins) ? props.pins.slice() : []);
   let customLines = Array.isArray(props.lines) ? props.lines.slice() : (Array.isArray(props.route) ? [{ points: props.route }] : []);
   let customAreas = Array.isArray(props.areas) ? props.areas.slice() : [];
@@ -296,7 +296,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
       if (r.width <= 0 || r.height <= 0) return;
       rects.push([r.left - base.left - pad, r.top - base.top - pad, r.right - base.left + pad, r.bottom - base.top + pad]);
     };
-    for (const s of ['[data-bar]', '[data-chips]', '[data-res]', '[data-sheet]', '[data-rail]', '.mp-ctl']) addEl(s);
+    for (const s of ['[data-dock]', '[data-sheet]', '.mp-ctl']) addEl(s);
     obstacleRects = rects;
   }
 
@@ -310,7 +310,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     lastViewSig = sig;
     const layers = activeOverlays.length ? [activeLayer, ...activeOverlays] : null;
     const q = namesStore.queryNames({ bounds: b, zoom: z, layer: activeLayer, layers, lang, limit: MAX_DRAW_LABELS });
-    visibleLabels = !labelsOn ? [] : groundNames ? q.items.filter((x) => x.source === 'signed') : q.items; // a street picture brings its own names
+    visibleLabels = !labelsOn ? [] : q.items.filter((x) => keepName(x) && (!groundNames || x.source === 'signed')); // a street picture brings its own names
 
     // Rebuild label DOM pool (<= 60 items); measure each uncached label ONCE (exact CJK/proportional width!)
     lbsEl.innerHTML = '';
@@ -425,7 +425,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
         const m = picked.marker;
         emit('select', { id: m.id, lat: m.lat, lng: m.lng, label: m.label || '' });
         emit('press', { lat: m.lat, lng: m.lng, alt: picked.alt, x, y, feature: m });
-        if (chrome) chrome.tap(picked, null, m);
+        if (chrome) chrome.tap(picked, null);
         return;
       }
       const near = namesStore.nearest(picked.lng, picked.lat, { layer: activeLayer, maxKm: Math.max(1, rig.dist / 80000) });
@@ -466,16 +466,15 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     service.geocodeNow = (p) => namesStore.geocode(p, { lang: currentLang(LT) });
     chrome = createChrome({
       kernel, root: rootEl, LT, THREE, rig, globe, service, namesStore,
-      view: { touch: () => { lastFrameSig = ''; }, obstacles: () => { updateObstacles(); positionLabels(); }, layer: () => activeLayer, bounds: currentBounds, fit: fitTo, relabel: () => refreshLabels(true) },
+      view: { touch: () => { lastFrameSig = ''; }, obstacles: () => { updateObstacles(); positionLabels(); }, layer: () => activeLayer, zoom: () => distMToZoom(rig.dist), filter: (f) => { keepName = f; }, known: (x) => { const n = namesStore.nearest(x.lng, x.lat, { layer: activeLayer, maxKm: 2 }); return !!n && (n.label === x.label || n.distM < 60); }, overlays: (l) => { activeOverlays = l; refreshLabels(true); }, bounds: currentBounds, fit: fitTo, relabel: () => refreshLabels(true) },
       draw(pins, lines, areas) { globe.setMarkers([...customMarkers, ...pins]); globe.setLines([...customLines, ...lines]); globe.setAreas([...customAreas, ...areas]); positionLabels(); },
-      onLayer(id) { activeLayer = id; refreshLabels(true); },
       labels(on, street) { labelsOn = on; if (street != null) groundNames = street; refreshLabels(true); },
     });
   }
 
   // ---- Zoom / North buttons ----
-  container.querySelector('[data-zin]').onclick = () => { rig.zoom(0.5); };
-  container.querySelector('[data-zout]').onclick = () => { rig.zoom(2.0); };
+  if (!full) container.querySelector('[data-zin]').onclick = () => { rig.zoom(0.5); };
+  if (!full) container.querySelector('[data-zout]').onclick = () => { rig.zoom(2.0); };
   if (full) container.querySelector('[data-north]').onclick = () => { rig.flyTo({ lng: rig.lng, lat: rig.lat, dist: rig.dist, az: 0, pol: 0.25, ms: 350 }); };
 
   // ---- Main animation loop (ZERO ledger reads per frame!) ----
@@ -654,7 +653,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     },
     setChromeVisible(on) {
       const disp = on ? '' : 'none';
-      for (const sel of ['.mc', '.mr.top', '.mp-ctl', '.m-ft', '[data-lbs]']) {
+      for (const sel of ['[data-dock]', '[data-sheet]', '[data-marks]', '.mp-ctl', '[data-lbs]']) {
         const el = container.querySelector(sel);
         if (el) el.style.display = disp;
       }

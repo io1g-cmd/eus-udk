@@ -23,6 +23,8 @@
   const SLICE_MS = 4;          // verifying far traffic never holds a frame longer than this
   const SLICE_GAP_MS = 12;
   const LATER_MAX = 512;
+  const AT_ONCE = 8;           // claims being verified at the same time; past that this device is full and the circle decides
+  const AGE_W_MS = 20000;      // so long a wait outweighs any distance: late, never forgotten
   const HOLD_MAX = 256;
   const RETRY_MS = 1000;
   const BRIDGE_RETRY_MS = 2500;
@@ -45,6 +47,7 @@
       this._relayed = new Map();
       this._later = [];          // claims from low-weight peers, waiting to be verified
       this._laterT = null;
+      this._load = 0;            // claims under verification
       this._busy = new Map();    // verification under way: promise → peer pub
       this._hold = new Map();    // link → { peer, at, q: Map(path \0 pub → item) }, sent on a slower beat
       this._holdT = null;
@@ -651,10 +654,18 @@
       const hop = Math.max(0, h.hop | 0);
       const bytes = payload && payload.length ? U.toU8(payload) : null;
       // Whom I watch may be the author as well as the link that carried it.
-      const now = [], later = [];
-      for (const c of kept) (this._fast(Math.max(this._w(peer.pub, c && c.path), c && c.pub !== peer.pub && this.port.pace ? this._authorW(c.pub) : 0)) ? now : later).push(c);
-      for (const c of later) this._later.push({ peer, c, hop, bytes });
-      while (this._later.length > LATER_MAX) { this._later.shift(); this.port.stats.liveDropped++; }
+      // One line for everybody. With room to spare, all but the far pass at once; when full, the nearest to my attention goes
+      // first and the farthest is let go first: it comes again by retry or at the next meeting.
+      const now = [], at = U.now();
+      let room = AT_ONCE - this._load - this._later.length;
+      for (const c of kept) {
+        const w = isSelf ? 1 : Math.max(this._w(peer.pub, c && c.path), c && c.pub !== peer.pub && this.port.pace ? this._authorW(c.pub) : 0);
+        if (isSelf || !this.port.pace || this.port.pace.watched(peer.pub) || (c && this.port.pace.watched(c.pub)) || (this._fast(w) && room > 0)) { now.push(c); room--; } else this._later.push({ peer, c, hop, bytes, w, at });
+      }
+      if (this._later.length > LATER_MAX) {
+        this._later.sort((a, b) => b.w - b.at / AGE_W_MS - (a.w - a.at / AGE_W_MS));
+        this.port.stats.liveDropped += this._later.length - LATER_MAX; this._later.length = LATER_MAX;
+      }
       if (this._later.length) this._armLater();
       if (now.length) await this._admitted(peer, now, hop, bytes);
     }
@@ -665,13 +676,14 @@
       this._laterT = setTimeout(async () => {
         const end = performance.now() + SLICE_MS;
         do {
-          const x = this._later.shift();
+          let b = -1, v = -Infinity; for (let i = 0; i < this._later.length; i++) { const y = this._later[i], s = y.w - y.at / AGE_W_MS; if (s > v) { v = s; b = i; } }
+          const x = b < 0 ? null : this._later.splice(b, 1)[0];
           if (!x) break;
           await this._admitted(x.peer, [x.c], x.hop, x.bytes).catch((e) => this.port._log("live: " + (e && e.message)));
         } while (performance.now() < end);
         this._laterT = null;
         this._armLater();
-      }, SLICE_GAP_MS);
+      }, this._later.some((x) => this._fast(x.w)) ? 0 : SLICE_GAP_MS);
     }
     /** Everything already received from pub, or under path, verified and stored. Null when nothing waits. */
     drain(pub, path) {
@@ -689,8 +701,8 @@
     }
     _admitted(peer, claims, hop, bytes) {
       const p = this._ingest(peer, claims, hop, bytes);
-      this._busy.set(p, { pub: peer.pub, claims });
-      const end = () => this._busy.delete(p);
+      this._busy.set(p, { pub: peer.pub, claims }); this._load += claims.length;
+      const end = () => { if (this._busy.delete(p)) this._load -= claims.length; };
       p.then(end, end);
       return p;
     }

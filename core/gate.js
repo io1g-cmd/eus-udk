@@ -1267,11 +1267,12 @@
           const r = await n.invoke("geo.once");
           if (r && r.denied) throw geoErr("denied");
           if (r && r.needsSetting) throw geoErr("settings");
+          if (r && typeof r.lat === "number") emit(r);
           if (r && typeof r.lat === "number") return Object.assign({ lat: r.lat, lng: r.lng, acc: r.acc != null ? r.acc : null }, typeof r.city === "string" && r.city ? { city: r.city.slice(0, 80) } : {});
         }
         if (!navigator.geolocation) throw new Error("location unavailable");
         return new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(
-          (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+          (p) => { emit({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }); resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }); },
           (e) => reject(e && e.code === 1 ? geoErr("denied") : new Error((e && e.message) || "position failed")),
           { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }));
       },

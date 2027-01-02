@@ -528,7 +528,7 @@
         config: { hint: "net config parts, where each is stored", sig: "", readOnly: true },
         live: { hint: "live claims/min this device accepts (0 = off)", sig: "", readOnly: true },
         setLive: { hint: "set live claims/min (0 = off)", sig: "<n>" },
-        pace: { hint: "who and where this app is looking at {space?, at?, nearKm?, farKm?, focus?: [pub|{pub,w}], peers?: [{pub,at}], ttlMs?, clear?} or a place scope", sig: "<json>" },
+        pace: { hint: "who and where this app is looking at {space?, at?, nearKm?, farKm?, focus?: [pub|{pub,w}], peers?: [{pub,at}], things?: [{path,at}], ttlMs?, clear?} or a place scope", sig: "<json>" },
         flush: { hint: "read what waits from a peer or path, then send mine at once {pub?, path?}", sig: "<json>" },
         paceStats: { hint: "attention per peer, spaces, claims waiting, flushes", sig: "", readOnly: true },
       });
