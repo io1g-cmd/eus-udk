@@ -87,7 +87,9 @@ LT.registerApp("consense/tree", function (kernel, LT, target) {
       const item = (x, sub, bar) => `<button type="button" class="it" data-ref="${esc(x.ref)}" data-at="${esc(pathOf(x.ref).join("/"))}">${tile(tx(x.label), x.ref)}<span style="min-width:0"><b>${esc(tx(x.label))}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>${bar ? `<u style="width:${Math.max(3, Math.min(100, bar * 100))}%"></u>` : ""}</button>`;
       const say = () => { const at = pathOf(ref); o.onPick(at, names.get("/" + at.join("/")) || at[at.length - 1] || "", ref); };
       const go = (r, l) => { if (l) names.set(r, l); ref = r; q = inp.value = ""; facet = ""; say(); paint().catch(fail); };
-      const wire = () => { for (const b of O.querySelectorAll("[data-ref]")) b.onclick = () => go(b.dataset.ref, b.querySelector("b").textContent); };
+      /** Pictures and real names, when they arrive; the shape of the list does not move. */
+      const dress = async () => { const bs = [...O.querySelectorAll("[data-ref]")].filter((b) => b.dataset.at && !b.dataset.ref.includes("~")), l = bs.length && ctx.tile ? await kernel.call("able.cards", { paths: bs.map((b) => b.dataset.at.split("/")) }).catch(() => null) : null; if (!l) return; bs.forEach((b, i) => { const c = l[i], t = b.querySelector(".tl"); if (!c || !b.isConnected || !t) return; t.outerHTML = ctx.tile(c, 36); b.querySelector("b").textContent = c.name; }); };
+      const wire = () => { dress().catch(() => {}); for (const b of O.querySelectorAll("[data-ref]")) b.onclick = () => go(b.dataset.ref, b.querySelector("b").textContent); };
       async function paint() {
         const g = ++gen;
         if (q) {

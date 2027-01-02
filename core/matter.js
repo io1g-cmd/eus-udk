@@ -1427,7 +1427,9 @@
     const ui = L() && L().ui;
     if (ui && typeof ui.confirm === "function") {
       const G = L().Lang, text = G && G.pick ? G.pick(matter.text) : typeof matter.text === "string" ? matter.text : Object.values(obj(matter.text))[0] || matter.kind;
-      const ok = await ui.confirm(String(text) + "\n\n" + does.op + "  " + JSON.stringify(does.params == null ? "" : does.params).slice(0, 400));
+      // In the system's own words, made from what will really run, never from what the asker wrote.
+      const w = k._svc && k._svc.has("able") ? await k.call("able.tell", { does, at: matter.at }).catch(() => null) : null, say = w ? [(w.app && w.app.pic) || "", (w.app && w.app.name) || w.service, "·", w.text].filter(Boolean).join(" ") + (w.args.length ? "\n" + w.args.map((x) => [x.k, x.v].filter(Boolean).join(" ")).join(" · ") : "") : does.op + "  " + JSON.stringify(does.params == null ? "" : does.params).slice(0, 400);
+      const ok = await ui.confirm(String(text) + "\n\n" + say);
       if (!ok) throw new Error("cancelled");
       return;
     }

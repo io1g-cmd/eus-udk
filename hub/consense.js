@@ -81,12 +81,13 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
   const fail = (e) => { const m = String((e && e.message) || e); if (m !== "cancelled" && LT.ui && LT.ui.alert) LT.ui.alert(m); };
   /** One sheet at a time: from the bottom under a thumb, centred on a desk. Returns { el, close }. */
   let sheetOff = null;
-  function sheet(title, html, onClose) {
-    if (sheetOff) sheetOff();
+  /** over: on top of the one that is open, which is there again when this one closes. */
+  function sheet(title, html, onClose, over) {
+    const under = over ? sheetOff : null; if (sheetOff && !over) sheetOff();
     const back = document.activeElement, w = document.createElement("div");
     w.className = "cs-sheet";
     w.innerHTML = `<section role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><b>${esc(title)}</b><button type="button" class="cs-ib" aria-label="${esc(zh("Close", "關閉", "关闭"))}">${ic("close")}</button></header><div class="cs-sheet-bd">${html}</div></section>`;
-    const close = () => { if (sheetOff !== close) return; sheetOff = null; w.remove(); if (onClose) onClose(); if (back && back.isConnected && back.focus) back.focus(); };
+    const close = () => { if (sheetOff !== close) return; sheetOff = under; w.remove(); if (onClose) onClose(); if (back && back.isConnected && back.focus) back.focus(); };
     sheetOff = close;
     w.onclick = (e) => { if (e.target === w) close(); };
     w.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
@@ -120,6 +121,8 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
       .cs-root .cs-nav .cs-add{width:52px;margin:auto;border-radius:18px;background:var(--lt-text,#1c1f24);color:var(--lt-surface,#fff)}
       .cs-nav [data-n]:not([data-n=""])::after{content:attr(data-n);position:absolute;top:3px;left:calc(50% + 5px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--lt-danger,#d93025);color:#fff;font:650 11px/18px var(--lt-font,sans-serif);text-align:center}
       .cs-root.cs-deep .cs-nav{display:none}
+      .cs-tl{display:inline-grid;place-items:center;flex:none;border-radius:28%;overflow:hidden;color:#fff;font-weight:650;line-height:1;vertical-align:middle}.cs-tl img{width:100%;height:100%;object-fit:cover;display:block}
+      .cs-fx{display:grid;gap:12px;padding-bottom:8px}.cs-fh{display:flex;align-items:center;gap:14px}.cs-fh b{display:block;font-size:22px}.cs-fx small{color:var(--lt-muted)}.cs-fr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--lt-border)}.cs-fr .p{flex:1;min-width:0;font:13px/1.5 var(--lt-mono,monospace);overflow-wrap:anywhere;user-select:text}.cs-br{flex:0 1 130px;height:8px;border-radius:4px;background:#aab4bd;overflow:hidden}.cs-br i{display:block;height:100%;background:#0b8f84}.cs-fw{padding:12px 14px;border-radius:14px;background:#e0a02022}.cs-fw.bad{background:#d9302522}
       .cs-note{padding:24px;color:var(--lt-muted,#5c6570)}
       .cs-face{position:relative;display:inline-block;flex:none;font-weight:650;color:#fff}
       .cs-face>i{position:absolute;inset:5px;display:grid;place-items:center;border-radius:50%;font-style:normal;overflow:hidden}
@@ -228,7 +231,16 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
   }
   /** What a card may say, in this order; every line is optional and written by its owner. */
   const PROFILE = [["name", zh("Name", "名字", "名字"), 80], ["about", zh("A line about me", "一句介紹", "一句介绍"), 140], ["work", zh("What I do", "我做什麼", "我做什么"), 120], ["place", zh("Where I am", "所在地", "所在地"), 80], ["langs", zh("Languages", "語言", "语言"), 120], ["link", zh("Link", "連結", "链接"), 200]];
+  const TH = { path: zh("Full address", "完整位址", "完整地址"), by: zh("Made by", "出自", "出自"), signed: zh("Signed by", "簽署", "签署"), mine: zh("people I reach", "我連繫到的人", "我联系到的人"), same: zh("Another one has the same name", "另有同名的", "另有同名的"), none: zh("Nobody has signed it", "沒有人簽署", "没有人签署"), look: zh("Is it the real one?", "看真偽", "看真伪") };
+  /** The picture of a thing (able.card): its own, its program's, or the first letter of its name. */
+  const tile = (c, size) => { const z = size || 40, n = (c && c.name) || "?"; return `<span class="cs-tl" style="width:${z}px;height:${z}px;font-size:${Math.round(z * .44)}px;background:${c && c.icon ? "none" : c && c.pic ? "#0b8f841f" : `hsl(${hue(c && c.path ? c.path.join("/") : n)} 45% 45%)`}">${c && c.icon ? `<img alt="" src="${esc(c.icon)}">` : c && c.pic ? c.pic : esc([...n][0].toUpperCase())}</span>`; };
+  /** For whoever wants to be sure: the whole address, who made it, how many of my people stand behind it, and its doubles. */
+  const facts = async (path) => {
+    const c = await kernel.call("able.card", { path, full: true }).catch(() => null); if (!c) return; const g = c.signed || {}, bar = (x) => `<span class="cs-br"><i style="width:${x.all ? x.mine / x.all * 100 : 0}%"></i></span><small class="num">${x.mine} / ${x.all}</small>`, worse = (c.same || []).some((x) => x.mine > (g.mine || 0));
+    sheet(c.name, `<div class="cs-fx"><div class="cs-fh">${tile(c, 64)}<div><b>${esc(c.name)}</b><small>${c.crumbs.map((x) => esc(x.name)).join(" › ")}</small></div></div>${c.by ? `<div class="cs-fr"><small>${esc(TH.by)}</small>${face({ pub: c.by.pub, name: c.by.name }, 32)}<b>${esc(c.by.name)}</b><small>${esc((c.by.tags || []).map((t) => base.tag(t)).join(" · "))}</small></div>` : ""}<div class="cs-fr"><small>${esc(TH.signed)}</small>${g.all ? bar(g) + `<small>${esc(TH.mine)}</small>` + (g.settled ? " ✓" : "") : `<b>${esc(TH.none)}</b>`}</div>${(c.same || []).length ? `<div class="cs-fw${worse ? " bad" : ""}"><b>${esc(TH.same)}</b>${c.same.map((x) => `<div class="cs-fr">${tile(x, 28)}<span class="p">/${esc(x.path.join("/"))}</span>${bar(x)}</div>`).join("")}</div>` : ""}<div class="cs-fr"><small>${esc(TH.path)}</small><span class="p">/${esc(c.path.join("/"))}</span></div></div>`, null, true);
+  };
   const base = {
+    thing: (path) => kernel.call("able.card", { path }).catch(() => null), tile, facts, lookText: TH.look,
     meetInto, meet: () => openLink().then(meet).catch(fail), fill, profile: PROFILE, go: show, self: SELF.slice(), state, esc, zh, ic, load, sheet, hold, fail,
     wide: () => root.offsetWidth >= 900, deep: (on) => root.classList.toggle("cs-deep", !!on),
     tx, tag: (t) => { const n = tagName.get(t); return tx(n && n !== t ? n : { friend: "Friends", family: "Family", work: "Work", follow: "Following", hub: "Hub provider" }[t] || t); }, toast, kit: { fmt, big, ago, hue, face, tug, IN, OUT, DAY },

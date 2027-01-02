@@ -654,7 +654,8 @@
     try {
       if (!L().Matter || typeof L().Matter.execDoes !== "function") return null;
       if (!(await myTurn(k, rid, does))) { const t = setTimeout(() => { if (!s.done.has(rid)) deed(k, entry, ir, does, mat, rid, o).catch(() => {}); }, WAIT_MS); if (t && t.unref) t.unref(); return null; }
-      await L().Matter.execDoes(k, does, mat, Object.assign({ once: rid }, o));
+      // Whoever signed this very answer has seen what it does and is not asked twice.
+      await L().Matter.execDoes(k, does, mat, Object.assign({ once: rid, sure: !!(mat.mine && mat.mine.act === ir.tally.passed) }, o));
       const rec = { caseId: ir.caseId, pactId: entry.doc.pactId, roundPath: entry.path.slice(), matterPath: ir.path.slice(), out: ir.tally.passed, op: does.op, dev: devOf(k), basis: ir.lines.slice(), ts: Date.now() };
       s.done.set(rid, rec);
       if (k.local) await k.local.set(["round", "done", rid], rec).catch(() => {});
@@ -669,7 +670,7 @@
     const s = st(k); if (s.armed.has(ir.caseId)) return;
     s.armed.set(ir.caseId, null);
     const said = k.local ? await k.local.get(["round", "armed", ir.caseId]).catch(() => null) : null;
-    if (!said) { try { await L().Matter.confirmDoes(k, does, mat); } catch { s.armed.delete(ir.caseId); return; } if (k.local) await k.local.set(["round", "armed", ir.caseId], 1).catch(() => {}); }
+    if (!said && !(mat.mine && mat.mine.act === ir.tally.passed)) { try { await L().Matter.confirmDoes(k, does, mat); } catch { s.armed.delete(ir.caseId); return; } if (k.local) await k.local.set(["round", "armed", ir.caseId], 1).catch(() => {}); }
     s.armed.set(ir.caseId, { entry, ir, does, mat });
     if (s.heard.has(does.on) || !k.on) return; s.heard.add(does.on);
     k.on(does.on, async (ev) => {
