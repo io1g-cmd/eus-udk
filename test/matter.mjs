@@ -171,7 +171,7 @@ async function main() {
   ok((await throws(() => owner.call("matter.answer", { paths: [mGame.path], act: "spoofed_act" }))).includes("unknown act"), "act spoofing rejected");
   ok((await throws(() => owner.call("matter.answer", { paths: [mDoor.path], act: "unlock", args: { secs: 999 } }))).includes("above max"), "numeric take above max rejected");
   ok((await throws(() => owner.call("matter.answer", { paths: [mBot.path], act: "reroute", args: { zone: "roof" } }))).includes("invalid option"), "invalid pick option rejected");
-  ok((await throws(() => door.call("matter.raise", [{ kind: "door.evil", text: "Drop", acts: [{ id: "go", label: "Go", does: { op: "session.drop" } }] }, { at: ["hub", "home", "door"] }]))).includes("not allowed"), "disallowed does op rejected at raise");
+  ok((await throws(() => door.call("matter.raise", [{ kind: "door.evil", text: "Drop", acts: [{ id: "go", label: "Go", does: { op: "drop(everything)" } }] }, { at: ["hub", "home", "door"] }]))).includes("not allowed"), "disallowed does op rejected at raise");
 
   // Closed does requires OS consent (declined -> untouched; approved -> executes)
   const mTrust = await door.call("matter.raise", [{

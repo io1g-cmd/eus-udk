@@ -160,7 +160,10 @@
         rosterCache: new Map(), // rosterKey|root -> { pubs, weightMap, levels, root, n, totalWeight }
         summaryCache: new Map(),// roundKey -> { items, done, here, of, kids }
         done: new Map(),        // caseId -> { caseId, pactId, roundPath, matterPath, out, op, basis, ts }
-        running: new Set(),     // in-flight caseIds for carry-out once guard
+        running: new Set(),     // in-flight deeds
+        turns: new Map(),       // deed → Map(my device → when it offered to do it)
+        armed: new Map(),       // caseId → what it does each time
+        heard: new Set(),       // events already listened to
         recognise: null,        // saved recognition rules array
         localLane: "", localSeq: 0, localSignQ: Promise.resolve(),
         loaded: false, ready: null,
@@ -291,7 +294,11 @@
       if (Array.isArray(rules)) s.recognise = rules;
     }
     s.loaded = true;
+    const home = mine(k); if (home) await k.ledger.each(home, (c) => { if (c.pub === k.id.pubHex) learnDone(k, c.path, c).catch(() => {}); });
+    again(k);
   }
+  /** What stands is taken up again after a start, or when I changed whom I recognise. In the background, one table at a time. */
+  function again(k) { const s = st(k), list = [...s.rounds.values()].filter((e) => !e.readOnly), next = async () => { for (let i = 0; i < 20 && list.length; i++) await maybeCarryOutRound(k, list.pop()).catch(() => {}); if (list.length) { const t = setTimeout(next, 30); if (t && t.unref) t.unref(); } }, t = setTimeout(next, 200); if (t && t.unref) t.unref(); }
 
   // ---- Merkle roster creation, verification, and O(1) lookup --------------------------------
   async function createRoster(k, p) {
@@ -436,6 +443,7 @@
     const clean = normRecRules(rules);
     st(k).recognise = clean;
     if (k.local) await k.local.set(["round", "recognise"], clean).catch(() => {});
+    again(k);
     if (k.trust && typeof k.trust.activityHome === "function" && k.db) {
       await k.db.writeJSON([...k.trust.activityHome(), "recognise"], { v: "eus.recognise/1", rules: clean, ts: Date.now() }).catch(() => {});
     }
@@ -619,40 +627,70 @@
     return { itemResults, who, here: participated.size, of: ofTotal, kids };
   }
 
-  // ---- Carrying out `does` once per device when a recognised case decides -------------------
+  // ---- Carrying out: a recognised promise does what it says -----------------------------------
+  const DONE = "pact-done", TURN_MS = 1500, WAIT_MS = 60000;
+  const mine = (k) => (k.trust && typeof k.trust.activityHome === "function" && k.db ? [...k.trust.activityHome(), DONE] : null);
+  const devOf = (k) => k._deviceId || (L().Activity && L().Activity.deviceId ? L().Activity.deviceId(k) : "d0");
+  const others = (k) => { const live = k.port && k.port.live; return live && live._authedPeers ? live._authedPeers().some((p) => p && p.pub === k.id.pubHex) : false; };
+  /** A receipt, or another of my devices taking its turn, arrived. */
+  async function learnDone(k, path, rec) {
+    const home = mine(k), segs = String(path).split("\n"); if (!home || !rec || !rec.hash || segs.length < home.length + 1 || keyOf(segs.slice(0, home.length)) !== keyOf(home)) return;
+    const s = st(k), rid = segs[home.length], dev = segs[home.length + 1]; let doc = null;
+    for (let i = 0; i < 4 && !doc; i++) { doc = await k.blobs.getJSON(rec.hash).catch(() => null); if (!doc) await new Promise((r) => setTimeout(r, 400 * 2 ** i)); }
+    if (!doc) return;
+    if (dev) { const m = s.turns.get(rid) || new Map(); m.set(dev, Number(doc.ts) || 0); s.turns.set(rid, m); } else { s.done.set(rid, doc); if (k.local) k.local.set(["round", "done", rid], doc).catch(() => {}); }
+  }
+  /** One of my devices does it: whoever is here says so, the first by name goes, the rest wait for its receipt. */
+  async function myTurn(k, rid, does) {
+    const s = st(k), home = mine(k); if (does.by === "device" || !home || !others(k)) return true;
+    const me = devOf(k); await k.db.writeJSON([...home, rid, me], { ts: Date.now() }).catch(() => {});
+    await new Promise((r) => setTimeout(r, TURN_MS)); if (s.done.has(rid)) return false;
+    const now = Date.now(), here = [...(s.turns.get(rid) || new Map())].filter(([, t]) => now - t < WAIT_MS).map(([d]) => d);
+    return !here.some((d) => d < me);
+  }
+  async function deed(k, entry, ir, does, mat, rid, o) {
+    const s = st(k); if (s.done.has(rid) || s.running.has(rid)) return null;
+    s.running.add(rid);
+    try {
+      if (!L().Matter || typeof L().Matter.execDoes !== "function") return null;
+      if (!(await myTurn(k, rid, does))) { const t = setTimeout(() => { if (!s.done.has(rid)) deed(k, entry, ir, does, mat, rid, o).catch(() => {}); }, WAIT_MS); if (t && t.unref) t.unref(); return null; }
+      await L().Matter.execDoes(k, does, mat, Object.assign({ once: rid }, o));
+      const rec = { caseId: ir.caseId, pactId: entry.doc.pactId, roundPath: entry.path.slice(), matterPath: ir.path.slice(), out: ir.tally.passed, op: does.op, dev: devOf(k), basis: ir.lines.slice(), ts: Date.now() };
+      s.done.set(rid, rec);
+      if (k.local) await k.local.set(["round", "done", rid], rec).catch(() => {});
+      const home = mine(k); if (home && does.by !== "device") await k.db.writeJSON([...home, rid], rec).catch(() => {});
+      emitRound(k, { t: "done", path: entry.path, at: entry.at, caseId: ir.caseId, out: ir.tally.passed });
+      return rec;
+    } catch { return null; // declined or failed: no receipt, so it may be done later
+    } finally { s.running.delete(rid); }
+  }
+  /** "each": armed once, then every event of that name is one deed with a receipt of its own. */
+  async function arm(k, entry, ir, does, mat) {
+    const s = st(k); if (s.armed.has(ir.caseId)) return;
+    s.armed.set(ir.caseId, null);
+    const said = k.local ? await k.local.get(["round", "armed", ir.caseId]).catch(() => null) : null;
+    if (!said) { try { await L().Matter.confirmDoes(k, does, mat); } catch { s.armed.delete(ir.caseId); return; } if (k.local) await k.local.set(["round", "armed", ir.caseId], 1).catch(() => {}); }
+    s.armed.set(ir.caseId, { entry, ir, does, mat });
+    if (s.heard.has(does.on) || !k.on) return; s.heard.add(does.on);
+    k.on(does.on, async (ev) => {
+      const id = String((ev && ev.id) || (await sha256Canon(ev == null ? "" : ev))).replace(/[^\w.-]/g, "_").slice(0, 64);
+      for (const [cid, a] of s.armed) if (a && a.does.on === does.on && (await isRecognised(k, a.entry)).ok) deed(k, a.entry, a.ir, a.does, a.mat, cid + "." + id, { ev, sure: true }).catch(() => {});
+    });
+  }
   async function maybeCarryOutRound(k, entry, onlyCaseId) {
     if (!entry || entry.readOnly || !k._svc || !k._svc.has("matter")) return [];
-    const rec = await isRecognised(k, entry);
-    if (!rec.ok) return [];
-    const s = st(k), { itemResults } = await computePactTally(k, s, entry), ran = [];
+    const s = st(k), src = "round:" + keyOf(entry.path), T = k.trust, rec = await isRecognised(k, entry);
+    if (!rec.ok) { if (T && T.keep) T.keep(src, null); for (const [cid, a] of s.armed) if (a && a.entry === entry) s.armed.delete(cid); return []; }
+    const { itemResults } = await computePactTally(k, s, entry), ran = [];
     for (const ir of itemResults) {
       if (onlyCaseId && ir.caseId !== onlyCaseId) continue;
       if (!ir.tally.passed || ir.tally.passed === "each") continue;
-      if (s.done.has(ir.caseId) || s.running.has(ir.caseId)) continue;
       const mat = await k.call("matter.get", { path: ir.path }).catch(() => null);
-      const actDef = mat && Array.isArray(mat.acts) ? mat.acts.find((a) => a.id === ir.tally.passed) : null;
-      if (!actDef || !actDef.does) continue;
-      s.running.add(ir.caseId);
-      try {
-        if (!L().Matter || typeof L().Matter.execDoes !== "function") continue;
-        await L().Matter.execDoes(k, actDef.does, mat);
-        const doneRec = {
-          caseId: ir.caseId, pactId: entry.doc.pactId, roundPath: entry.path.slice(),
-          matterPath: ir.path.slice(), out: ir.tally.passed, op: actDef.does.op,
-          basis: ir.lines.slice(), ts: Date.now(),
-        };
-        s.done.set(ir.caseId, doneRec);
-        if (k.local) await k.local.set(["round", "done", ir.caseId], doneRec).catch(() => {});
-        if (k.trust && typeof k.trust.activityHome === "function" && k.db) {
-          await k.db.writeJSON([...k.trust.activityHome(), "pact-done", ir.caseId], doneRec).catch(() => {});
-        }
-        emitRound(k, { t: "done", path: entry.path, at: entry.at, caseId: ir.caseId, out: ir.tally.passed });
-        ran.push(doneRec);
-      } catch {
-        // User declined confirmation or op failed: leave undone so user may confirm later.
-      } finally {
-        s.running.delete(ir.caseId);
-      }
+      const actDef = mat && Array.isArray(mat.acts) ? mat.acts.find((a) => a.id === ir.tally.passed) : null, does = actDef && actDef.does;
+      if (!does) continue;
+      if (does.how === "keep") { const p = does.params || {}; if (T && T.keep) T.keep(src, { path: toSegs(p.path), hash: String(p.hash || ""), meta: p.meta || "", pact: entry.doc.pactId, ts: Number(mat.ts) || entry.doc.ts || 0 }); }
+      else if (does.how === "each") await arm(k, entry, ir, does, mat);
+      else { const r = await deed(k, entry, ir, does, mat, ir.caseId); if (r) ran.push(r); }
     }
     return ran;
   }
@@ -1051,6 +1089,7 @@
     const s = st(k);
     if (k.db && k.db.watch) {
       k.db.watch("", (path, pub, rec) => {
+        if (path && pub === k.id.pubHex && String(path).includes("\n" + DONE + "\n")) { learnDone(k, path, rec).catch(() => {}); return; }
         if (!path || !String(path).includes("\n" + ROUND + "\n")) return;
         ingestRoundClaim(k, String(path), pub, rec).catch(() => {});
       });
@@ -1065,7 +1104,7 @@
       roster: ready(createRoster), proof: ready(rosterProof), verifyProof: (p) => verifyProofApi(p),
       recognise: ready(recogniseApi), merge: ready(mergeCaseApi),
     }, {
-      _hint: "round tables on core/pact.js: hash-bound pacts, signed pact lines via bond signer queue, reader-computed LT.Pact.decide tallies, tag-based recognition, once-per-device carry-out",
+      _hint: "round tables on core/pact.js: hash-bound pacts, signed pact lines via bond signer queue, reader-computed LT.Pact.decide tallies, tag-based recognition; what is decided is done once, kept, or done each time, by one of my devices, with a receipt",
       list: { hint: "rounds under realm {at?, state?, ref?}", sig: "<json>", readOnly: true },
       get: { hint: "one round with pact tallies, seats, recognition, discussion {path}", sig: "<json>", readOnly: true },
       open: { hint: "open a hash-bound pact round {at, title, agenda|pile, who, rule, seats?, opens?, closes?, live?, up?}", sig: "<json>" },

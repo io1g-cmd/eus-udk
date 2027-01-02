@@ -490,6 +490,29 @@ async function main() {
       "stranger table is unrecognised -> its `does` never runs on homeA");
   }
 
+  // ---- 6b. A promise moves keys, programs and things alike: once, kept, each; one receipt, whichever of my devices -----
+  {
+    const A = await bootNode("gen-a"), B = await bootNode("gen-b"), log = []; let asked = 0;
+    for (const n of [A, B]) n._matterConfirmDoes = async () => { asked++; return true; };
+    A.svc("lamp", { set: (p) => { log.push(p); return true; } });
+    const table = async (at, does, text) => { const m = await A.call("matter.raise", [{ kind: "gen.do", text, acts: [{ id: "yes", label: "Yes", does }, { id: "no", label: "No" }] }, { at }]), r = await A.call("round.open", { at, title: text, agenda: [m.path], who: { pubs: [A.id.pubHex] }, rule: { pass: "half" } }); await A.call("matter.answer", { paths: [m.path], act: "yes" }); await sleep(60); return { m, r, c: (await A.call("round.get", { path: r.path })).agenda[0].caseId }; };
+    // a thing, once
+    const one = await table(["home", "lamp"], { op: "lamp.set", params: { on: true } }, "Lamp on"); await LT.Round._state(A).ready; ok(log.length === 1 && log[0].on === true && log[0]._once === one.c, "a program's own act, on no list, is done once and told its receipt");
+    // a path, kept: every reader follows, and lets go when it no longer stands
+    const P0 = ["hub", "gen", "tool"]; await A.db.writeText(P0, "old", { version: "1" }); await B.db.writeText(P0, "new", { version: "2" }); for (const c of await B.ledger.at(P0)) { await A.blobs.put(await B.blobs.get(c.hash)); await A.blobs.put(await B.blobs.get(c.meta)); await A.ledger.merge(Object.assign({}, c, { path: P0.join("\n") })); }
+    const nw = (await B.ledger.at(P0))[0], was = await A.db.resolveText(P0), n0 = (await A.ledger.at(P0)).length, kp = await table(["hub", "gen"], { op: "db.set", params: { path: P0, hash: nw.hash, meta: nw.meta }, how: "keep" }, "Use version 2");
+    ok(was === "old" && await A.db.resolveText(P0) === "new" && (await A.db.meta(P0)).version === "2" && (await A.db.inspect(P0)).best.settled && (await A.ledger.at(P0)).length === n0, "a program in Hub, kept: every reader gets the decided version, nobody's vote is written for him");
+    await A.call("round.recognise", { add: { pactId: (await A.call("round.get", { path: kp.r.path })).pactId, deny: true } }); await sleep(400); ok(await A.db.resolveText(P0) === "old", "and when I no longer recognise that table, my own count is back");
+    // each time, with what the event brings
+    await table(["home", "door"], { op: "lamp.set", params: { who: "$who", on: true }, how: "each", on: "door.rang" }, "Light when it rings"); const a0 = asked; for (const e of [{ id: "r1", who: "mum" }, { id: "r1", who: "mum" }, { id: "r2", who: "dad" }]) A.emit("door.rang", e); await sleep(80);
+    ok(log.length === 3 && log[1].who === "mum" && log[2].who === "dad" && asked === a0, "each ring once, the same ring never twice, asked once for all: " + log.length);
+    // two devices of one owner
+    const T = LT.Round._state(A), L1 = (A.port = A.port || {}, A.port.live = A.port.live || {}), old = L1._authedPeers; L1._authedPeers = () => [{ pub: A.id.pubHex, authed: true, send: () => true }]; A._deviceId = "zz"; const home = [...A.trust.activityHome(), "pact-done"];
+    const off = A.db.watch("", (p) => { const q = String(p).split("\n"); if (q.length === home.length + 2 && q[home.length] && q.at(-1) === "zz") A.db.writeJSON([...home, q[home.length], "aa"], { ts: Date.now() }).then(() => A.db.writeJSON([...home, q[home.length]], { caseId: q[home.length], dev: "aa", ts: Date.now() })); });
+    const two = await table(["home", "lamp2"], { op: "lamp.set", params: { on: false } }, "Lamp off"); await sleep(2200); off(); L1._authedPeers = old; ok(log.length === 3 && T.done.get(two.c) && T.done.get(two.c).dev === "aa", "my other device took its turn and left a receipt: this one does not do it again");
+    ok(/only db.set/.test(await A.call("matter.raise", [{ kind: "gen.do", text: "x", acts: [{ id: "a", label: "a", does: { op: "lamp.set", how: "keep" } }] }, { at: ["home"] }]).catch((e) => e.message)), "what cannot be kept says so");
+  }
+
   // ---- 7. Speed of round.list with 2,000 rounds -------------------------------------------
   {
     const bench = await bootNode("bench2k-after");

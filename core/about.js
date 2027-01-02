@@ -70,6 +70,7 @@
         reportCache: new Map(),
         metaCache: new Map(),
         settleCache: new Map(),
+        ruled: new Set(),
         summaryCache: new Map(),
         hidden: null,
         stopped: null,
@@ -561,7 +562,7 @@
         {
           id: "back",
           label: { en: "Back version", "zh-tw": "支持此版", "zh-cn": "支持此版" },
-          does: { op: "db.endorse", params: { path: segs, hash, meta: metaHash } },
+          does: { op: "db.set", params: { path: segs, hash, meta: metaHash }, how: "keep" },
         },
         { id: "stay", label: { en: "Stay", "zh-tw": "維持現版", "zh-cn": "维持现版" } },
         { id: "later", label: { en: "Later", "zh-tw": "稍後再看", "zh-cn": "稍后再看" } },
@@ -759,8 +760,20 @@
     }
   }
 
+  /** The rule a path settles by, applied to the one verdict. Rules are few; days pass, so they are looked at again hourly. */
+  async function applyRule(k, segs) {
+    const T = k.trust, src = "settle:" + keyOf(segs); if (!T || !T.keep || isSysPath(segs)) return;
+    const r = await standing(k, { path: segs }).catch(() => null), v = r && r.settle ? r.versions.find((x) => x.settled) : null;
+    if (r && r.settle) st(k).ruled.add(keyOf(segs)); else st(k).ruled.delete(keyOf(segs));
+    if (!v) return T.keep(src, null);
+    const c = (await k.ledger.at(segs).catch(() => [])).filter((x) => x.hash === v.hash && x.meta).sort((a, b) => b.ts - a.ts)[0];
+    T.keep(src, { path: segs, hash: v.hash, meta: (c && c.meta) || "" });
+  }
   function mount(k) {
     const s = st(k);
+    const due = new Map(), rule = (key) => { clearTimeout(due.get(key)); const t = setTimeout(() => { due.delete(key); applyRule(k, key.split("\n")).catch(() => {}); }, 60); if (t && t.unref) t.unref(); due.set(key, t); };
+    if (k.ledger && k.ledger.each) k.ledger.each("", (c) => { if (c.hash && c.path && c.path.endsWith("\n" + SETTLE)) rule(c.path.slice(0, -(SETTLE.length + 1))); }).catch(() => {});
+    const hourly = setInterval(() => { for (const key of s.ruled) rule(key); }, 3600000); if (hourly && hourly.unref) hourly.unref(); s.unwatch.push(() => clearInterval(hourly));
     if (k.db && k.db.watch) {
       s.unwatch.push(k.db.watch("", (path, pub, rec) => {
         if (!path) return;
@@ -769,7 +782,8 @@
         if (ri >= 0) { invalidate(s, ps.slice(0, ri), "rate"); return; }
         const ti = ps.indexOf("\n" + TALK + "\n");
         if (ti >= 0) { invalidate(s, ps.slice(0, ti), "talk"); return; }
-        if (ps.endsWith("\n" + SETTLE)) { invalidate(s, ps.slice(0, -(SETTLE.length + 1)), "settle"); return; }
+        if (ps.endsWith("\n" + SETTLE)) { invalidate(s, ps.slice(0, -(SETTLE.length + 1)), "settle"); rule(ps.slice(0, -(SETTLE.length + 1))); return; }
+        if (s.ruled.has(ps)) rule(ps);
         const ai = ps.indexOf("\n" + ASK + "\n");
         if (ai >= 0) {
           const nodeKey = ps.slice(0, ai);

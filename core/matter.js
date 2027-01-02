@@ -22,10 +22,11 @@
   const BAD_SEG = new Set(["__proto__", "constructor", "prototype", ".", ".."]);
   const FACT_TYPES = new Set(["text", "num", "tp", "time", "path", "person", "place", "image", "bool"]);
   const TAKE_TYPES = new Set(["num", "text", "time", "person", "pick"]);
-  const CLOSED_DOES = new Set([
-    "people.link", "people.set", "key.grant", "key.revoke",
-    "people.setLaw", "db.endorse", "db.remove", "bond.know",
-  ]);
+  // What an act does: { op, params, how?, on?, by? }. op is any service or any program's own ("lamp.set"), a key, a path, a
+  // thing: there is no list. how: "once" (kept by a receipt) · "keep" (db.set only: while the promise stands, this path IS
+  // this version, for every reader) · "each" (every time the event `on` happens; "$name" in params takes the event's field).
+  // by: "owner" (one of my devices does it, the default) · "device" (each of them does).
+  const OP_RE = /^[A-Za-z][\w-]{0,47}\.[A-Za-z]\w{0,47}$/, HOWS = new Set(["once", "keep", "each"]);
   const WAY_OPS = new Set(["==", "!=", "<", "<=", ">", ">=", "in", "contains"]);
   const STATES = ["open", "mine", "done", "auto"];
   const ST_OPEN = 0, ST_MINE = 1, ST_DONE = 2, ST_AUTO = 3, ST_HUSH = 4;
@@ -153,10 +154,15 @@
     if (d == null) return undefined;
     if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("invalid does");
     const op = String(d.op || "").trim();
-    if (!CLOSED_DOES.has(op)) throw new Error("does op not allowed: " + op);
+    if (!OP_RE.test(op)) throw new Error("does op not allowed: " + op);
     const params = d.params !== undefined ? d.params : null;
     if (params !== null && typeof params !== "object") throw new Error("invalid does params");
-    return { op, params };
+    const out = { op, params };
+    if (d.how != null && d.how !== "once") { if (!HOWS.has(d.how)) throw new Error("does how: once, keep or each"); out.how = d.how; }
+    if (out.how === "keep" && op !== "db.set") throw new Error("only db.set can be kept");
+    if (out.how === "each") { out.on = str(d.on, 80); if (!out.on) throw new Error("each needs on: an event"); }
+    if (d.by === "device") out.by = "device";
+    return out;
   }
   function normTakes(list) {
     if (list == null) return undefined;
@@ -1420,17 +1426,22 @@
     }
     const ui = L() && L().ui;
     if (ui && typeof ui.confirm === "function") {
-      const ok = await ui.confirm(`Run ${does.op} for ${matter.kind}?`);
+      const G = L().Lang, text = G && G.pick ? G.pick(matter.text) : typeof matter.text === "string" ? matter.text : Object.values(obj(matter.text))[0] || matter.kind;
+      const ok = await ui.confirm(String(text) + "\n\n" + does.op + "  " + JSON.stringify(does.params == null ? "" : does.params).slice(0, 400));
       if (!ok) throw new Error("cancelled");
       return;
     }
     throw new Error("Confirmation required for " + does.op);
   }
-  async function execDoes(k, does, matter) {
-    const op = does && does.op;
-    if (!CLOSED_DOES.has(op)) throw new Error("does op not allowed: " + op);
-    await confirmDoes(k, does, matter);
-    const p = does.params;
+  /** o: { ev: the event of an "each", once: the receipt's name, sure: consent was given before }. */
+  async function execDoes(k, does, matter, o) {
+    const op = does && does.op, x = obj(o);
+    if (!OP_RE.test(String(op || ""))) throw new Error("does op not allowed: " + op);
+    if (!x.sure) await confirmDoes(k, does, matter);
+    const fill = (v) => (typeof v === "string" && /^\$\w+$/.test(v) && x.ev ? obj(x.ev)[v.slice(1)] : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, fill(b)])) : v);
+    let p = fill(does.params);
+    if (x.once && p && typeof p === "object" && !Array.isArray(p) && !/^(db|people|key|bond)\./.test(op)) p = Object.assign({}, p, { _once: x.once }); // a thing that must never act twice can check it too
+    if (op === "db.set") { const q = obj(p); return q.hash ? k.db.endorse(toSegs(q.path), String(q.hash), q.meta || undefined) : k.db.remove(toSegs(q.path)); }
     if (op === "db.endorse") {
       const o = obj(p);
       return k.db.endorse(toSegs(o.path), String(o.hash || ""), o.meta || undefined);
@@ -3113,8 +3124,7 @@
       _Index: Index,
       _merkleRoot: merkleRoot,
       _chunkLeafHash: chunkLeafHash,
-      CLOSED_DOES: [...CLOSED_DOES],
-      execDoes,
+      execDoes, confirmDoes,
     },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/matter.js", __lt_core_matter);

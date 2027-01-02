@@ -1917,6 +1917,12 @@
         pathTags: scope ? scope.tags.map((t) => t.raw) : null,
         scopeAt: scope ? scope.at : null,
       });
+      const kept = this._kept && this._kept.size ? this.keptAt(path) : null;
+      if (kept) {
+        const r = opts.counted ? null : await this.best(path, Object.assign({}, opts, { counted: true }));
+        if (opts.counted) { /* the plain count, asked for below */ }
+        else return kept.hash ? stamp(Object.assign({ votes: 0, total: 0, tally: [], signers: [], mineC: null }, r, { hash: kept.hash, meta: kept.meta, settled: kept.src, mine: !!(r && r.mineC && r.mineC.hash === kept.hash) })) : null;
+      }
 
       const author = this.pathAuthor(path);
       if (author) {
@@ -1944,6 +1950,20 @@
       return r ? stamp(r) : null;
     }
 
+    /** src says: while this stands, `path` is this version ("" = nothing). null takes it back. */
+    keep(src, v) {
+      if (!this._kept) { this._kept = new Map(); this._keptBy = new Map(); }
+      const old = this._keptBy.get(src); if (old) { const l = (this._kept.get(old) || []).filter((x) => x.src !== src); if (l.length) this._kept.set(old, l); else this._kept.delete(old); this._keptBy.delete(src); }
+      if (v && v.path && v.path.length) { const key = v.path.map(String).join("\n"); this._kept.set(key, [...(this._kept.get(key) || []), { src, hash: v.hash, meta: v.meta || "", pact: v.pact || "", ts: v.ts || 0 }]); this._keptBy.set(src, key); }
+    }
+    /** A table speaks before a general rule; the same people's later word replaces their earlier one; two different tables that
+     *  disagree settle nothing, and the plain count stands until people say more. */
+    keptAt(path) {
+      const l = this._kept.get((Array.isArray(path) ? path : String(path).split(/[\n/]/).filter(Boolean)).map(String).join("\n")); if (!l) return null;
+      const t = l.filter((x) => x.pact), by = new Map(); for (const x of t) { const o = by.get(x.pact); if (!o || x.ts > o.ts) by.set(x.pact, x); }
+      const v = [...by.values()]; if (v.length) return v.every((x) => x.hash === v[0].hash) ? v[0] : null;
+      return l.find((x) => !x.pact) || null;
+    }
     async _tally(path, voters, requireOwnIfSolo = true) {
       const rawClaims = await this.ledger.at(path);
       if (!rawClaims.length) return null;

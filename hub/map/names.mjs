@@ -342,24 +342,15 @@ export class NamesStore {
     }
 
     // Check if an about/round settle rule has settled a specific version on this path
-    let settledHash = '';
     let standing = null;
     if (k && typeof k.call === 'function' && (!k._svc || k._svc.has('about'))) {
       try {
         const st = await k.call('about.standing', { path: segs }).catch(() => null);
         if (st && Array.isArray(st.versions)) standing = st;
-        if (st && st.settle && Array.isArray(st.versions)) {
-          const settled = st.versions.filter((x) => x.settled).sort((a, b) => (b.trustHeads || b.heads || 0) - (a.trustHeads || a.heads || 0));
-          if (settled.length && byHash.has(settled[0].hash)) settledHash = settled[0].hash;
-        }
       } catch {}
     }
 
     const ranked = [...byHash.values()].sort((a, b) => {
-      if (settledHash) {
-        if (a.hash === settledHash) return -1;
-        if (b.hash === settledHash) return 1;
-      }
       return ((b.hash === best) - (a.hash === best)) || (b.votes - a.votes) || (b.ts - a.ts);
     });
 
