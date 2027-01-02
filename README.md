@@ -21,6 +21,29 @@ shell, Node, and later on small boards. No centre has to approve anything.
 
 The same EUS body, screen by screen. Each clip is what lands in your hands.
 
+### A whole desktop in the browser
+
+**Files, a map, keys, books and an editor share one desk.** Drag a window, dock it, enlarge it, close it. The bar keeps what is open. The menu starts the rest.
+
+<p align="center">
+<img src="site/media/readme/desk.gif" width="720" alt="Floating windows, files, a map, keys and an editor on one desktop" />
+</p>
+
+<table>
+<tr>
+<td width="50%"><img src="site/media/readme/desk-menu.png" alt="The menu lists the apps you can start" /></td>
+<td width="50%"><img src="site/media/readme/desk-files.png" alt="Files stay in folders you can open" /></td>
+</tr>
+<tr>
+<td><img src="site/media/readme/desk-map.png" alt="A map window on the same desk" /></td>
+<td><img src="site/media/readme/desk-keys.png" alt="Keys sit in their own window, with the same controls" /></td>
+</tr>
+<tr>
+<td><img src="site/media/readme/desk-chrome.png" alt="A window docks, enlarges and closes" /></td>
+<td><img src="site/media/readme/desk-bar.png" alt="The bar keeps the start button and running apps" /></td>
+</tr>
+</table>
+
 ### Your key stays with you
 
 **Your identity is three things you remember.** No sign-up server holds a copy.
@@ -37,7 +60,7 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ### Daily life, without a company in the middle
 
-**WorldTalk is chat, Topic, LIVE, calls and remote help.** Topic and LIVE sit on the same square.
+**WorldTalk is chat, Topic, LIVE and calls.** Topic and LIVE sit on the same square.
 
 ![Topic and LIVE on a public square](site/media/readme/topic.gif)
 
@@ -45,17 +68,13 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ![Go LIVE and talk with the people watching](site/media/readme/live.gif)
 
-**Apps plug into your chats.** Signed forms and tools, one tap away.
-
-![A signed form inside a chat](site/media/readme/wtchat.gif)
-
 **Small group calls link peer to peer.** Larger ones relay through each other.
 
 ![Mesh video call with six people](site/media/readme/call.gif)
 
-**Share your screen, or ask for help.** Whole EUS, one app, or an area. They can point. Control waits until you tap Allow.
+**Apps plug into your chats.** Signed forms and tools, one tap away. The same chat can share a screen, or a remote desktop once you allow it.
 
-![Show my screen with scope and allow-control](site/media/readme/remote.gif)
+![A signed form inside a chat](site/media/readme/wtchat.gif)
 
 **Trade directly,** matched by words, place and time.
 
@@ -71,11 +90,7 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ### One inbox for what needs your word
 
-**Doors, parcels, clinics and cities all ask you in the same place.**
-
-![ConSense Now inbox](site/media/readme/now.gif)
-
-**Hold once and answer 1,720 of the same ask.** Each app can still check its own batch.
+**Doors, parcels, clinics and cities all ask you in the same place. Hold once and answer 1,720 of the same ask.**
 
 ![Answer a batch of 1,720 asks](site/media/readme/bulk.gif)
 
@@ -97,19 +112,15 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ![Consensus versions people backed](site/media/readme/updates.gif)
 
-**Books grow notes from people you trust.** Only the pages you open are fetched.
+**Read editions side by side.** King James and 和合本, Genesis 1. Only the pages you open are fetched.
 
-![Living library of editions and notes](site/media/readme/library.gif)
+![Genesis 1 in English and Chinese, side by side](site/media/readme/bible.gif)
 
 ### The Earth, and the same body on every screen
 
 **Pull from a city to the whole Earth.** Search a place: weather, a round table, offers, talk.
 
 ![Earth map from a city to the globe and back](site/media/readme/earth.gif)
-
-**A whole desktop in the browser,** running the same signed apps.
-
-![Windows, files and library on one desktop](site/media/readme/windows.gif)
 
 **Lost the key? Friends vouch, and move their bond to your new key.**
 
