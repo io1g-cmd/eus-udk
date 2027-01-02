@@ -305,7 +305,7 @@ try {
   ok(body.includes("只有简体") || body.includes("做") || body.includes("Missing labels"), "missing labels and languages still render");
   const html = drewFake ? inside + await phone.locator(".hm-l").innerHTML() : "";
   ok(!html.includes("<img") && (await phone.evaluate(() => window.__xss || 0)) === 0, "HTML in every field is escaped");
-  ok(body.includes("Empty from") && body.includes("hello") && body.includes("/a/b") && (body.includes("✓") || body.includes("✕")), "every fact type renders");
+  ok(body.includes("Empty from") && body.includes("hello") && inside.includes('title="/a/b"') && (body.includes("✓") || body.includes("✕")), "every fact type renders");
 
   const takeCard = await openRow(phone, phone.locator(".ca.rw").filter({ hasText: "A made-up matter" }).first());
   if (await takeCard.locator("[data-act='1']").count()) {

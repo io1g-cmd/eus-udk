@@ -28,7 +28,7 @@ try {
     await N.page.evaluate(async () => {
       await window.kernel.call("people.setLaw", [["home"], "friend", { row: "L", mode: "E", freq: 60 }]);
       await window.kernel.call("people.setLaw", [["home"], "friend", { row: "D", mode: "E", freq: 60 }]);
-      window.kernel._matterConfirmDoes = async () => { window.__doesCount = (window.__doesCount || 0) + 1; return true; };
+      window.kernel._matterConfirmDoes = async () => { window.__asked = (window.__asked || 0) + 1; return true; }; window.kernel.on("round", (e) => { if (e && e.t === "done") window.__doesCount = (window.__doesCount || 0) + 1; }); // what was done, not what was asked
     });
   }
   const doorMatter = await A.page.evaluate(async (tp) => {
@@ -55,7 +55,7 @@ try {
   // Scroll inside the sheet so [data-where] tiles are above the sticky Start button
   const whereHome = fA.locator("[data-where] button, [data-where] [data-r]").filter({ hasText: /home/i }).first();
   await whereHome.scrollIntoViewIfNeeded().catch(() => {});
-  await rig.press(whereHome, { force: true });
+  await rig.press(whereHome); // no force: whatever lies over it lies over it for everybody
   const allBtn = fA.locator("[data-rule] button[data-pass=all]");
   await allBtn.scrollIntoViewIfNeeded().catch(() => {});
   if (await allBtn.isVisible().catch(() => false)) await rig.press(allBtn);
@@ -131,6 +131,7 @@ try {
     return (rA.doesCount === 1 && rB.doesCount === 1 && rA.tags.includes("home-bot") && rB.tags.includes("home-bot")) ? { rA, rB } : null;
   }, 20000, 300);
   ok(!!doneBoth, `door \`does\` ran EXACTLY ONCE on BOTH devices after 2-of-2 signatures (${doneBoth ? `A=${doneBoth.rA.doesCount}, B=${doneBoth.rB.doesCount}` : "timeout"})`);
+  await A.page.waitForTimeout(2500); const end = await Promise.all([A, B].map((n) => n.page.evaluate(async () => [window.__doesCount || 0, window.__asked || 0, (await window.kernel.ledger.childrenOf([...window.kernel.trust.activityHome(), "pact-done"])).length]))); ok(end.every(([did, asked, receipts]) => did === 1 && asked === 0 && receipts === 1), "still once, with one receipt each, and nobody who signed was asked again: " + JSON.stringify(end));
   await rig.shot(A.page, "09-settled-mom");
   await rig.shot(B.page, "10-settled-me");
 

@@ -245,7 +245,7 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
   const lab = (path, label) => {
     const p = (Array.isArray(path) ? path : String(path || "").split("/")).filter(Boolean), leaf = p[p.length - 1] || "", say = String(label == null ? "" : label), key = p.join("/"); if (!leaf || key.includes("~") || (say && say !== leaf)) return esc(say);
     if (!NM.has(key)) { ask.add(key); if (!askT) askT = setTimeout(async () => { askT = 0; const l = [...ask].slice(0, 48); for (const x of l) ask.delete(x); const r = await kernel.call("able.cards", { paths: l.map((x) => x.split("/")) }).catch(() => null); if (!r || !alive) return; l.forEach((x, i) => { if (r[i]) NM.set(x, r[i].name); }); if (NM.size > 3000) NM.clear(); for (const e of root.querySelectorAll("[data-lab]")) { const n = NM.get(e.dataset.lab); if (n && e.textContent !== n) e.textContent = n; } }, 30); }
-    return `<span data-lab="${esc(key)}">${esc(NM.get(key) || say || leaf)}</span>`;
+    return `<span data-lab="${esc(key)}" title="/${esc(key)}">${esc(NM.get(key) || say || leaf)}</span>`;
   };
   const base = {
     lab,

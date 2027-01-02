@@ -19,11 +19,12 @@ LT.registerApp("consense/case", function (kernel, LT, target) {
       if (f.t === "image") return T.shown; if (f.t === "tp") return fmt(v) + " TP"; if (f.t === "time") return ago(v); if (f.t === "path") return "/" + [].concat(v).join("/").replace(/^\/+/, ""); if (f.t === "bool") return v ? "✓" : "✕";
       if (f.t === "num") return Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 }) + (f.u ? " " + tx(f.u) : ""); return tx(v);
     };
+    const show = (f, v) => (f.t === "path" && v && ctx.lab ? ctx.lab(Array.isArray(v) ? v : String(v), "") : esc(val(f, v)));
     /** A fact as a person reads it: its name, its value, and what it was before when it changes. */
     const fact = (f) => {
       const was = f.was !== undefined, num = f.t === "num" || f.t === "tp", up = was && num && f.v > f.was, top = was && num ? Math.max(Math.abs(f.v), Math.abs(f.was)) || 1 : 1;
       if (f.t === "image") return `<div class="ca-f d"><small>${esc(tx(f.k))}</small><button type="button" class="ca-im" data-im="${esc([].concat(f.v).join("\n"))}">${esc(T.shown)}</button></div>`;
-      return `<div class="ca-f${was ? " d" : ""}"><small>${esc(tx(f.k))}</small><b class="num">${was ? `<s>${esc(val(f, f.was))}</s> ${num ? (up ? "↗" : "↘") : "→"} ` : ""}${esc(val(f, f.v))}</b>${was && num ? `<span class="ca-b"><i style="width:${Math.abs(f.was) / top * 100}%"></i><i style="width:${Math.abs(f.v) / top * 100}%"></i></span>` : ""}</div>`;
+      return `<div class="ca-f${was ? " d" : ""}"><small>${esc(tx(f.k))}</small><b class="num">${was ? `<s>${show(f, f.was)}</s> ${num ? (up ? "↗" : "↘") : "→"} ` : ""}${show(f, f.v)}</b>${was && num ? `<span class="ca-b"><i style="width:${Math.abs(f.was) / top * 100}%"></i><i style="width:${Math.abs(f.v) / top * 100}%"></i></span>` : ""}</div>`;
     };
     const app = (a, s) => `<span class="ca-app" style="width:${s || 34}px;height:${s || 34}px;background:hsl(${hue([].concat(a.path || a.name).join("/"))} 45% 42%)">${a.icon && /^<svg/.test(a.icon) ? a.icon : esc([...String(tx(a.name) || "?")][0].toUpperCase())}</span>`;
     const due = (t) => { if (!t) return ""; const d = t - Date.now(); return `<span class="ca-due${d < 36e5 ? " hot" : ""}">${d < 0 ? esc(T.late) : esc(ago(Date.now() - d)) + " " + esc(T.left)}</span>`; };
@@ -109,7 +110,7 @@ LT.registerApp("consense/case", function (kernel, LT, target) {
         if (!(a.takes || []).length) return go(a, {});
         if (was) return;
         b.setAttribute("aria-expanded", "true");
-        takes(box, a, (args) => go(a, args), n > 1);
+        takes(box, a, (args) => go(a, args), n > 1, m.at);
       };
       const f = (n2, fn) => { const b = el.querySelector(`[data-f=${n2}]`); if (b) b.onclick = () => { try { const r = fn(); if (r && r.catch) r.catch(fail); } catch (e) { fail(e); } }; };
       f("all", () => (o.onOpen ? o.onOpen(p) : list(p, o))); f("way", () => way(p, null, o)); f("pass", () => pass(q, o));
@@ -126,22 +127,22 @@ LT.registerApp("consense/case", function (kernel, LT, target) {
       return el;
     }
     /** What an act still wants to know, as plain controls made from its own description. */
-    function takes(box, a, done, many) {
+    function takes(box, a, done, many, at) {
       const v = {};
       box.innerHTML = `<form class="ca-in">${a.takes.map((t, i) => t.t === "num" ? `<label><span>${esc(tx(t.k))}</span><b class="num" data-o="${i}"></b><input type="range" name="t${i}" min="${+t.min || 0}" max="${+t.max || 100}" step="${+t.step || 1}" value="${t.v != null ? +t.v : +t.min || 0}"></label>`
         : t.t === "pick" ? `<label><span>${esc(tx(t.k))}</span><select class="cs-in" name="t${i}">${(t.opts || []).map((x) => `<option value="${esc(x.id != null ? x.id : x)}">${esc(tx(x.label || x))}</option>`).join("")}</select></label>`
-        : t.t === "time" ? `<label><span>${esc(tx(t.k))}</span><input class="cs-in" type="datetime-local" name="t${i}" required></label>` : `<label><span>${esc(tx(t.k))}</span><input class="cs-in" name="t${i}" required maxlength="500"></label>`).join("")}<button class="cs-b p">${esc(tx(a.label))}</button></form>`;
+        : t.t === "time" ? `<label><span>${esc(tx(t.k))}</span><input class="cs-in" type="datetime-local" name="t${i}" required></label>` : t.t === "person" ? `<label><span>${esc(tx(t.k))}</span><input name="t${i}" type="hidden"><button type="button" class="cs-b" data-pp="${i}" style="text-align:start">${esc(T.whom)}…</button></label>` : `<label><span>${esc(tx(t.k))}</span><input class="cs-in" name="t${i}" required maxlength="500"></label>`).join("")}<button class="cs-b p">${esc(tx(a.label))}</button></form>`;
       const f = box.querySelector("form"), show = () => a.takes.forEach((t, i) => { const o = box.querySelector(`[data-o="${i}"]`); if (o) o.textContent = f.elements["t" + i].value + (t.u ? " " + tx(t.u) : ""); });
-      f.oninput = show; show();
+      f.oninput = show; show(); for (const b of f.querySelectorAll("[data-pp]")) b.onclick = () => kernel.call("relation.pick", { title: tx(a.takes[+b.dataset.pp].k), at }).then((l) => { if (l && l[0]) { f.elements["t" + b.dataset.pp].value = l[0].pub; b.textContent = String(l[0].name || l[0].tid).split("@")[0]; } }).catch(fail);
       const btn = f.querySelector("button"); if (many) { btn.type = "button"; btn.classList.add("many"); btn.innerHTML = `<i></i><span>${esc(tx(a.label))}</span>`; ctx.hold(btn, () => f.reportValidity() && f.onsubmit({ preventDefault() {} })); }
-      f.onsubmit = (e) => { e.preventDefault(); a.takes.forEach((t, i) => { const x = f.elements["t" + i].value; v[t.id || (typeof t.k === "string" ? t.k : t.k.en)] = t.t === "num" ? +x : t.t === "time" ? +new Date(x) : x; }); done(v); };
+      f.onsubmit = (e) => { e.preventDefault(); const miss = [...f.querySelectorAll("[data-pp]")].find((b) => !f.elements["t" + b.dataset.pp].value); if (miss) return miss.click(); a.takes.forEach((t, i) => { const x = f.elements["t" + i].value; v[t.id || (typeof t.k === "string" ? t.k : t.k.en)] = t.t === "num" ? +x : t.t === "time" ? +new Date(x) : x; }); done(v); };
     }
     /** From now on: the same answer for what is like this. Each part widens or narrows by a tap, and
      *  my own past says how well it fits before it is kept. */
     function way(p, actId, o) {
       const m = p.one || p, segs = [].concat(p.at || m.at || []), f = m.from || {}, nums = (m.facts || []).filter((x) => x.t === "num" || x.t === "tp");
       const st = { at: segs.length, who: (f.tags || []).length ? "tag" : f.pub ? "pub" : "any", act: actId || (m.acts[0] && m.acts[0].id), when: null, until: 0, hop: 0, share: 0, like: 0, cap: 0 };
-      const chips = (k, list) => `<div class="cs-chips">${list.map(([v, l]) => `<button type="button" class="cs-chip" data-k="${k}" data-v="${esc(v)}" aria-pressed="${String(st[k]) === String(v)}">${esc(l)}</button>`).join("")}</div>`;
+      const chips = (k, list) => `<div class="cs-chips">${list.map(([v, l]) => `<button type="button" class="cs-chip" data-k="${k}" data-v="${esc(v)}" aria-pressed="${String(st[k]) === String(v)}">${k === "at" && ctx.lab ? ctx.lab(l, "") : esc(l)}</button>`).join("")}</div>`;
       const s = sheet(T.way, `<div data-b></div>`), b = s.el.querySelector("[data-b]");
       const spec = () => ({ match: { at: segs.slice(0, st.at), kind: m.kind, from: st.who === "tag" ? { tag: f.tags[0] } : st.who === "pub" ? { pub: f.pub } : { any: true }, when: [st.when && [st.when.k, st.when.op, st.when.v], st.hop && ["~hop", "<=", st.hop], st.share && ["~share:" + st.act, ">=", st.share], st.share && ["~reached", ">=", 5], st.like && ["~like", ">=", st.like / 100]].filter(Boolean) }, then: { act: st.act, args: {} }, until: st.until ? Date.now() + st.until * 864e5 : 0, cap: st.cap ? { n: st.cap, per: "day" } : undefined });
       let g = 0, sn = null;

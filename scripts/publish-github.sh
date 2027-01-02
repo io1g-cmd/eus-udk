@@ -7,7 +7,8 @@
 #
 # This never rewrites linetree history and never touches your working tree. It builds a
 # snapshot commit from HEAD's tree on top of the mirror's tip, drops the PRIVATE list, and
-# pushes. If someone else added commits there it stops: merge them, then pass --merged=<tip>. Run it whenever you want GitHub to catch up:
+# pushes. README.md is kept on GitHub: whatever it says there is what is published. If someone else changed anything
+# else there it stops: merge it, then pass --merged=<tip>. Run it whenever you want GitHub to catch up:
 #
 #   scripts/publish-github.sh            # run the test gate, then publish
 #   scripts/publish-github.sh --dry-run   # run the gate + build the snapshot, don't push
@@ -80,19 +81,22 @@ export GIT_INDEX_FILE="$(mktemp)"
 trap 'rm -f "$GIT_INDEX_FILE"' EXIT
 git read-tree "$BASE"
 for f in "${PRIVATE[@]}"; do git rm --cached -q --ignore-unmatch "$f"; done
-TREE="$(git write-tree)"
-
 # The only parent is the mirror's own tip, so no local history (and none of its co-author
 # trailers) reaches GitHub. commit-tree takes only our message, so no trailer leaks through.
 SUBJECT="EUS UDK — public snapshot (backup/distribution)"
 git fetch -q "$REMOTE" "$BRANCH"
 TIP="$(git rev-parse FETCH_HEAD)"
-if [ "$(git log -1 --format=%s "$TIP")" != "$SUBJECT" ] && [[ -z "$MERGED" || "$TIP" != "$MERGED"* ]]; then
+LAST="$(git log --format='%H %s' "$TIP" | awk -v s="$SUBJECT" '!f && substr($0, 42) == s { print $1; f = 1 }')"
+OTHER="$(git diff --name-only "${LAST:-$(git hash-object -t tree /dev/null)}" "$TIP" | grep -vx 'README.md' || true)"
+if [ -n "$OTHER" ] && [[ -z "$MERGED" || "$TIP" != "$MERGED"* ]]; then
   echo "the mirror has work that did not come from this script:"
-  git log -5 --format='  %h %s' "$TIP"
+  printf '  %s\n' $OTHER
   echo "merge it here first, then run again with --merged=$TIP"
   exit 1
 fi
+README="$(git rev-parse -q --verify "$TIP:README.md" || true)"
+if [ -n "$README" ]; then git update-index --add --cacheinfo "100644,$README,README.md"; fi
+TREE="$(git write-tree)"
 COMMIT="$(git commit-tree "$TREE" -p "$TIP" -m "$SUBJECT")"
 git update-ref refs/publish/"$BRANCH" "$COMMIT"
 echo "snapshot commit $COMMIT ($(git ls-tree -r --name-only "$TREE" | wc -l | tr -d ' ') files)"

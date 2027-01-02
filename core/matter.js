@@ -150,6 +150,14 @@
   }
 
   // ---- matter body validation ---------------------------------------------------------------
+  /** What an "each" listens for: an event, and what has to be so in it: "boiler.cold?zone=z2&temp<=10". Conditions live in the
+   *  name itself, so a device too old to read them hears nothing, and never acts without them. */
+  function hearing(on) {
+    const [ev, q] = String(on || "").split("?"), dec = (x) => { try { return decodeURIComponent(x); } catch { return null; } };
+    const tests = (q === undefined ? [] : q.split("&")).slice(0, 8).map((x) => { const m = /^([^<>=]+)(<=|>=|=)(.*)$/.exec(x), a = m && dec(m[1]), b = m && dec(m[3]); return m && a && b != null && !BAD_SEG.has(a) ? [a, m[2], b] : null; });
+    const one = (t, d) => { if (!t) return false; const v = t[0].split(".").reduce((a, b) => (a && typeof a === "object" ? a[b] : undefined), d); if (v == null) return false; return t[1] === "=" ? String(v) === t[2] : t[2].trim() !== "" && Number.isFinite(Number(v)) && Number.isFinite(Number(t[2])) && (t[1] === "<=" ? Number(v) <= Number(t[2]) : Number(v) >= Number(t[2])); };
+    return { ev, tests, ok: (d) => tests.every((t) => one(t, obj(d))) };
+  }
   function normDoes(d) {
     if (d == null) return undefined;
     if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("invalid does");
@@ -160,7 +168,7 @@
     const out = { op, params };
     if (d.how != null && d.how !== "once") { if (!HOWS.has(d.how)) throw new Error("does how: once, keep or each"); out.how = d.how; }
     if (out.how === "keep" && op !== "db.set") throw new Error("only db.set can be kept");
-    if (out.how === "each") { out.on = str(d.on, 80); if (!out.on) throw new Error("each needs on: an event"); }
+    if (out.how === "each") { out.on = str(d.on, 240); const h = hearing(out.on); if (!h.ev) throw new Error("each needs on: an event"); if (h.tests.includes(null) || String(d.on).length > 240) throw new Error("each: a condition that cannot be read"); }
     if (d.by === "device") out.by = "device";
     return out;
   }
@@ -1725,7 +1733,7 @@
       body,
     });
     if (res.dropped) return;
-    scheduleEmit(k, { t: "in", at: parsed.at, n: 1 });
+    scheduleEmit(k, { t: "in", at: parsed.at, n: 1 }); if (!res.existed && k._able && k._able.told) k._able.told(body.acts, signer);
     if (!res.existed && signer !== k.id.pubHex) {
       const job = s.wayQueue.then(() => maybeApplyWays(k, s, res.slot, body, signer).catch(() => {}));
       s.wayQueue = job;
@@ -3132,7 +3140,7 @@
       _Index: Index,
       _merkleRoot: merkleRoot,
       _chunkLeafHash: chunkLeafHash,
-      execDoes, confirmDoes,
+      execDoes, confirmDoes, hearing,
     },
   });
   if (window.LT && LT.registerSource) LT.registerSource("core/matter.js", __lt_core_matter);

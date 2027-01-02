@@ -898,7 +898,7 @@
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : (o != null ? { path: o } : {}), { by: app.path.slice() });
       }
       if (ref.startsWith("able.")) { // what I usually choose is mine: other people's programs get the shapes, not the values
-        if (!/^able\.(at|cards?|tell)$/.test(ref)) throw denied("local");
+        if (!/^able\.(at|cards?|tell)$/.test(ref) && !(/^able\.(who|choices)$/.test(ref) && comesWith(app.key))) throw denied("local");
         const o = Array.isArray(params) ? params[0] : params;
         params = Object.assign({}, o && typeof o === "object" && !Array.isArray(o) ? o : { path: o }, { _guest: !comesWith(app.key) });
       }

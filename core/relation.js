@@ -2629,7 +2629,7 @@
       export: { hint: "export member list for a circle or all contacts {tag?, format?:'json'|'csv'}", sig: "<json>", readOnly: true },
       import: { hint: "import member list into a circle (JSON or CSV) {tag, members|csv, mode?:'add'|'replace', dry?}", sig: "<json>" },
       open: { hint: "the system's own relation panel; nothing changes until the person signs {who?: {tid,pub}|[..], circle?, at?: path|[paths], title?} -> {changed, batch}", sig: "<json>" },
-      pick: { hint: "choose people in the system's own list {title?, many?, circle?} -> [{tid,pub,name}] or null", sig: "<json>" },
+      pick: { hint: "choose people in the system's own list {title?, many?, circle?, at?} -> [{tid,pub,name}] or null", sig: "<json>" },
       health: { hint: "factual network observations with counts and changes", sig: "", readOnly: true },
     });
   }

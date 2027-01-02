@@ -111,7 +111,15 @@ LT.registerApp("consense/tree", function (kernel, LT, target) {
       inp.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); const b = O.querySelector("[data-ref]"); if (b && q) b.click(); else if (inp.value.trim().startsWith("/")) go("/" + pathOf(inp.value.trim()).join("/")); } };
       const p = paint().catch(fail); return { ready: p, set: (at) => { ref = at.length ? "/" + at.join("/") : ""; return paint(); }, name: (r) => names.get(r), close() { dead = true; clearTimeout(timer); } };
     }
-    return { mount, finder, CSS, T, bySay };
+    /** One thing out of all there is, for any field that wants one: what is likeliest here stands first (able.choices), a word finds
+     *  the rest, and whoever knows the address may still write it. o: { at, op, k, onPick(path, name) } */
+    function choose(title, o) {
+      const s = ctx.sheet(title, `<div class="fd"><div class="fd-c" data-l></div></div><div data-f style="margin-top:12px"></div>`, null, true), l = s.el.querySelector("[data-l]"), take = (v, n) => { s.close(); o.onPick(v, n); };
+      kernel.call("able.choices", { path: o.at || [], t: "path", op: o.op, k: o.k, limit: 6 }).catch(() => []).then((r) => { if (!l.isConnected) return; l.innerHTML = r.map((c, i) => `<button type="button" class="it" data-c="${i}">${ctx.tile(c, 36)}<span style="min-width:0"><b>${esc(c.name)}</b><small>${esc(c.sub || "")}</small></span></button>`).join(""); for (const b of l.querySelectorAll("[data-c]")) b.onclick = () => take(r[+b.dataset.c].v, r[+b.dataset.c].name); });
+      let at = [], name = ""; const f = s.el.querySelector("[data-f]"); finder(f, { at: [], lens: "matter", onPick: (p, n) => { at = p; name = n; go.disabled = !p.length; go.textContent = p.length ? zh("Use", "用", "用") + " " + n : zh("Choose", "選擇", "选择"); } });
+      f.insertAdjacentHTML("afterend", `<button type="button" class="cs-b p" data-go disabled style="width:100%;margin-top:12px;min-height:52px">${esc(zh("Choose", "選擇", "选择"))}</button>`); const go = s.el.querySelector("[data-go]"); go.onclick = () => take(at, name); return s;
+    }
+    return { mount, finder, choose, CSS, T, bySay };
   }
   return { title: "Lines", make };
 });

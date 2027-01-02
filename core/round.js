@@ -628,7 +628,7 @@
   }
 
   // ---- Carrying out: a recognised promise does what it says -----------------------------------
-  const DONE = "pact-done", TURN_MS = 1500, WAIT_MS = 60000;
+  const DONE = "pact-done", TURN_MS = 1500, WAIT_MS = 60000, SAME_MS = 3000;
   const mine = (k) => (k.trust && typeof k.trust.activityHome === "function" && k.db ? [...k.trust.activityHome(), DONE] : null);
   const devOf = (k) => k._deviceId || (L().Activity && L().Activity.deviceId ? L().Activity.deviceId(k) : "d0");
   const others = (k) => { const live = k.port && k.port.live; return live && live._authedPeers ? live._authedPeers().some((p) => p && p.pub === k.id.pubHex) : false; };
@@ -672,10 +672,16 @@
     const said = k.local ? await k.local.get(["round", "armed", ir.caseId]).catch(() => null) : null;
     if (!said && !(mat.mine && mat.mine.act === ir.tally.passed)) { try { await L().Matter.confirmDoes(k, does, mat); } catch { s.armed.delete(ir.caseId); return; } if (k.local) await k.local.set(["round", "armed", ir.caseId], 1).catch(() => {}); }
     s.armed.set(ir.caseId, { entry, ir, does, mat });
-    if (s.heard.has(does.on) || !k.on) return; s.heard.add(does.on);
-    k.on(does.on, async (ev) => {
-      const id = String((ev && ev.id) || (await sha256Canon(ev == null ? "" : ev))).replace(/[^\w.-]/g, "_").slice(0, 64);
-      for (const [cid, a] of s.armed) if (a && a.does.on === does.on && (await isRecognised(k, a.entry)).ok) deed(k, a.entry, a.ir, a.does, a.mat, cid + "." + id, { ev, sure: true }).catch(() => {});
+    const hear = L().Matter.hearing, name = hear(does.on).ev; if (s.heard.has(name) || !k.on) return; s.heard.add(name);
+    k.on(name, async (ev) => {
+      // An event with a name of its own is one deed for ever. One without is the same only while it is still sounding: the
+      // doorbell rings tomorrow too.
+      const at = Date.now(), own = ev && ev.id, h = String(own || (await sha256Canon(ev == null ? "" : ev))).replace(/[^\w.-]/g, "_").slice(0, own ? 64 : 48), n = Math.floor(at / SAME_MS), id = own ? h : h + "-" + n;
+      for (const [cid, a] of s.armed) {
+        if (!a) continue; const w = hear(a.does.on); if (w.ev !== name || !w.ok(ev) || !(await isRecognised(k, a.entry)).ok) continue;
+        if (!own) { const p = cid + "." + h + "-" + (n - 1), d = s.done.get(p); if (s.running.has(p) || (d && at - d.ts < SAME_MS)) continue; }
+        deed(k, a.entry, a.ir, a.does, a.mat, cid + "." + id, { ev, sure: true }).catch(() => {});
+      }
     });
   }
   async function maybeCarryOutRound(k, entry, onlyCaseId) {

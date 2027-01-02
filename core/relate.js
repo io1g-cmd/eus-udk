@@ -3,7 +3,7 @@
 // the program draws none of it and learns only that something was signed. What is pressed is held
 // here, its effect shown from the real rules, and nothing changes until the person signs.
 //   relation.open({ who?, circle?, at?, title? }) -> { changed, batch }
-//   relation.pick({ title?, many?, circle? })     -> [{ tid, pub, name }] | null
+//   relation.pick({ title?, many?, circle?, at? }) -> [{ tid, pub, name }] | null   (at: a place; who usually has a say there comes first)
 // Every act it signs is relation.apply / relation.circle: the same for ops, mi and any helper.
 (function __lt_core_relate() {
   const L = () => window.LT, t = (en, a, b) => (L().Lang ? L().Lang.t(en, a, b) : en);
@@ -78,7 +78,7 @@
     const load = async (more) => {
       const g = ++gen, r = await k.call("relation.find", { q, where: o.circle ? { tags: [o.circle] } : {}, limit: PAGE, after: more ? next : undefined }); if (g !== gen || !box.isConnected) return;
       next = r.next; if (!more) box.innerHTML = ""; const old = box.querySelector("[data-more]"); if (old) old.remove();
-      const items = r.items.concat(more || q ? [] : (o.extra || []).filter((p) => !r.items.some((x) => x.pub === p.pub)));
+      const fst = !q && o.first ? await o.first : [], top = new Set(fst.map((p) => p.pub)); if (g !== gen || !box.isConnected) return; const items = (more ? [] : fst).concat(r.items.filter((p) => !top.has(p.pub))).concat(more || q ? [] : (o.extra || []).filter((p) => !r.items.some((x) => x.pub === p.pub)));
       for (const p of items) { const d = document.createElement("div"); d.innerHTML = o.row(p); const b = d.firstElementChild; box.appendChild(b); o.bind(b, p); }
       if (!box.children.length) box.innerHTML = `<p class="rl-n">${esc(T.none)}</p>`;
       if (next) { const b = document.createElement("button"); b.type = "button"; b.className = "rl-r"; b.dataset.more = 1; b.innerHTML = `<span><b>${esc(T.more)}</b></span><small class="rl-num">${box.children.length} / ${r.total}</small>`; b.onclick = () => load(true).catch(fail); box.appendChild(b); }
@@ -94,7 +94,7 @@
       const end = (v) => { live.delete(k); P.off(); res(v); }; live.set(k, () => end(null)); P.x.onclick = () => end(null); P.el.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); end(null); } };
       P.hd.textContent = String(o.title || T.choose).slice(0, 80); bd.innerHTML = `<input class="rl-find" type="search" aria-label="${esc(T.find)}" placeholder="${esc(T.find)}" autocomplete="off"><div class="rl-set" style="margin-top:10px"></div>`;
       const foot = () => { ft.hidden = !o.many; if (!o.many) return; ft.innerHTML = `<span class="rl-num">${got.size}</span><button type="button" class="rl-b">${esc(T.choose)}</button>`; const b = ft.querySelector("button"); b.disabled = !got.size; b.onclick = () => end([...got.values()]); }; foot();
-      const list = peopleList(k, T, bd.querySelector(".rl-set"), { circle: o.circle, row: (x) => `<button type="button" class="rl-r" aria-pressed="${got.has(x.pub)}">${face(x.name, x.pub)}<span><b>${esc(x.name)}</b><small>${esc(x.tid)}</small></span><i style="font-style:normal">${got.has(x.pub) ? "✓" : ""}</i></button>`, bind: (b, x) => { b.onclick = () => { const v = { tid: x.tid, pub: x.pub, name: x.name }; if (!o.many) return end([v]); if (got.has(x.pub)) got.delete(x.pub); else got.set(x.pub, v); b.setAttribute("aria-pressed", String(got.has(x.pub))); b.lastElementChild.textContent = got.has(x.pub) ? "✓" : ""; foot(); }; } });
+      const list = peopleList(k, T, bd.querySelector(".rl-set"), { circle: o.circle, first: o.at && !o.circle && k._svc.has("able") ? k.call("able.who", { path: segs(o.at), limit: 8 }).then((w) => w.people).catch(() => []) : null, row: (x) => `<button type="button" class="rl-r" aria-pressed="${got.has(x.pub)}">${face(x.name, x.pub)}<span><b>${esc(x.name)}</b><small>${esc(x.tid)}</small></span><i style="font-style:normal">${got.has(x.pub) ? "✓" : ""}</i></button>`, bind: (b, x) => { b.onclick = () => { const v = { tid: x.tid, pub: x.pub, name: x.name }; if (!o.many) return end([v]); if (got.has(x.pub)) got.delete(x.pub); else got.set(x.pub, v); b.setAttribute("aria-pressed", String(got.has(x.pub))); b.lastElementChild.textContent = got.has(x.pub) ? "✓" : ""; foot(); }; } });
       finder(bd, T, list.find); P.x.focus({ preventScroll: true });
     });
   }
