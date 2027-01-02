@@ -1,0 +1,47 @@
+// node test/able.mjs — programs nobody has heard of, data nobody has described, at any depth: what can be done is inferred.
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+globalThis.window = globalThis;
+globalThis.localStorage = { _d: new Map(), getItem(k) { return this._d.has(k) ? this._d.get(k) : null; }, setItem(k, v) { this._d.set(k, String(v)); }, removeItem(k) { this._d.delete(k); } };
+const html = readFileSync(join(root, "index.html"), "utf8");
+const list = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]).filter((f) => /^(sys|core|net)\/|^(linetree|kernel)\.js$|^vendor\/(qrcodegen|noble)/.test(f));
+for (const f of [...list, "foundation/groups.js"]) (0, eval)(readFileSync(join(root, f), "utf8"));
+
+const { LT, LineTree } = globalThis;
+const { U, Place, Pace } = LT;
+let pass = 0, fail = 0;
+const ok = (c, n) => { c ? pass++ : (fail++, console.error("FAIL:", n)); };
+const until = async (fn, ms = 2000) => { const end = Date.now() + ms; while (!(await fn())) { if (Date.now() > end) return false; await U.sleep(5); } return true; };
+
+const boot = async (n) => { const k = await LT.Kernel.boot(await LT.deriveIdentity([n, n, n], n + "@x")); k.port.stop(); try { k.p2p.signal.close(); } catch {} k._matterConfirmDoes = async () => true; return k; };
+const A = await boot("able-a"), B = await boot("able-b"), did = [], W = (p, v, m) => A.db.writeJSON(p, v, m);
+// a boiler program: no docs, no hints, its own way of keeping things, five levels down
+A.svc("boiler", { turn: (p) => { did.push(p); return true; }, readTemp: () => 20, _private: () => 1 });
+const Z = (i, v) => ["hub", "house", "boiler", "zone", "z" + i, "valve", "v" + v];
+for (let i = 1; i <= 3; i++) for (let v = 1; v <= 3; v++) await W(Z(i, v), { on: i % 2 === 0, level: 10 * v, mode: v % 2 ? "eco" : "max", at: { lat: 22, lng: 114 }, sealCode: "x", password: "hunter2" }, { kind: "valve" });
+let r = await A.call("able.at", { path: Z(1, 1) }), f = Object.fromEntries(r.fields.map((x) => [x.k, x]));
+ok(f.on.t === "bool" && f.level.t === "num" && f.level.max === 30 && f.mode.t === "pick" && f.mode.opts.includes("max") && f.at.t === "place" && !f.password, "the shape of unknown data: " + r.fields.map((x) => x.k + ":" + x.t).join(" "));
+ok(r.what.kind === "valve" && r.acts.some((a) => a.op === "db.put" && a.label === "on" && a.params.set.on === true) && r.acts.some((a) => a.op === "boiler.turn") && !r.acts.some((a) => /readTemp|_private/.test(a.op)), "what it is, its switch the other way round, and what its program can do though it never said so: " + r.acts.slice(0, 5).map((a) => a.op + "(" + a.label + ")").join(", "));
+// it is used on one valve; the next valve is offered the same, pointed at itself
+for (let i = 0; i < 4; i++) await A.call("boiler.turn", { zone: "z1", valve: "v1", to: 21.5, pin: "1234", note: "x".repeat(400) });
+r = await A.call("able.at", { path: Z(3, 2) }); const t = r.acts.find((a) => a.op === "boiler.turn");
+ok(t === r.acts[0] && t.params.zone === "z3" && t.params.valve === "v2" && t.params.to === 21.5 && !("pin" in t.params) && t.takes.find((x) => x.k === "pin").t === "secret" && !("note" in t.params), "learned on one, offered for another, each level renamed, first in the list: " + JSON.stringify(t.params));
+await U.sleep(2300); const kept = JSON.stringify(await A.local.get(["able"])); ok(!/1234|hunter2|xxxx/.test(kept) && kept.length < 20000, "nothing secret or long is kept: " + kept.length + " bytes");
+// built-in acts are learned the same way
+await A.call("people.link", ["bob@x", B.id.pubHex, "friend"]); ok((await A.call("able.at", { path: ["contact", A.id.traceid, A.id.pubHex, "to", "bob@x", B.id.pubHex] })).acts.every((a) => a.op !== "able.forget"), "the system's own acts go through the same door");
+// versions, and an event to hang it on
+const T = ["hub", "house", "tool"]; await A.db.writeText(T, "one", { version: "1.0" }); await B.db.writeText(T, "two", { version: "2.0" }); for (const c of await B.ledger.at(T)) { await A.blobs.put(await B.blobs.get(c.hash)); await A.blobs.put(await B.blobs.get(c.meta)); await A.ledger.merge(Object.assign({}, c, { path: T.join("\n") })); }
+A.emit("boiler.cold", { id: "c1", zone: "z2", temp: 9 }); r = await A.call("able.at", { path: T }); const v2 = r.acts.find((a) => a.label === "2.0"); ok(v2 && v2.how === "keep" && v2.params.hash && r.acts.find((a) => a.label === "1.0").current && r.events.some((e) => e.on === "boiler.cold" && e.keys.includes("zone")), "signed versions to choose from, and what happens around here");
+// what is inferred is ready to be put to a table, and is done
+const go = async (at, does) => { const m = await A.call("matter.raise", [{ kind: "able.do", text: "do it", acts: [{ id: "yes", label: "Yes", does }, { id: "no", label: "No" }] }, { at }]); await A.call("round.open", { at, title: "do it", agenda: [m.path], who: { pubs: [A.id.pubHex] }, rule: { pass: "half" } }); await A.call("matter.answer", { paths: [m.path], act: "yes" }); await U.sleep(120); };
+r = await A.call("able.at", { path: Z(3, 2) }); const n = did.length, sw = r.acts.find((a) => a.op === "db.put" && a.label === "on"), b = r.acts.find((a) => a.op === "boiler.turn");
+await go(Z(3, 2), { op: sw.op, params: sw.params }); await go(Z(3, 2), { op: b.op, params: b.params }); await go(T, { op: v2.op, params: v2.params, how: v2.how });
+const now = await A.db.resolveJSON(Z(3, 2)); ok(now.on === true && now.level === 20 && did.length === n + 1 && did.at(-1).valve === "v2" && await A.db.resolveText(T) === "two", "chosen, decided, done: a thing's data, a program's act, a program's version");
+// another person's program gets shapes, not my habits
+const g = await LT.Gate.exec(A, { path: ["hub", "stranger"], name: "stranger", key: "hub/stranger" }, "call", ["able.at", { path: Z(1, 1), _guest: false }]).catch((e) => e); const gt = (g.acts || []).find((a) => a.op === "boiler.turn"); ok(gt && !Object.keys(gt.params).length && gt.takes.every((x) => !("v" in x) && !("opts" in x)) && g.fields.every((x) => !("opts" in x)), "a stranger's program sees what is possible, never what I usually choose");
+// under load
+const t0 = performance.now(); for (let i = 0; i < 50000; i++) A._able.saw("app" + (i % 900) + ".do", { id: "x" + i, n: i }); const ms = performance.now() - t0, q0 = performance.now(); await A.call("able.at", { path: Z(2, 2) }); const q1 = performance.now() - q0; ok(ms < 2500 && q1 < 250 && JSON.stringify(await (async () => { await U.sleep(2300); return A.local.get(["able"]); })()).length < 400000, "fifty thousand acts of nine hundred programs: " + Math.round(ms) + " ms in all, an answer in " + Math.round(q1) + " ms");
+console.log(pass + " passed, " + fail + " failed"); console.log(JSON.stringify({ ok: !fail, passed: pass, failed: fail })); process.exit(fail ? 1 : 0);

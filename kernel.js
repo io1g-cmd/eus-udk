@@ -112,6 +112,7 @@
       if (window.LT.Outer) window.LT.Outer.mount(k);
       if (window.LT.OuterNet) await window.LT.OuterNet.mount(k);
       if (window.LT.Wallet) await window.LT.Wallet.mount(k);
+      if (window.LT.Able) window.LT.Able.mount(k);
       if (window.LT.Matter) await window.LT.Matter.mount(k);
       if (window.LT.Lock) await window.LT.Lock.mount(k);
       if (window.LT.Round) await window.LT.Round.mount(k);
@@ -251,6 +252,7 @@
         throw new Error("not available");
       const fn = api[method];
       if (typeof fn !== "function") throw new Error("unknown: " + ns + "." + method);
+      if (this._able) this._able.saw(ns + "." + method, params);
       const prevCtx = this._currentCallCtx;
       if (opts && opts._ctx) this._currentCallCtx = opts._ctx;
       const passCtx = !!(opts && opts._ctx && !window.LT.Gate.isOsNamespace(ns) && !api._ltSandbox);
@@ -734,6 +736,7 @@
       return () => this._bus.get(name).delete(fn);
     }
     emit(ev, data) {
+      if (this._able) this._able.heard(ev, data);
       const set = this._bus.get(String(ev || ""));
       if (!set) return;
       for (const fn of set) {

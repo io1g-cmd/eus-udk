@@ -1441,6 +1441,12 @@
     const fill = (v) => (typeof v === "string" && /^\$\w+$/.test(v) && x.ev ? obj(x.ev)[v.slice(1)] : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, fill(b)])) : v);
     let p = fill(does.params);
     if (x.once && p && typeof p === "object" && !Array.isArray(p) && !/^(db|people|key|bond)\./.test(op)) p = Object.assign({}, p, { _once: x.once }); // a thing that must never act twice can check it too
+    if (op === "db.put") { // one or more fields of a body, the rest as it is
+      const q = obj(p), at = toSegs(q.path), who = k.trust.pathAuthor ? k.trust.pathAuthor(at) : null; if (who && who !== k.id.pubHex) throw new Error("another person's own place");
+      const now = obj(await k.db.resolveJSON(at).catch(() => null)), neu = JSON.parse(JSON.stringify(now)), meta = await k.db.meta(at).catch(() => null);
+      for (const [key, v] of Object.entries(obj(q.set))) { const s = key.split("."); if (s.some((x) => BAD_SEG.has(x))) throw new Error("bad field"); let t = neu; for (const x of s.slice(0, -1)) t = t[x] && typeof t[x] === "object" ? t[x] : (t[x] = {}); t[s[s.length - 1]] = v; }
+      return k.db.writeJSON(at, neu, meta || null);
+    }
     if (op === "db.set") { const q = obj(p); return q.hash ? k.db.endorse(toSegs(q.path), String(q.hash), q.meta || undefined) : k.db.remove(toSegs(q.path)); }
     if (op === "db.endorse") {
       const o = obj(p);
