@@ -664,8 +664,20 @@
   }
 
   // ---- 1. relation.map ----------------------------------------------------------------------
+  /** People I have not met, by how many of mine know them, tied to those of mine who know the most of them.
+   *  Only what my own people let me read is ever in it. */
+  async function beyondView(k, o) {
+    const s = await ensureIndex(k), vs = s.bulkMode ? null : await k.trust._ensureVouchStore(), limit = Math.max(1, Math.min(500, Math.floor(Number(o.limit) || 70))), q = String(o.q || "").trim().toLowerCase(), all = [], by = new Map(), links = [];
+    const mine = (pub) => { const id = s.pubToId.get(pub); return pub === lc(k.id.pubHex) || (id !== undefined && s.idToTags[id].length > 0); }, name = (pub) => String(vs.byTargetTid.get(pub) || "").split("@")[0] || pub.slice(0, 8);
+    if (vs) for (const [pub, src] of vs.byTarget) if (!mine(pub) && (!q || name(pub).toLowerCase().includes(q) || pub.includes(q))) all.push([pub, src]);
+    all.sort((a, b) => b[1].size - a[1].size || (a[0] < b[0] ? -1 : 1)); const show = all.slice(0, limit), of = vs ? vs.seenSrc.size : 0;
+    for (const [pub, src] of show) for (const u of src.keys()) { const l = by.get(u); if (l) l.push(pub); else by.set(u, [pub]); }
+    const bMap = await bondMapOf(k, s), nodes = show.map(([pub, src]) => ({ id: "p:" + pub, kind: "person", beyond: true, pub, tid: vs.byTargetTid.get(pub) || "", label: name(pub), n: 1, size: src.size, live: 0, tags: [], vouch: src.size, of, hue: hueOf(pub), weight: src.size }));
+    for (const [u, l] of [...by].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1)).slice(0, 8)) { const id = s.pubToId.get(u); if (id === undefined) continue; nodes.push(personNode(k, s, id, bMap)); for (const pub of l) links.push({ a: "p:" + u, b: "p:" + pub, w: 1, kind: "vouch" }); }
+    return { lens: "beyond", focus: "", crumbs: [], total: all.length, of, nodes, links };
+  }
   async function mapView(k, p) {
-    const o = obj(p);
+    const o = obj(p); if (o.lens === "beyond") return beyondView(k, o);
     const lens = ["circle", "intro", "vouch", "bond", "key"].includes(o.lens) ? o.lens : "circle";
     const focus = String(o.focus || "").trim();
     const q = String(o.q || "").trim().toLowerCase();
@@ -2598,7 +2610,7 @@
       pick: (p) => { if (!L().Relate) throw new Error("no screen here"); return L().Relate.pick(k, p); },
     }, {
       _hint: "network read model, semantic-zoom map, policy table, foreign-policy stance, exact previews, persistent multi-step undo/redo, circles at scale, import/export, search, and health facts",
-      map: { hint: "semantic-zoom network view {lens, focus?, q?, limit?}", sig: "<json>", readOnly: true },
+      map: { hint: "semantic-zoom network view {lens: circle|intro|vouch|bond|key|beyond, focus?, q?, limit?}; beyond = people not met, by how many of mine know them", sig: "<json>", readOnly: true },
       table: { hint: "tag × realm policy table {at:[segs], tags?}", sig: "<json>", readOnly: true },
       preview: { hint: "exact dry-run diff before signing {changes}", sig: "<json>", readOnly: true },
       apply: { hint: "sign a batch of policy/tag/exception/grant changes {changes} -> {batch}", sig: "<json>" },

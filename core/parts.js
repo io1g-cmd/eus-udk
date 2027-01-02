@@ -16,12 +16,12 @@
       v: CONTRACT_V,
       role: "map",
       major: 1,
-      minor: 0,
-      methods: ["distance", "bounds", "info", "geocode", "reverse"],
-      events: ["ready", "pick", "move", "select"],
+      minor: 1,
+      methods: ["distance", "bounds", "info", "geocode", "reverse", "names", "name", "suggest", "route", "elevation"],
+      events: ["ready", "pick", "move", "select", "hover", "press", "longpress", "view", "names"],
       view: {
-        in: ["setCenter", "setZoom", "setPins", "setRoute", "setRadius", "resize"],
-        out: ["ready", "pick", "move", "select", "error"],
+        in: ["setCenter", "setZoom", "setPins", "setRoute", "setRadius", "resize", "flyTo", "setLayer", "setMarkers", "setLines", "setAreas", "fit", "lockRotation"],
+        out: ["ready", "pick", "move", "select", "error", "hover", "press", "longpress", "view", "names"],
       },
     },
   };
@@ -389,6 +389,18 @@
         const m = String(o.q || "").trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
         if (m) return { lat: Number(m[1]), lng: Number(m[2]), label: m[0], fallback: true };
         return { ok: false, fallback: true };
+      }
+      if (method === "names") return { items: [], total: 0, tilesRead: 0, ms: 0, fallback: true };
+      if (method === "name") return null;
+      if (method === "suggest") return { ok: false, why: "map@1 provider not installed", fallback: true };
+      if (method === "route") {
+        const a = obj(o.from || o.a), b = obj(o.to || o.b);
+        const km = haversineKm(a, b);
+        return { kind: "great-circle", meters: Math.round(km * 1000), km: +km.toFixed(3), points: [{ lat: Number(a.lat) || 0, lng: Number(a.lng) || 0 }, { lat: Number(b.lat) || 0, lng: Number(b.lng) || 0 }], fallback: true };
+      }
+      if (method === "elevation") {
+        const pts = Array.isArray(params) ? params : (Array.isArray(o.points) ? o.points : []);
+        return { points: pts.slice(0, 512).map((p) => ({ lat: Number(p && p.lat) || 0, lng: Number(p && p.lng) || 0, elev: 0, isLand: false })), fallback: true };
       }
       throw new Error("unknown map@1 fallback method: " + method);
     }

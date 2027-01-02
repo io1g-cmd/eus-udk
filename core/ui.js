@@ -775,6 +775,7 @@
       if (keys) wireThreeAnswers(keys, () => neu.focus());
       const submit = () => {
         const b = neu.value, c = again.value;
+        if (setOnly && !b && !c) return settle(item, null);
         if (b.length < min) { p.textContent = t("PIN is too short, at least:", "PIN 太短，至少要有：", "PIN 太短，至少要有：") + " " + min; return; }
         if (b !== c) { p.textContent = t("The two PINs differ", "兩次輸入不一樣", "两次输入不一样"); return; }
         if (setOnly) return settle(item, { neu: b });

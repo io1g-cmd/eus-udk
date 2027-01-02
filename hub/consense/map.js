@@ -11,7 +11,7 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
     async render(host, ctx) {
       const { esc, zh, ic, kit, fail, sheet, tx, state, link } = ctx, { big, face, hue, ago } = kit;
       const T = {
-        as: { net: zh("Net", "圖", "图"), lines: zh("List", "清單", "清单") }, find: zh("Find anyone", "找任何人", "找任何人"), lens: { circle: zh("Circles", "圈子", "圈子"), intro: zh("Introduced by", "介紹人", "介绍人"), vouch: zh("Known by", "互相認識", "互相认识"), bond: zh("Bonds", "羈絆", "羁绊"), key: zh("Acts for", "授權", "授权") },
+        as: { net: zh("Net", "圖", "图"), lines: zh("List", "清單", "清单") }, find: zh("Find anyone", "找任何人", "找任何人"), lens: { circle: zh("Circles", "圈子", "圈子"), intro: zh("Introduced by", "介紹人", "介绍人"), vouch: zh("Known by", "互相認識", "互相认识"), bond: zh("Bonds", "羈絆", "羁绊"), key: zh("Acts for", "授權", "授权"), beyond: zh("Not met yet", "未認識", "未认识") }, reach1: zh("Known by most", "最多人認識", "最多人认识"), nob: zh("When people you trust let you see their circles, whoever they know appears here.", "你信任的人開放圈子給你看，他們認識的人就會在這裡出現。", "你信任的人开放圈子给你看，他们认识的人就会在这里出现。"),
         all: zh("Everyone", "所有人", "所有人"), root: zh("Everything", "全部領域", "全部领域"), enter: zh("Open", "進入", "进入"), none: zh("Nothing", "不往來", "不往来"), s: zh("They read mine", "對方讀我的", "对方读我的"), r: zh("I read theirs", "我讀對方的", "我读对方的"), e: zh("Both ways", "雙向", "双向"), t: zh("Both, and they may introduce others", "雙向，並可引介他人", "双向，并可引介他人"),
         mine: zh("My own data", "我的資料", "我的资料"), rest: zh("more", "其他", "其他"), mix: (a, b) => zh(a + " of " + b + " open", "開放 " + a + "／" + b, "开放 " + a + "／" + b), seek: zh("Find a place or thing", "找地方或東西", "找地方或东西"),
         manage: zh("People and circles", "人與圈子", "人与圈子"),
@@ -20,7 +20,7 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
       };
       const CLOCK = [[15, zh("Live", "即時", "即时")], [60, "1m"], [900, "15m"], [3600, "1h"], [86400, zh("Daily", "每日", "每日")], [604800, zh("Weekly", "每週", "每周")], [2592000, zh("Monthly", "每月", "每月")]];
       const pc = (a, b) => { const v = a / Math.max(1, b) * 100; return (v > 0 && v < 1 ? "<1" : Math.round(v)) + "%"; };
-      const LENS = ["circle", "vouch", "intro", "bond", "key"];
+      const LENS = ["circle", "beyond", "vouch", "intro", "bond", "key"];
       const Tr = (await ctx.load("tree")).mod.make(ctx);
       host.innerHTML = `${Tr.CSS}<style>
         .mp{display:grid;grid-template:auto minmax(320px,48vh) auto auto/minmax(0,1fr)}.mp-top{padding:10px 12px 6px;display:grid;gap:6px}
@@ -56,12 +56,13 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
       /** Biggest first, each at the nearest free spot of a spiral: steady for the same data. */
       function pack(nodes, w, h) {
         // Radius grows slowly with size: a family of nine stays readable beside seven hundred thousand.
-        const v = (n) => Math.pow(n.n || 1, 0.42), out = [], sum = nodes.reduce((s, n) => s + v(n), 0) || 1, area = w * h * 0.5, kx = Math.max(0.6, w / h), top = Math.min(w, h) * 0.24;
-        for (const n of [...nodes].sort((a, b) => (b.n || 1) - (a.n || 1) || (a.id < b.id ? -1 : 1))) {
+        const v = (n) => Math.pow(n.size || n.n || 1, 0.42), out = [], sum = nodes.reduce((s, n) => s + v(n), 0) || 1, area = w * h * 0.5, kx = Math.max(0.6, w / h), top = Math.min(w, h) * 0.24;
+        const core = nodes.some((n) => n.beyond) ? (n) => (n.beyond ? 1 : 0) : () => 0; // mine in the middle, those I have not met around them
+        for (const n of [...nodes].sort((a, b) => core(a) - core(b) || (b.size || b.n || 1) - (a.size || a.n || 1) || (b.n || 1) - (a.n || 1) || (a.id < b.id ? -1 : 1))) {
           const r = Math.max(n.kind === "person" ? 15 : Math.min(22, top), Math.min(top, Math.sqrt(area * v(n) / sum / Math.PI)));
           for (let i = 0; i < 4000; i++) {
             const a = i * 0.45, d = 3.1 * Math.sqrt(i) * 2, x = w / 2 + Math.cos(a) * d * kx, y = h / 2 + 12 + Math.sin(a) * d;
-            if (i < 3999 && out.some((o) => (o.x - x) ** 2 + (o.y - y) ** 2 < (o.r + r + (n.kind !== "person" && r < 34 ? 30 : 9)) ** 2)) continue;
+            if (i < 3999 && out.some((o) => (o.x - x) ** 2 + (o.y - y) ** 2 < (o.r + r + (n.kind !== "person" && r < 34 ? 30 : n.beyond || o.n.beyond ? 20 : 9)) ** 2)) continue;
             out.push({ n, x, y, r }); break;
           }
         }
@@ -90,6 +91,7 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
           g.fillStyle = card; g.beginPath(); g.arc(s.x, s.y, s.r, 0, 7); g.fill();
           g.fillStyle = `hsl(${hh} 42% 47% / ${n.kind === "person" ? 1 : 0.24})`; g.beginPath(); g.arc(s.x, s.y, s.r, 0, 7); g.fill();
           if (n.kind !== "person") { g.strokeStyle = `hsl(${hh} 42% 47%)`; g.lineWidth = Math.max(2, s.r * 0.08); g.beginPath(); g.arc(s.x, s.y, s.r - g.lineWidth / 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * live); if (live) g.stroke(); }
+          else if (n.beyond) { g.lineWidth = 3; g.strokeStyle = C("--lt-border", "#dde"); g.beginPath(); g.arc(s.x, s.y, s.r + 4, 0, 7); g.stroke(); g.strokeStyle = "#0b8f84"; g.beginPath(); g.arc(s.x, s.y, s.r + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, n.vouch / Math.max(1, n.of))); g.stroke(); }
           else if (n.live) { g.fillStyle = "#2fae60"; g.beginPath(); g.arc(s.x + s.r * 0.72, s.y + s.r * 0.72, Math.max(3, s.r * 0.22), 0, 7); g.fill(); }
           if (n.id === picked) { g.strokeStyle = text; g.lineWidth = 2.5; g.beginPath(); g.arc(s.x, s.y, s.r + 4, 0, 7); g.stroke(); }
           const lab = tx(n.label), fit = Math.floor(s.r * 2 / 7.2);
@@ -112,15 +114,16 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
       const paint = () => { if (!raf && alive) raf = requestAnimationFrame(draw); };
       const ro = new ResizeObserver(() => { spots = []; paint(); }), mo = new MutationObserver(paint); ro.observe(net); mo.observe(document.documentElement, { attributes: true }); offs.push(() => { ro.disconnect(); mo.disconnect(); });
       async function loadMap(keep) {
-        const g = ++g1, m = await kernel.call("relation.map", { lens, focus: focus || undefined, q: $("q").value.trim() || undefined, limit: ctx.wide() ? 160 : 70 }); if (g !== g1 || !alive) return;
+        const g = ++g1, m = await kernel.call("relation.map", { lens, focus: focus || undefined, q: $("q").value.trim() || undefined, limit: lens === "beyond" ? (ctx.wide() ? 48 : 20) : ctx.wide() ? 160 : 70 }); if (g !== g1 || !alive) return;
         map = m; spots = []; picked = ""; anim = document.documentElement.getAttribute("data-lt-motion") === "reduce" ? 1 : 0; animT = performance.now(); pickBar();
         cv.setAttribute("aria-label", m.nodes.slice(0, 12).map((n) => tx(n.label) + " " + (n.n || 1)).join(", "));
-        const on = m.nodes.reduce((s, n) => s + (n.live || 0), 0), all = m.nodes.reduce((s, n) => s + (n.n || 1), 0) || 1, first = m.nodes.reduce((a, n) => ((n.n || 1) > (a ? a.n || 1 : 0) ? n : a), null), sum = [[T.n, big(m.total)], [T.on, big(on) + " · " + Math.round(on / all * 100) + "%"], [T.grp, big(m.nodes.filter((n) => n.kind !== "person").length)], first && first.kind !== "person" && [T.top, tx(first.label) + " " + Math.round((first.n || 1) / all * 100) + "%"]].filter(Boolean);
+        const on = m.nodes.reduce((s, n) => s + (n.live || 0), 0), all = m.nodes.reduce((s, n) => s + (n.n || 1), 0) || 1, met = lens === "beyond", top = met && m.nodes[0], first = m.nodes.reduce((a, n) => ((n.n || 1) > (a ? a.n || 1 : 0) ? n : a), null), sum = met ? [[T.n, big(m.total)], top && top.beyond && [T.reach1, tx(top.label) + " " + big(top.vouch) + "/" + big(m.of)]].filter(Boolean) : [[T.n, big(m.total)], [T.on, big(on) + " · " + Math.round(on / all * 100) + "%"], [T.grp, big(m.nodes.filter((n) => n.kind !== "person").length)], first && first.kind !== "person" && [T.top, tx(first.label) + " " + Math.round((first.n || 1) / all * 100) + "%"]].filter(Boolean);
         $("st").innerHTML = sum.map(([l, v]) => `<span>${esc(l)}<b>${esc(v)}</b></span>`).join("");
         $("cr").innerHTML = [{ id: "", label: T.all }, ...m.crumbs].map((c, i) => `${i ? "<i>›</i>" : ""}<button type="button" data-id="${esc(c.id)}">${esc(tx(c.label))}</button>`).join("");
         for (const b of $("cr").querySelectorAll("button")) b.onclick = () => { focus = b.dataset.id; loadMap().catch(fail); };
         $("lens").innerHTML = LENS.map((l) => `<button type="button" class="cs-chip" data-l="${l}" aria-pressed="${l === lens}">${esc(T.lens[l])}</button>`).join("");
         for (const b of $("lens").children) b.onclick = () => { lens = state.lens = b.dataset.l; focus = ""; loadMap().catch(fail); };
+        let nb = net.querySelector("[data-nob]"); if (nb) nb.remove(); if (met && !m.nodes.length) net.insertAdjacentHTML("beforeend", `<p data-nob class="cs-note" style="position:absolute;inset:40% 32px auto;text-align:center">${esc(T.nob)}</p>`);
         paint(); if (!keep) asLines();
       }
       function pickBar() {
@@ -128,7 +131,7 @@ LT.registerApp("consense/map", function (kernel, LT, target) {
         el.innerHTML = `${n.kind === "person" ? face({ pub: n.pub, name: tx(n.label), online: !!n.live, bond: n.bond }, 44) : `<i style="width:14px;height:14px;border-radius:50%;flex:none;background:hsl(${n.hue != null ? n.hue : hue(n.id)} 42% 47%)"></i>`}<span><b>${esc(tx(n.label))}</b><small class="num">${n.kind === "person" ? esc((n.tags || []).map(tx).join(" · ") || "") + (n.vouch ? " · " + big(n.vouch) + " " + esc(T.vou) : "") : `${esc(T.n)} ${big(n.n)} · ${esc(T.part)} ${pc(n.n, map.total)} · ${esc(T.on)} ${Math.round((n.live || 0) / Math.max(1, n.n) * 100)}% · ${esc(T.ln)} ${big(map.links.reduce((s, l) => s + (l.a === n.id || l.b === n.id ? l.w || 1 : 0), 0))}`}</small></span><button type="button" class="cs-b">${esc(T.enter)}</button>`;
         el.querySelector(".cs-b").onclick = () => enter(n);
       }
-      const enter = (n) => { if (n.kind === "person") person(n.pub).catch(fail); else { focus = n.id; loadMap().catch(fail); } };
+      const enter = (n) => { if (n.beyond) relate({ who: { pub: n.pub, tid: n.tid } }).catch(fail); else if (n.kind === "person") person(n.pub).catch(fail); else { focus = n.id; loadMap().catch(fail); } };
       cv.onclick = (e) => {
         const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, s = spots.map((o) => ({ o, d: Math.hypot(o.x - x, o.y - y) - o.r })).sort((a, b) => a.d - b.d)[0], hit = s && s.d < 12 ? s.o.n : null;
         if (hit && hit.id === picked) return enter(hit);

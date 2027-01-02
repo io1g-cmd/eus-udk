@@ -127,7 +127,13 @@
     async resolve(path, opts) {
       if (path == null || (typeof path !== "string" && !Array.isArray(path))) return undefined;
       const v = await this._pickVerdict(path, opts || {});
-      if (!v || !v.hash) return undefined;
+      if (!v || !v.hash) {
+        const segs = toSegs(path);
+        if (segs.length >= 4 && segs[0] === "hub" && segs[2] === ".pkg" && window.LT && typeof window.LT.hydrateBundledPkg === "function") {
+          return window.LT.hydrateBundledPkg(this, segs);
+        }
+        return undefined;
+      }
       return this._body(path, v);
     }
     async view(path, opts) {

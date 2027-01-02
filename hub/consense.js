@@ -306,9 +306,9 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
 
   // A notice, a link or another app may open straight on a person, a group or a screen.
   const t = target && typeof target === "object" && !Array.isArray(target) ? target : {};
-  const at = Array.isArray(target) && SELF.every((s, i) => target[i] === s) ? target[SELF.length] : typeof target === "string" ? target : t.tab;
+  const at = Array.isArray(target) && SELF.every((s, i) => target[i] === s) ? target[SELF.length] : typeof target === "string" ? target : (t.tab || t.cmd);
   const who = t.pub || ((t.cmd === "chat" || t.cmd === "group" || t.cmd === "call") && t.arg) || "";
-  if (who) show("people", { pick: String(who) }); else show(SCREENS.has(at) ? at : "home");
+  if (who) show("people", { pick: String(who) }); else show(SCREENS.has(at) ? at : "home", (t.pick || t.path || (at === "about" && t.arg)) ? { pick: t.pick || t.path || t.arg } : undefined);
   return () => {
     alive = false;
     gen++;

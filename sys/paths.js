@@ -35,7 +35,7 @@
   // claim, the install row and the menu folder all follow from that one path.
   const BASE_APP_NAMES = [
     "engine/shell", "engine/filer", "engine/port", "engine/ops", "engine/editor", "engine/viewer",
-    "engine/mi", "consense", "hub", "engine/key", "engine/knowledge",
+    "engine/mi", "consense", "hub", "map", "engine/key", "engine/knowledge",
     "worldtalk", "poc/contact", "poc/message", "poc/agents", "poc/market",
   ];
   const SEED_SERVICE_APPS = [];
@@ -86,12 +86,12 @@
   const BASE_APP_SHELF = SHELF_ENGINE;
   // Human label for a nested app whose leaf is not presentable on its own ("consense" → "ConSense").
   const APP_DISPLAY = {
-    consense: "ConSense", hub: "Hub", filer: "Files", port: "Port", ops: "Terminal",
+    consense: "ConSense", hub: "Hub", map: "Map", filer: "Files", port: "Port", ops: "Terminal",
     editor: "Editor", viewer: "Viewer", mi: "MI", key: "Keys", knowledge: "Library",
     contact: "Contacts", worldtalk: "WorldTalk", message: "Messages", agents: "Offers", market: "Market",
   };
   const APP_ZH = {
-    ConSense: ["ConSense", "ConSense"], Hub: ["Hub", "Hub"], Files: ["檔案", "文件"], Port: ["Port", "Port"],
+    ConSense: ["ConSense", "ConSense"], Hub: ["Hub", "Hub"], Map: ["地圖", "地图"], Files: ["檔案", "文件"], Port: ["Port", "Port"],
     Terminal: ["終端機", "终端"], Editor: ["編輯器", "编辑器"], Viewer: ["檢視器", "查看器"], MI: ["MI", "MI"],
     Keys: ["鑰匙", "钥匙"], Library: ["文庫", "文库"], Contacts: ["通訊錄", "通讯录"], WorldTalk: ["WorldTalk", "WorldTalk"],
     Messages: ["訊息", "消息"], Offers: ["供需", "供需"], Market: ["市集", "市集"],
@@ -220,6 +220,7 @@ const PKG_LANG = ".lang";
     signal: ["#0fb5ae", "M8 16h4l3 4V8l-3 4H8zM18 13c1 1 1 5 0 6M21 11c2 2 2 8 0 10"],
     push: ["#e5484d", "M16 8a5 5 0 0 1 5 5c0 4-5 9-5 9s-5-5-5-9a5 5 0 0 1 5-5z"],
     consense: ["#0ea5e9", "M16 7a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM16 12v4l3 2"],
+    map: ["#0fa38f", "M16 6a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM6 16h20M16 6c3.5 3 3.5 17 0 20M16 6c-3.5 3-3.5 17 0 20"],
   };
   function appSeedIcon(name) {
     const d = BASE_APP_ICON[appLeaf(name)];
@@ -227,9 +228,16 @@ const PKG_LANG = ".lang";
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${d[0]}"/>`
       + `<path d="${d[1]}" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   }
+  const BASE_APP_PROVIDES = {
+    map: [{
+      role: "map", v: 1, minor: 1, view: true,
+      methods: ["distance", "bounds", "info", "geocode", "reverse", "names", "name", "suggest", "route", "elevation"],
+    }],
+  };
   function appSeedMeta(name) {
     // Boot seed only — runtime launch uses canRun (hub + not data-ext), not kind:app.
     // Tables are keyed by leaf so a nested name ("consense") resolves the same as "consense".
+    const full = appSegs(name).join("/");
     const leaf = appLeaf(name);
     const meta = { kind: "app", name: appDisplay(name) };
     if (leaf === "shell" || isSeedModule(name)) {
@@ -238,10 +246,12 @@ const PKG_LANG = ".lang";
     }
     const shelf = appShelf(name);
     if (shelf.length) meta.shelf = shelf;
-    if (BASE_APP_ABOUT[leaf]) meta.description = BASE_APP_ABOUT[leaf];
+    if (full === "map") meta.description = "The Earth as it is, with community-signed place names.";
+    else if (BASE_APP_ABOUT[leaf]) meta.description = BASE_APP_ABOUT[leaf];
     if (BASE_APP_ICON[leaf]) meta.icon = PKG_ICON;
-    const need = BASE_APP_NEED[appSegs(name).join("/")];
+    const need = BASE_APP_NEED[full];
     if (need) meta.need = need.slice();
+    if (BASE_APP_PROVIDES[full]) meta.provides = BASE_APP_PROVIDES[full].map((p) => Object.assign({}, p));
     return meta;
   }
 
@@ -385,7 +395,7 @@ const PKG_LANG = ".lang";
   /** Tags that say "I read you", not "let us connect" — never shown as a friend request. */
   const FOLLOW_TAGS = ["follow", "hub"];
 
-  const BOOT_ABI = 220;
+  const BOOT_ABI = 221;
   // Public half only. The secret stays in private/ and is never seeded.
   const FOUNDATION = { tid: "foundation@myeus", pub: "b5439349483f843de300d714fca422e6310e929881e4fb7a777a5fcef97c647e" };
 

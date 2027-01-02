@@ -135,11 +135,31 @@
    * areas call places (market.places), whatever the app adds from its own feed (opts.extra: list
    * or function → [{name, lat, lng, n, r, kind}]), and the device's own city when the bridge gives one.
    */
+  async function mapPartPlaces(kernel, a, kmLim) {
+    if (!kernel || typeof kernel.use !== "function" || typeof kernel.call !== "function") return [];
+    const res = await kernel.call("parts.resolve", { role: "map", v: 1 }).catch(() => null);
+    if (!res || res.fallback || !res.path) return [];
+    const h = await kernel.use("map", { v: 1 }).catch(() => null);
+    if (!h) return [];
+    try {
+      const lat = a ? a.lat : 0, lng = a ? a.lng : 0;
+      const dLat = Math.min(85, (kmLim || 500) / 111.32);
+      const dLng = Math.min(180, dLat / Math.max(0.15, Math.cos(lat * Math.PI / 180)));
+      const b = a ? { south: Math.max(-85, lat - dLat), north: Math.min(85, lat + dLat), west: lng - dLng, east: lng + dLng } : { south: -85, north: 85, west: -180, east: 180 };
+      const r = await h.call("names", { bounds: b, zoom: kmLim <= 30 ? 10 : kmLim <= 200 ? 7 : 4, layer: "today", limit: 32 }).catch(() => null);
+      return ((r && r.items) || []).map((it) => ({
+        name: it.label || (it.name && (it.name.en || Object.values(it.name)[0])) || "",
+        lat: it.lat, lng: it.lng, n: Math.max(1, Math.round((it.standing || 0) + 1)), r: it.kind === "city" ? 12 : 3, kind: it.kind || "place",
+      })).filter((x) => x.name);
+    } finally { if (h.release) h.release(); }
+  }
+
   async function places(kernel, at, o) {
     const opt = o || {};
     const a = geo(at);
     const lists = await Promise.all([
       kernel.call("market.places", { at: a || undefined, km: opt.km || 1000, limit: 40 }).catch(() => []),
+      mapPartPlaces(kernel, a, opt.km || 1000).catch(() => []),
       Promise.resolve().then(() => (typeof opt.extra === "function" ? opt.extra() : opt.extra)).catch(() => []),
     ]);
     const all = [].concat(...lists.map((l) => (Array.isArray(l) ? l : [])));

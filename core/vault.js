@@ -301,11 +301,14 @@
     }
     static async rekeyInteractive(identity) {
       const ui = window.LT.ui;
-      const has = await Vault.has(Vault.suffix(identity));
+      const sfx = Vault.suffix(identity);
+      const hasDevSecret = (() => { try { return typeof localStorage !== "undefined" && !!localStorage.getItem("eus-auto-k:" + sfx); } catch { return false; } })();
+      const has = (await Vault.has(sfx)) && !hasDevSecret;
       if (!has) {
         const pin = await Vault.askNewPin();
         if (!pin) return false;
         await Vault.lock(identity, pin);
+        try { if (typeof localStorage !== "undefined") localStorage.removeItem("eus-auto-k:" + sfx); } catch {}
         return true;
       }
       const pair = await ui.ask({ type: "pinchange", message: "Change PIN" });

@@ -348,7 +348,7 @@ try {
 
   await tab(phone, "map");
   await phone.locator(".mp").waitFor({ timeout: 8000 });
-  ok(await phone.locator("[data-l]").count() === 5, "Ties shows five lenses");
+  ok(await phone.locator("[data-l]").count() === 6, "Ties shows six lenses");
   await phone.locator("[data-l=bond]").click();
   await sleep(250);
   ok((await lastCall(phone, "relation.map"))[1].lens === "bond", "lens change asks relation.map");

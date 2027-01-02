@@ -524,7 +524,7 @@ function paintWho() {
     b.append(i, n, m); el.appendChild(b);
     b.onclick = () => { if (gateBusy) return; slotEl.value = sfx; slotEl.onchange(); if (sfx && autoSuffix() === sfx && autoSecret(sfx)) gateGo(); };
   };
-  for (const p of packages) { const name = String(p.tid || (p.tids && p.tids[0]) || p.suffix).split("@")[0]; tile(p.suffix, name, G(p.locked ? "Sealed" : autoSuffix() === p.suffix && autoSecret(p.suffix) ? "Opens at once" : p.vault ? "PIN" : "Answers"), ([...name][0] || "?").toUpperCase()); }
+  for (const p of packages) { const name = String(p.tid || (p.tids && p.tids[0]) || p.suffix).split("@")[0]; const hasPin = p.vault && !autoSecret(p.suffix); tile(p.suffix, name, G(p.locked ? "Sealed" : autoSuffix() === p.suffix && autoSecret(p.suffix) ? "Opens at once" : hasPin ? "PIN" : "Answers"), ([...name][0] || "?").toUpperCase()); }
   tile("", G("New"), " ", "+", "add");
   const on = el.querySelector("[aria-pressed=true]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" });
 }
@@ -589,15 +589,16 @@ function paintBuildLine() {
 }
 function syncSlot() {
   const pkg = selectedPkg();
-  const vault = !!(pkg && pkg.vault);
+  const hasSecret = !!(pkg && autoSecret(pkg.suffix));
   const auto = !!(pkg && autoSuffix() === pkg.suffix);
-  const deviceSecret = auto && !!autoSecret(pkg.suffix);
+  const deviceSecret = auto && hasSecret;
+  const vault = !!(pkg && pkg.vault && !hasSecret);
   const useKey = !!(useKeyEl && useKeyEl.checked);
-  const showAnswers = !pkg || !vault || useKey;
+  const showAnswers = !pkg || (!vault && !deviceSecret) || useKey;
   newEl.style.display = showAnswers ? "" : "none";
   gateEl.dataset.view = pkg ? "people" : "new";
   document.getElementById("pin-wrap").style.display = vault && !useKey && !deviceSecret ? "" : "none";
-  useKeyWrap.style.display = vault ? "" : "none";
+  useKeyWrap.style.display = vault || deviceSecret ? "" : "none";
   setGoLabel(deviceSecret && !useKey ? "Open" : vault && !useKey ? "Unlock" : (pkg ? "Start" : "Create"));
   dropEl.style.display = pkg ? "" : "none";
   autoEl.checked = !pkg || auto;
@@ -712,9 +713,7 @@ async function startKernel(identity, pin, opts) {
     try { await LT.Vault.markSeen(sfx); } catch {}
     clearGateSecrets();
     useKeyEl.checked = false;
-    // Nothing stands between someone new and the first screen. A PIN is offered the next time the answers are typed here.
-    const back = "eus-been:" + sfx, been = (() => { try { const v = localStorage.getItem(back); localStorage.setItem(back, "1"); return !!v; } catch { return false; } })();
-    if (been && opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
+    if (opts && opts.offerPin && !identity._guest && !(await LT.Vault.has(sfx))) {
       try {
         const p = await LT.Vault.askNewPin();
         if (p) await LT.Vault.lock(identity, p);

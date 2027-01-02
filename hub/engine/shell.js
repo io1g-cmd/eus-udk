@@ -3374,7 +3374,8 @@ async function renderIdentity(wrap) {
   acts.className = "sh-id-acts";
   acts.setAttribute("data-lt-protect", "1");
   acts.appendChild(idBtn("Export identity…", "", () => exportIdentity()));
-  acts.appendChild(idBtn(mine.vault ? "Change PIN" : "Set PIN", "", async () => {
+  const hasUserPin = !!(mine.vault && !(typeof localStorage !== "undefined" && localStorage.getItem("eus-auto-k:" + me)));
+  acts.appendChild(idBtn(hasUserPin ? "Change PIN" : "Set PIN", "", async () => {
     await deskAct(() => LT.rekeyNow(kernel), "PIN saved");
     if (window.kernel) renderDesk();
   }));

@@ -72,8 +72,70 @@
   const kmText = (d) => (d < 1 ? Math.round(d * 1000) + " m" : d.toFixed(d < 10 ? 1 : 0) + " km");
   const LOCATE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3L3 10.5l7.5 2.8L13.3 21z"/></svg>';
 
+  async function viewViaMapPart(kernel, el, opt) {
+    if (!kernel || typeof kernel.view !== "function" || typeof kernel.call !== "function") return null;
+    const res = await kernel.call("parts.resolve", { role: "map", v: 1, needView: true }).catch(() => null);
+    if (!res || res.fallback || !res.path) return null;
+    el.classList.add("lt-map");
+    el.innerHTML = "";
+    const host = document.createElement("div");
+    host.style.cssText = "position:absolute;inset:0";
+    el.appendChild(host);
+    const start = opt.center || { lat: 22.2819, lng: 114.1582 };
+    let curCenter = { lat: Number(start.lat) || 0, lng: Number(start.lng) || 0 };
+    let rkm = opt.radius ? Math.max(0.1, Number(opt.radius.km) || 3) : 0;
+    const vh = await kernel.view(host, {
+      role: "map", v: 1,
+      props: {
+        center: curCenter,
+        zoom: opt.zoom || 13,
+        markers: opt.point ? [Object.assign({ id: "pt", color: opt.pointColor || "#e8833a" }, opt.point)] : [],
+        route: opt.route && opt.route.a && opt.route.b ? [opt.route.a, opt.route.b] : [],
+        radius: rkm ? { lat: curCenter.lat, lng: curCenter.lng, km: rkm } : null,
+      },
+    });
+    if (!vh || vh.fallback) { if (vh && vh.close) vh.close(); return null; }
+    const dragListeners = [];
+    vh.on("move", (d) => {
+      if (d && typeof d.lat === "number" && typeof d.lng === "number") {
+        curCenter = { lat: d.lat, lng: d.lng };
+        if (opt.onMove) try { opt.onMove(curCenter); } catch {}
+        for (const fn of dragListeners) try { fn(); } catch {}
+      }
+    });
+    vh.on("pick", (d) => {
+      if (d && typeof d.lat === "number" && typeof d.lng === "number") {
+        curCenter = { lat: d.lat, lng: d.lng };
+        if (opt.onMove) try { opt.onMove(curCenter); } catch {}
+      }
+    });
+    return {
+      via: "map@1",
+      provider: vh.provider,
+      view: vh,
+      map: { on(ev, fn) { if (ev === "dragend" && typeof fn === "function") dragListeners.push(fn); } },
+      L: null,
+      center: () => Object.assign({}, curCenter),
+      fit(points, pad) { vh.send("fit", { points: points || [], pad }); },
+      pins(list) { vh.send("setMarkers", { markers: (list || []).map((p, i) => Object.assign({ id: p.id || ("p" + i) }, p)) }); },
+      me(g) { if (g) vh.send("setMarkers", { markers: [{ id: "me", lat: g.lat, lng: g.lng, colour: "#1a73e8" }] }); },
+      setCenter(g, z) { if (g) { curCenter = { lat: g.lat, lng: g.lng }; vh.send("setCenter", { lat: g.lat, lng: g.lng, zoom: z }); } },
+      flyTo(g, z) { if (g) { curCenter = { lat: g.lat, lng: g.lng }; vh.send("flyTo", { lat: g.lat, lng: g.lng, zoom: z }); } },
+      setPoint(g) { vh.send("setMarkers", { markers: g ? [Object.assign({ id: "pt", colour: opt.pointColor || "#e8833a" }, g)] : [] }); },
+      setRoute(a, b) { vh.send("setLines", { lines: a && b ? [{ id: "route", points: [a, b], colour: "#1a73e8" }] : [] }); },
+      setRadius(k) { rkm = Math.max(0.1, Number(k) || rkm); vh.send("setRadius", { lat: curCenter.lat, lng: curCenter.lng, km: rkm }); },
+      radius: () => rkm,
+      zoomFor(k) { const d = Math.max(0.5, Number(k) || 3); vh.send("flyTo", { lat: curCenter.lat, lng: curCenter.lng, dist: d * 3200 }); },
+      destroy() { if (vh && vh.close) vh.close(); },
+    };
+  }
+
   async function view(kernel, el, o) {
     const opt = o || {};
+    if (opt.preferMapPart !== false) {
+      const viaPart = await viewViaMapPart(kernel, el, opt).catch(() => null);
+      if (viaPart) return viaPart;
+    }
     const L = await load(kernel);
     el.classList.add("lt-map");
     el.innerHTML = "";

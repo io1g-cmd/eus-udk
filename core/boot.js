@@ -52,6 +52,44 @@
     return null;
   }
 
+  async function fetchLocalBytes(rel) {
+    const packed = window.LT.SOURCES && window.LT.SOURCES[rel];
+    if (typeof packed === "string") return window.LT.U.utf8(packed);
+    const hostFiles = window.__EUS_HOST_FILES;
+    if (hostFiles && typeof hostFiles[rel] === "string") return window.LT.U.utf8(hostFiles[rel]);
+    if (canFetch()) {
+      try {
+        const r = await fetch(rel);
+        if (r.ok) return new Uint8Array(await r.arrayBuffer());
+      } catch { /* fall through */ }
+    }
+    return null;
+  }
+
+  // Lazy bundled-app payload hydration: never read at boot; fetched & signed on first read of hub/<app>/.pkg/**.
+  const _hydratingPkg = new Map();
+  const _hydratingMiss = new Set();
+  async function hydrateBundledPkg(db, segs) {
+    if (!Array.isArray(segs) || segs.length < 4 || segs[0] !== "hub" || segs[2] !== ".pkg") return undefined;
+    // Disk folder uses "pkg/" (no leading dot) so static HTTP servers (launch.mjs, GitHub Pages) serve it cleanly.
+    const rel = [segs[0], segs[1], "pkg", ...segs.slice(3)].join("/");
+    if (_hydratingMiss.has(rel)) return undefined;
+    let p = _hydratingPkg.get(rel);
+    if (!p) {
+      p = (async () => {
+        const bytes = await fetchLocalBytes(rel);
+        if (!bytes) { _hydratingMiss.add(rel); return undefined; }
+        const ext = rel.split(".").pop().toLowerCase();
+        const mime = ext === "json" ? "application/json" : ext === "js" ? "text/javascript" : "application/octet-stream";
+        const pageAbi = Number(window.LT.BOOT_ABI) || 0;
+        await db.write(segs, bytes, { kind: "data", mime, builtin: pageAbi }, { claimTs: window.LT.U.seedClaimTs() }).catch(() => {});
+        return bytes;
+      })().finally(() => _hydratingPkg.delete(rel));
+      _hydratingPkg.set(rel, p);
+    }
+    return p;
+  }
+
   const globalEval = (0, eval);
 
   /** Write cold preload into signed tree only when empty or BOOT_ABI behind this page. */
@@ -172,7 +210,7 @@
   }
 
   window.LT = Object.assign(window.LT, {
-    openCore, loadDynamic, fetchLocal, reloadBase, seedSysIfNeeded, refreshCore,
+    openCore, loadDynamic, fetchLocal, fetchLocalBytes, hydrateBundledPkg, reloadBase, seedSysIfNeeded, refreshCore,
     canFetch, RUNTIME_MODULES, SEED_SYS_FILES, SEED_APPS,
     bootIdentityFile, bootIdentityEnv,
   });
