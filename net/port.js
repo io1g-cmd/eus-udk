@@ -931,7 +931,8 @@
     _holderRank(holders) {
       return holders.slice().sort((a, b) => {
         const tier = (p) => {
-          let t = 0;
+          let t = this._isSelf(p) ? 8 : 0; // my own device has it: never fetched twice from afar
+          if (this.pace) t += this.pace.weight(p) * 3;
           if (this.k.p2p.byPub.get(p)?.authed) t += 4;
           if (this._relayOffer(p)) t += 2;
           if (this._sticky.has(p) || this._sidOf(p)) t += 1;
@@ -3405,6 +3406,7 @@
       if (h.t === "port.bye") { this._end(peer, { silent: true }); return; }
       if (h.t === "port.halt") { this._haltEp.set(sk, (this._haltEp.get(sk) | 0) + 1); return; }
       // Live announce must not open a dwell. The receiver fetches the body on its own clock.
+      if (h.t === "port.attn") { if (this.pace) this.pace.onShared(peer, h); return; }
       if (h.t === "port.live") {
         if (this.live) await this.live.ingest(peer, h, payload);
         return;

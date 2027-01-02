@@ -3645,7 +3645,8 @@ async function renderSystem(wrap) {
   lookCss();
   const box = document.createElement("div");
   box.className = "sh-lk";
-  const item = (title, sub, act) => `<div class="it"><div class="t"><b>${title}</b><small data-sub>${sub}</small></div>${act ? `<button type="button" class="do" data-a="${act[0]}">${act[1]}</button>` : ""}</div>`;
+  const ZH = {"Software":["軟件","软件"],"Reload system code":["重新載入系統程式","重新加载系统程序"],"Runs the signed system code again, e.g. after an update was signed. Open apps restart; nothing is deleted.":["再次執行已簽署的系統程式。開着的程式會重開，不會刪除任何東西。","再次运行已签署的系统程序。打开的程序会重开，不会删除任何东西。"],"Reload":["重新載入","重新加载"],"Storage":["儲存空間","存储空间"],"Space used":["已用空間","已用空间"],"This browser does not report it.":["此瀏覽器沒有提供。","此浏览器没有提供。"],"Keep data on this device":["在此裝置保留資料","在此设备保留数据"],"On. The browser will not clear EUS data when space runs low.":["已開啟。空間不足時，瀏覽器不會清除 EUS 資料。","已开启。空间不足时，浏览器不会清除 EUS 数据。"],"Asks the browser not to clear EUS data when space runs low.":["要求瀏覽器在空間不足時不要清除 EUS 資料。","要求浏览器在空间不足时不要清除 EUS 数据。"],"Free up space":["釋放空間","释放空间"],"Deletes stored files that no signed path uses anymore and old delete marks from others. Nothing you can still open is removed. EUS also does this by itself every few minutes.":["刪除再沒有路徑使用的檔案。仍能打開的都不會刪。EUS 平時也會自動做。","删除不再有路径使用的文件。仍能打开的都不会删。EUS 平时也会自动做。"],"Check":["檢查","检查"],"Apps that run by themselves":["自動執行的程式","自动运行的程序"],"Background and sign-in":["背景與登入時","后台与登录时"],"Choose which apps do, and which open full screen.":["選擇哪些程式自動執行、哪些全螢幕開啟。","选择哪些程序自动运行、哪些全屏打开。"],"Manage":["管理","管理"],"Advanced":["進階","高级"],"Network and sync":["網絡與同步","网络与同步"],"Peers, relays and how much this device shares (Port).":["連線、中繼，以及此裝置分享多少（Port）。","连接、中继，以及此设备分享多少（Port）。"],"Command line":["命令列","命令行"],"For developers: inspect paths, services, calls and logs (Ops).":["供開發者查看路徑、服務、呼叫與紀錄（Ops）。","供开发者查看路径、服务、调用与记录（Ops）。"],"Open":["開啟","打开"]}, T = (s) => { const z = ZH[s] || []; return z.length ? tr(s, z[0], z[1]) : tr(s); };
+  const item = (title, sub, act) => `<div class="it"><div class="t"><b>${T(title)}</b><small data-sub>${T(sub)}</small></div>${act ? `<button type="button" class="do" data-a="${act[0]}">${T(act[1])}</button>` : ""}</div>`;
   const abi = Number(LT.BOOT_ABI) || 0;
   const treeAbi = Number(await kernel.db.resolveText([...LT.PATHS.SYS_CODE, "boot.abi"]).catch(() => "0")) || 0;
   const st = typeof navigator !== "undefined" && navigator.storage ? navigator.storage : null;
@@ -3656,31 +3657,30 @@ async function renderSystem(wrap) {
   const bootN = apps.filter((r) => !r.lock && serviceBoot(r)).length;
   const where = await LT.Place.home(kernel), esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
   const pct = est && est.quota ? Math.min(100, Math.max(1, Math.round((est.usage / est.quota) * 100))) : 0;
-  const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
   box.innerHTML = `
-    <h4>Software</h4>
+    <h4>${T("Software")}</h4>
     <div class="card">
-      ${item("System version " + abi, "EUS runs the system code signed into your own tree" + (treeAbi && treeAbi !== abi ? ` (signed copy: version ${treeAbi})` : "") + ", not files from this website.")}
+      ${item(tr("System version", "系統版本", "系统版本") + " " + abi + (treeAbi && treeAbi !== abi ? " · " + treeAbi : ""), tr("Runs from your own signed copy, not from this website.", "由你自己簽署的一份執行，不靠這個網站。", "由你自己签署的一份运行，不靠这个网站。"))}
       ${item("Reload system code", "Runs the signed system code again, e.g. after an update was signed. Open apps restart; nothing is deleted.", ["reload", "Reload"])}
     </div>
-    <h4>Storage</h4>
+    <h4>${T("Storage")}</h4>
     <div class="card">
-      ${item("Space used", est ? `${fmtBytes(est.usage)} of ${fmtBytes(est.quota)} this browser allows` : "This browser does not report it.")}
+      ${item("Space used", est ? `${fmtBytes(est.usage)} / ${fmtBytes(est.quota)}` : "This browser does not report it.")}
       ${est ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ""}
       ${kept != null ? item("Keep data on this device", kept ? "On. The browser will not clear EUS data when space runs low." : "Asks the browser not to clear EUS data when space runs low.", kept ? null : ["persist", "Turn on"]) : ""}
       ${item("Free up space", "Deletes stored files that no signed path uses anymore and old delete marks from others. Nothing you can still open is removed. EUS also does this by itself every few minutes.", ["purge", "Check"])}
     </div>
-    <h4>Apps that run by themselves</h4>
+    <h4>${T("Apps that run by themselves")}</h4>
     <div class="card">
-      ${item("Background and sign-in", (bgN || bootN ? `${plural(bgN, "app")} kept running, ${plural(bootN, "app")} opened at sign-in.` : "Nothing starts by itself yet.") + " Choose which apps do, and which open full screen.", ["service", "Manage"])}
+      ${item("Background and sign-in", (bgN || bootN ? `${bgN} · ${bootN}.` : tr("Nothing starts by itself yet.", "暫時沒有。", "暂时没有。")) + " " + T("Choose which apps do, and which open full screen."), ["service", "Manage"])}
     </div>
-    <h4>Where I am</h4>
+    <h4>${T("Where I am")}</h4>
     <div class="card">
-      ${item(where.off ? "Not used" : "About " + esc(where.label || "here"), where.off ? "Everyone counts as equally near." : where.set ? "You chose this. What is near comes first; what is far may come a little later." : "Guessed from this device's clock and language, without asking for your location. What is near comes first; what is far may come a little later.", ["wherepick", "Change"])}
+      ${item(where.off ? "Not used" : esc(where.label || T("Where I am")), where.off ? "Everyone counts as equally near." : where.set ? "You chose this. What is near comes first; what is far may come a little later." : "Guessed from this device's clock and language, without asking for your location. What is near comes first; what is far may come a little later.", ["wherepick", "Change"])}
       ${where.off ? "" : item("Tell people I know my region", where.share ? "On. They get a rough region hundreds of km wide, never a spot, and it is not stored." : "Off. Nobody is told, so others cannot put you first when you are near.", ["whereshare", where.share ? "Turn off" : "Turn on"])}
       ${item(where.off ? "Use a region" : "Do not use any region", where.off ? "Guess it again from the clock and language." : "Nothing is guessed and nothing is told.", ["whereoff", where.off ? "Turn on" : "Turn off"])}
     </div>
-    <h4>Advanced</h4>
+    <h4>${T("Advanced")}</h4>
     <div class="card">
       ${item("Network and sync", "Peers, relays and how much this device shares (Port).", ["net", "Open"])}
       ${item("Command line", "For developers: inspect paths, services, calls and logs (Ops).", ["ops", "Open"])}

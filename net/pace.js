@@ -22,6 +22,7 @@
   const DRAIN_CAP_MS = 2000;   // a write never waits longer than this for the barrier
   const FOCUS_MAX = 256, SCOPE_MAX = 32, SPACE_MAX = 16, PEER_MAX = 4096, READ_MAX = 512, PIN_MAX = 128;
   const TTL_MAX = 10 * 60000;
+  const OWN = "\0own";         // heard from another device of mine
   const HEX = /^[0-9a-f]{64}$/i;
   const STEPS = 64;
   const LUT = Float32Array.from({ length: STEPS + 1 }, (_, i) => Math.pow(W_MIN, i / STEPS));
@@ -40,6 +41,7 @@
       this._focus = new Map();   // app \0 space → { peers: Map(pub → w), until, all }
       this._spaces = new Map();  // space → { anchors: Map(app → {at, near, far, until}), peers: Map(pub → at) }
       this._reads = new Map();   // pub → until
+      this._shared = new Map();  // pub → when my other devices were told
       this._pins = new Map();    // pub → until
       this._paths = new Map();   // conversation root → until
       this.stats = { flushes: 0, drained: 0, reads: 0 };
@@ -196,7 +198,7 @@
           if (pub && Number.isFinite(w)) peers.set(pub, Math.max(0, Math.min(1, w)));
         }
         put(this._focus, fk, { peers, all: !!o.bypass, until: now + Math.min(TTL_MAX, num(o.ttlMs, FOCUS_MS)) }, SCOPE_MAX);
-        for (const [pub, w] of peers) if (w >= FAST) this._wake(pub);
+        for (const [pub, w] of peers) { if (w >= FAST) this._wake(pub); if (w >= READ_W) this._share(pub, now); }
       }
       return { space: s.name, focus: (this._focus.get(fk) || { peers: [] }).peers.size || 0, peers: s.peers.size };
     }
@@ -207,10 +209,19 @@
       if (!pub || (this.k.id && pub === this.k.id.pubHex)) return;
       const fresh = (this._reads.get(pub) || 0) > now;
       put(this._reads, pub, now + READ_MS, READ_MAX);
+      if (app !== OWN) this._share(pub, now);
       if (fresh) return;
       this.stats.reads++;
       this._wake(pub);
     }
+    /** My other devices hear whom I attend to, and nobody else does; what they hear they do not pass on. */
+    _share(pub, now) {
+      const live = this.port.live, me = this.k.id && this.k.id.pubHex;
+      if (!live || !live._authedPeers || !(this.port._selfMeshOn && this.port._selfMeshOn()) || now - (this._shared.get(pub) || 0) < READ_MS / 3) return;
+      put(this._shared, pub, now, READ_MAX);
+      for (const p of live._authedPeers()) if (p && p.pub === me) try { p.send({ t: "port.attn", pub }); } catch {}
+    }
+    onShared(peer, h) { if (this.k.id && peer && peer.pub === this.k.id.pubHex) this.noteRead(OWN, h && h.pub); }
     /** People named by one gate call: a pub, a {pub} or {path}, or a home path. */
     noteCall(app, op, args) {
       const seen = (v, deep) => {

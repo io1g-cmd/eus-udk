@@ -139,7 +139,7 @@ LT.registerApp("consense/table", function (kernel, LT, target) {
       let t = 0; const soon = () => { clearTimeout(t); t = setTimeout(() => { const a = document.activeElement; if (!(a && box.contains(a) && (a.value || a.closest(".ca-in")))) paint().catch(() => {}); }, 700); };
       offs.push(() => clearTimeout(t), kernel.on("round", soon));
       const from = state.agenda, about = state.about; state.agenda = state.about = null;
-      await paint(); if (from) create(from); else if (about) create({ at: about, title: "/" + about.join("/"), paths: [about] });
+      await paint(); if (from) create(from); else if (about) { const at = about.path || about, a = about.title ? null : await kernel.call("about.get", { path: at }).catch(() => null); create({ at, title: about.title || (a && a.title && ctx.tx ? ctx.tx(a.title) : "/" + at.join("/")), paths: [at] }); }
     },
     unmount() { for (const f of offs) { try { f(); } catch {} } offs = []; },
   };

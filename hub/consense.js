@@ -309,7 +309,7 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
   const t = target && typeof target === "object" && !Array.isArray(target) ? target : {};
   const at = Array.isArray(target) && SELF.every((s, i) => target[i] === s) ? target[SELF.length] : typeof target === "string" ? target : (t.tab || t.cmd);
   const who = t.pub || ((t.cmd === "chat" || t.cmd === "group" || t.cmd === "call") && t.arg) || "";
-  if (who) show("people", { pick: String(who) }); else show(SCREENS.has(at) ? at : "home", at === "table" && t.arg ? { about: [].concat(t.arg).map(String) } : (t.pick || t.path || (at === "about" && t.arg)) ? { pick: t.pick || t.path || t.arg } : undefined);
+  if (who) show("people", { pick: String(who) }); else show(SCREENS.has(at) ? at : "home", at === "table" && t.arg ? { about: t.arg.path ? { path: [].concat(t.arg.path).map(String), title: String(t.arg.title || "").slice(0, 120) } : { path: [].concat(t.arg).map(String) } } : (t.pick || t.path || (at === "about" && t.arg)) ? { pick: t.pick || t.path || t.arg } : undefined);
   return () => {
     alive = false;
     gen++;

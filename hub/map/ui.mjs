@@ -191,8 +191,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     .mp-gl{position:absolute;inset:0;opacity:0;transition:opacity .35s}
     .mp-gl.on{opacity:1}
     .mp-lbs{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
-    .mp-lb{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:5px;padding:3px 5px;border:0;background:none;color:#fff;font:500 12.5px/1.2 -apple-system,Segoe UI,system-ui,sans-serif;text-shadow:0 0 2px #0b1320,0 0 3px #0b1320,0 1px 4px #0b1320;white-space:nowrap;pointer-events:auto;cursor:pointer}
-    .mp-lb:hover span{text-decoration:underline}
+    .mp-lb{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:5px;padding:3px 5px;border:0;background:none;color:#fff;font:500 12.5px/1.2 -apple-system,Segoe UI,system-ui,sans-serif;text-shadow:0 0 2px #0b1320,0 0 3px #0b1320,0 1px 4px #0b1320;white-space:nowrap;pointer-events:none}
     .mp-lb[data-r="0"]{font-size:14px;font-weight:650}
     .mp-lb[data-k=country],.mp-lb[data-k=continent]{font-weight:650;letter-spacing:.04em}
     .mp-lb[data-k=sea],.mp-lb[data-k=ocean],.mp-lb[data-k=water]{font-style:italic;color:#cfe6ff}
@@ -419,6 +418,8 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     tap(cx, cy) {
       const rect = glEl.getBoundingClientRect();
       const x = cx - rect.left, y = cy - rect.top;
+      const on = labelNodes.find((n) => n.el.style.display !== 'none' && Math.abs(parseFloat(n.el.style.left) - x) < n.w / 2 + 4 && Math.abs(parseFloat(n.el.style.top) - y) < n.h / 2 + 6);
+      if (on) { on.el.click(); return; } // names never stand between the hand and the globe
       const picked = globe.pick(x, y);
       if (!picked) return;
       if (picked.kind === 'marker') {
@@ -483,7 +484,7 @@ export function mountMapUI({ kernel, container, LT, target, THREE, MapRig, mapHa
     const dt = Math.min(0.05, Math.max(0.001, (now - prevT) / 1000));
     prevT = now;
     if (rotationLocked && rig.az !== 0) rig.az = 0;
-    const moving = rig.update(dt);
+    const moving = rig.update(dt) || !!rig.grip; // a slow hand moves it too
     const fsig = `${rig.lng.toFixed(5)},${rig.lat.toFixed(5)},${rig.dist.toFixed(1)},${rig.az.toFixed(4)},${rig.pol.toFixed(4)}`;
     if (fsig !== lastFrameSig) {
       lastFrameSig = fsig;

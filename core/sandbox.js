@@ -153,7 +153,7 @@
     }
     return o;
   }
-  function send(g, msg) { return post(g, msg) || post(g, strip(msg)); }
+  function send(g, msg) { return g.host ? g.host(msg) : post(g, msg) || post(g, strip(msg)); }
   function broadcast(k, msg) { for (const g of guests) if (g.k === k) send(g, msg); }
 
   function errOut(e) {
@@ -397,6 +397,20 @@
       throw e;
     }
     return { id: vid, role: roleName, v: roleV, provider: rec.provider, fallback: rec.fallback, compartment: isCompartment };
+  }
+
+  /** The same view for the system's own panels: { provider, on(type, fn), send(type, data), close() } or null. */
+  async function hostView(k, el, o) {
+    const r = await LT.Parts.resolveProvider(k, o.role, { v: o.v || 1, needView: true }), src = r && r.path && !r.fallback ? await k.db.resolveText(r.path).catch(() => null) : null;
+    if (!src) return null;
+    let early = false; const on = new Map(), id = "h" + (++viewSeq), sys = { path: ["hub", "sys"], name: "sys", key: "hub/sys" }, vd = await k.db.verdict(r.path).catch(() => null);
+    const rec = { id, closed: false, role: o.role + "@" + (o.v || 1), parent: { k, destroyed: false, host: (m) => { if (m.type === "ready") early = true; for (const fn of on.get(m.type) || []) try { fn(m.data); } catch (e) { console.error("view", e); } return true; } } };
+    const m = await mount(k, { path: r.path, hash: (vd && vd.hash) || "", src, container: el, target: { view: true, props: o.props || {} }, viewDepth: 1, hostChain: [], viewRole: rec.role, viewRec: rec,
+      viewInfo: { id, role: rec.role, props: o.props || {}, caller: sys, compartment: false }, bootTimeoutMs: 8000 });
+    // What is said before the view stands is kept until it does.
+    let wait = []; const say = (type, data) => send(m._guest, { t: "viewIn", type, data, sender: { from: sys.path, key: sys.key, role: rec.role, viewId: id } }), put = (type, data) => (wait ? (wait.push([type, data]), true) : say(type, data));
+    const open = () => { const l = wait || []; wait = null; for (const x of l) say(...x); }; on.set("ready", [open]); if (early) open();
+    return { provider: r.provider, fallback: false, on(t, fn) { on.set(t, [...(on.get(t) || []), fn]); }, send: put, close() { rec.closed = true; m.destroy(); } };
   }
 
   async function remountChildView(parent, vid) {
@@ -1677,7 +1691,7 @@
 
   window.LT = Object.assign(window.LT || {}, {
     Sandbox: {
-      mount, unmount, pad, input, gpu: probeGpu, env, guestByPath, invokeByPath,
+      mount, hostView, unmount, pad, input, gpu: probeGpu, env, guestByPath, invokeByPath,
       isRunning, runningInfo, checkUpdateVeto, remountApp,
       GUEST_MODULES: GUEST_MODULES.slice(),
     },

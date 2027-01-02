@@ -73,7 +73,8 @@
   const LOCATE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3L3 10.5l7.5 2.8L13.3 21z"/></svg>';
 
   async function viewViaMapPart(kernel, el, opt) {
-    if (!kernel || typeof kernel.view !== "function" || typeof kernel.call !== "function") return null;
+    const show = kernel && (typeof kernel.view === "function" ? (h, o) => kernel.view(h, o) : window.LT && LT.Sandbox && LT.Sandbox.hostView ? (h, o) => LT.Sandbox.hostView(kernel, h, o) : null);
+    if (!show || typeof kernel.call !== "function") return null;
     const res = await kernel.call("parts.resolve", { role: "map", v: 1, needView: true }).catch(() => null);
     if (!res || res.fallback || !res.path) return null;
     el.classList.add("lt-map");
@@ -84,7 +85,9 @@
     const start = opt.center || { lat: 22.2819, lng: 114.1582 };
     let curCenter = { lat: Number(start.lat) || 0, lng: Number(start.lng) || 0 };
     let rkm = opt.radius ? Math.max(0.1, Number(opt.radius.km) || 3) : 0;
-    const vh = await kernel.view(host, {
+    css({});
+    let setTo = curCenter; // where it was put by a program; only a hand moves it away from there
+    const vh = await show(host, {
       role: "map", v: 1,
       props: {
         center: curCenter,
@@ -95,15 +98,20 @@
       },
     });
     if (!vh || vh.fallback) { if (vh && vh.close) vh.close(); return null; }
+    if (opt.pick) el.insertAdjacentHTML("beforeend", `<i class="lt-map-shadow"></i><i class="lt-map-pick" style="${opt.pinColor ? "--lt-pin:" + opt.pinColor : ""}"></i>`);
     const dragListeners = [];
     vh.on("move", (d) => {
       if (d && typeof d.lat === "number" && typeof d.lng === "number") {
         curCenter = { lat: d.lat, lng: d.lng };
+        if (rkm && opt.pick) vh.send("setRadius", { lat: d.lat, lng: d.lng, km: rkm });
+        if (Math.abs(d.lat - setTo.lat) < 1e-3 && Math.abs(d.lng - setTo.lng) < 1e-3) return;
+        setTo = { lat: 999, lng: 999 };
         if (opt.onMove) try { opt.onMove(curCenter); } catch {}
         for (const fn of dragListeners) try { fn(); } catch {}
       }
     });
     vh.on("pick", (d) => {
+      if (opt.pick && d && typeof d.lat === "number") { vh.send("flyTo", { lat: d.lat, lng: d.lng }); return; }
       if (d && typeof d.lat === "number" && typeof d.lng === "number") {
         curCenter = { lat: d.lat, lng: d.lng };
         if (opt.onMove) try { opt.onMove(curCenter); } catch {}
@@ -119,8 +127,8 @@
       fit(points, pad) { vh.send("fit", { points: points || [], pad }); },
       pins(list) { vh.send("setMarkers", { markers: (list || []).map((p, i) => Object.assign({ id: p.id || ("p" + i) }, p)) }); },
       me(g) { if (g) vh.send("setMarkers", { markers: [{ id: "me", lat: g.lat, lng: g.lng, colour: "#1a73e8" }] }); },
-      setCenter(g, z) { if (g) { curCenter = { lat: g.lat, lng: g.lng }; vh.send("setCenter", { lat: g.lat, lng: g.lng, zoom: z }); } },
-      flyTo(g, z) { if (g) { curCenter = { lat: g.lat, lng: g.lng }; vh.send("flyTo", { lat: g.lat, lng: g.lng, zoom: z }); } },
+      setCenter(g, z) { if (g) { setTo = curCenter = { lat: g.lat, lng: g.lng }; vh.send("setCenter", { lat: g.lat, lng: g.lng, zoom: z }); } },
+      flyTo(g, z) { if (g) { setTo = curCenter = { lat: g.lat, lng: g.lng }; vh.send("flyTo", { lat: g.lat, lng: g.lng, zoom: z }); } },
       setPoint(g) { vh.send("setMarkers", { markers: g ? [Object.assign({ id: "pt", colour: opt.pointColor || "#e8833a" }, g)] : [] }); },
       setRoute(a, b) { vh.send("setLines", { lines: a && b ? [{ id: "route", points: [a, b], colour: "#1a73e8" }] : [] }); },
       setRadius(k) { rkm = Math.max(0.1, Number(k) || rkm); vh.send("setRadius", { lat: curCenter.lat, lng: curCenter.lng, km: rkm }); },

@@ -90,6 +90,12 @@ const K = await node();
       q.set({ at: { lat: -23.5, lng: -46.6 }, nearKm: 300 }, "map"); ok(q.weight("-", br) > .7 && P0._wantRank(H("1")) > P0._wantRank(H("2")) - 1e5, "and while I look at the far side, it is near"); q.set({ clear: true }, "map"); P0._needHashes.delete(H("1")); P0._needHashes.delete(H("2"));
       const order = []; P0._sendLimit = () => 1; P0._sendActive = 1; for (const [n, v] of [["far", Y], ["near", X]]) P0._enqueueSend(async () => order.push(n), v); P0._sendActive = 0; P0._pumpSend(); await U.sleep(20); ok(order.join() === "near,far", "serving: the near one first: " + order); delete P0._sendLimit;
     }
+    {
+      const sent = [], L0 = F.port.live, was = L0._authedPeers, W = "d".repeat(64), me = F.id.pubHex; F.port._selfMeshOn = () => true; L0._authedPeers = () => [{ pub: me, send: (h) => sent.push(["mine", h.t, h.pub]) }, { pub: Y, send: (h) => sent.push(["other", h.t, h.pub]) }];
+      q.noteCall("any/app", "db.resolve", [["profile", "w@x", W]]); q.noteCall("any/app", "db.resolve", [["profile", "w@x", W]]); ok(JSON.stringify(sent) === JSON.stringify([["mine", "port.attn", W]]), "whom I look at, my other devices hear once, and nobody else: " + sent.length);
+      const V = "e".repeat(64); q.hear(V, { lat: -23, lng: -46 }); F.port.pace.onShared({ pub: Y }, { pub: V }); const no = q.weight(V); q.onShared({ pub: me }, { pub: V }); ok(no < .2 && q.weight(V) === .8 && sent.length === 1, "what my phone looks at, this one attends to; a stranger cannot say so, and it is not passed on");
+      ok(F.port._holderRank([Y, X, me])[0] === me && F.port._holderRank([Y, X])[0] === X, "the same bytes: from my own device first, then from who is near"); L0._authedPeers = was; delete F.port._selfMeshOn;
+    }
     q.set({ focus: [Z] }, "app"); ok(q.weight(Z) === 1, "but whoever I look at comes first, wherever he is"); q.set({ clear: true }, "app");
     await Place.home(F, { off: true }); ok(!q.tell() && q.weight(Y) === 0.5, "turned off: nothing told, everyone equal again");
     await Place.home(F, { off: false, share: false }); ok(!q.tell(), "or used and not told");
