@@ -35,23 +35,39 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ![Scan a card and meet](site/media/readme/meet.gif)
 
-### Trust that grows between you
+### Daily life, without a company in the middle
 
-**Your reach is the people who actually signed with you.** Days shared are the whole account.
+**WorldTalk is chat, Topic, LIVE, calls and remote help.** Topic and LIVE sit on the same square.
 
-![Trust web built from real ties](site/media/readme/worth.gif)
+![Topic and LIVE on a public square](site/media/readme/topic.gif)
 
-**You can lean further through a friend who already trusts you.** What one side leans, the other carries.
+**Go LIVE.** Friends, then theirs, can watch. Viewers relay to each other, so one phone can reach a crowd.
 
-![Friend-to-friend trust flow](site/media/readme/flow.gif)
+![Go LIVE and talk with the people watching](site/media/readme/live.gif)
 
-**If two signatures clash, anyone can check it alone.** The proof sits in the two lines.
+**Apps plug into your chats.** Signed forms and tools, one tap away.
 
-![Two clashing signatures shown side by side](site/media/readme/echo.gif)
+![A signed form inside a chat](site/media/readme/wtchat.gif)
 
-**Chat keeps the days you have shared, next to the messages.**
+**Small group calls link peer to peer.** Larger ones relay through each other.
 
-![Ties shown beside chat](site/media/readme/chat.gif)
+![Mesh video call with six people](site/media/readme/call.gif)
+
+**Share your screen, or ask for help.** Whole EUS, one app, or an area. They can point. Control waits until you tap Allow.
+
+![Show my screen with scope and allow-control](site/media/readme/remote.gif)
+
+**Trade directly,** matched by words, place and time.
+
+![Market listings from people nearby](site/media/readme/market.gif)
+
+**Nearby work, with no dispatcher in the middle.** People ask and offer themselves.
+
+![Local job offers you can take](site/media/readme/offers.gif)
+
+**AI helpers with limits,** their own records, and a checkpoint you can roll back to.
+
+![MI agent writing notes with restore](site/media/readme/mi.gif)
 
 ### One inbox for what needs your word
 
@@ -62,32 +78,6 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 **Hold once and answer 1,720 of the same ask.** Each app can still check its own batch.
 
 ![Answer a batch of 1,720 asks](site/media/readme/bulk.gif)
-
-**Write a rule, preview what it would do, then keep it.**
-
-![Preview a way before keeping it](site/media/readme/way.gif)
-
-**Worlds sit inside worlds.** Open only the depth you need.
-
-![Nested layers in My world](site/media/readme/tree.gif)
-
-**See who stands behind an opinion before you join it.** Unconnected crowds carry no weight.
-
-![Sense view of who backs an opinion](site/media/readme/sense.gif)
-
-**Your device learns how you decide, and shows why.** It stays on machines you hold.
-
-![On-device learner explaining a choice](site/media/readme/like.gif)
-
-### Decide with the people around you
-
-**Zoom from a crowd down to one person.** You set what each circle may share.
-
-![Semantic zoom across people and circles](site/media/readme/map.gif)
-
-**Pick people the way you pick a file.** Only you can sign.
-
-![Relation panel for choosing people](site/media/readme/relate.gif)
 
 **Decide with a family or a city.** Your device recounts the votes.
 
@@ -107,31 +97,23 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 
 ![Consensus versions people backed](site/media/readme/updates.gif)
 
-**Sign it and it is out.** Nobody has to approve the listing.
-
-![Publish a signed work to Hub](site/media/readme/publish.gif)
-
-**Even one screen can have versions.** Try one, or back it.
-
-![Swappable versions on your profile](site/media/readme/versions.gif)
-
 **Books grow notes from people you trust.** Only the pages you open are fetched.
 
 ![Living library of editions and notes](site/media/readme/library.gif)
 
-### Devices that only reach as far as you allow
+### The Earth, and the same body on every screen
 
-**Phone, car or robot: each device gets only the reach you give.**
+**Pull from a city to the whole Earth.** Search a place: weather, a round table, offers, talk.
 
-![Your devices listed on your profile](site/media/readme/me-dev.gif)
+![Earth map from a city to the globe and back](site/media/readme/earth.gif)
+
+**A whole desktop in the browser,** running the same signed apps.
+
+![Windows, files and library on one desktop](site/media/readme/windows.gif)
 
 **Lost the key? Friends vouch, and move their bond to your new key.**
 
 ![People who know you can confirm you](site/media/readme/me-kin.gif)
-
-**Carry authority with you.** Check a key offline, chain and all.
-
-![Keys you hold and keys you gave](site/media/readme/keys.gif)
 
 **Apps hold no keys.** They get only the access you grant.
 
@@ -140,60 +122,6 @@ The same EUS body, screen by screen. Each clip is what lands in your hands.
 **Devices talk directly, even over radio.** Content is checked against its hash.
 
 ![Port graph of live peer links](site/media/readme/port.gif)
-
-**A whole desktop in the browser,** running the same signed apps.
-
-![Windows, files and library on one desktop](site/media/readme/windows.gif)
-
-**Everything lives as signed text at a path.** Browse it, edit it, sign it.
-
-![LineTree files with signatures](site/media/readme/files.gif)
-
-### Daily life, without a company in the middle
-
-**A public square owned by no one.** Every post and reply is its own signed branch.
-
-![Topic tree for a rooftop garden](site/media/readme/topic.gif)
-
-**Apps plug into your chats.** Signed forms and tools, one tap away.
-
-![A signed form inside a chat](site/media/readme/wtchat.gif)
-
-**Small group calls link peer to peer.** Larger ones relay through each other.
-
-![Mesh video call with six people](site/media/readme/call.gif)
-
-**Someone can point on your screen.** Control stays yours until you allow it.
-
-![Remote help with allow-control](site/media/readme/remote.gif)
-
-**Trade directly,** matched by words, place and time.
-
-![Market listings from people nearby](site/media/readme/market.gif)
-
-**Nearby work, with no dispatcher in the middle.** People ask and offer themselves.
-
-![Local job offers you can take](site/media/readme/offers.gif)
-
-**AI helpers with limits,** their own records, and a checkpoint you can roll back to.
-
-![MI agent writing notes with restore](site/media/readme/mi.gif)
-
-**The same identity can reach EVM chains.**
-
-![Outer key balances and sends](site/media/readme/outer.gif)
-
-**Choose your own network,** and your own foundation, or none.
-
-![Pick a network and foundation](site/media/readme/net.gif)
-
-**The app picks up your language from the device.**
-
-![Language follows the device](site/media/readme/lang.gif)
-
-**Same body on phone, dashboard and TV.**
-
-![EUS identity screen on a wide display](site/media/readme/car.gif)
 
 ### The map engine, from a street to space
 
