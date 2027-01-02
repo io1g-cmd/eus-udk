@@ -51,7 +51,7 @@ LT.registerApp("consense/home", function (kernel, LT, target) {
         for (const x of $("si").children) x.onclick = () => { part = state.side = x.dataset.s; paint().catch(fail); };
         const w = await world(!!soft).catch(() => null); if (g !== gen || !alive) return;
         if (b) $("tp").innerHTML = `${fmt(b.free)}<em>${b.today < 0 ? "−" : "+"}${fmt(Math.abs(b.today))}</em>`;
-        $("cr").innerHTML = [{ ref: "", label: T.world }, ...((w && w.crumbs) || [])].map((c, i) => `${i ? "<i>›</i>" : ""}<button type="button" data-r="${esc(c.ref)}">${esc(tx(c.label))}</button>`).join("");
+        $("cr").innerHTML = [{ ref: "", label: T.world }, ...((w && w.crumbs) || [])].map((c, i) => `${i ? "<i>›</i>" : ""}<button type="button" data-r="${esc(c.ref)}">${ctx.lab ? ctx.lab(c.ref, tx(c.label)) : esc(tx(c.label))}</button>`).join("");
         for (const x of $("cr").querySelectorAll("button")) x.onclick = () => { const r = x.dataset.r; if (r === ref) { tree = !tree; world().catch(fail); } else walk(r); }; $("cr").scrollLeft = 1e4;
         $("st").innerHTML = [["open", T.open, v.total], ["done", T.done], ["auto", T.auto], ["ways", T.ways]].map(([k, l, n]) => `<button type="button" class="cs-chip" data-k="${k}" aria-pressed="${show === k}">${esc(l)}${n != null && show === "open" ? `<small class="num">${big(n)}</small>` : ""}</button>`).join("");
         for (const x of $("st").children) x.onclick = () => { show = x.dataset.k; paint().catch(fail); };
@@ -110,7 +110,7 @@ LT.registerApp("consense/home", function (kernel, LT, target) {
       }
       async function ways() {
         const r = await kernel.call("matter.way", { list: true }); if (!alive) return;
-        $("l").innerHTML = r.items.map((w, i) => `<div class="hm-a">${C.app(w.app || { name: w.match.kind }, 38)}<span style="min-width:0"><b>${esc(tx(w.text) || w.match.kind)} → ${esc(tx(w.label) || w.then.act || "")}</b><small>/${esc([].concat(w.match.at).join("/"))} · <span class="num">${big(w.used || 0)}</span> ${esc(T.answered)}</small></span><button type="button" class="cs-b" data-d="${i}">${esc(T.drop)}</button></div>`).join("") || `<p class="cs-note">—</p>`;
+        $("l").innerHTML = r.items.map((w, i) => `<div class="hm-a">${C.app(w.app || { name: w.match.kind }, 38)}<span style="min-width:0"><b>${esc(tx(w.text) || w.match.kind)} → ${esc(tx(w.label) || w.then.act || "")}</b><small>${ctx.lab ? ctx.lab(w.match.at, "") : esc([].concat(w.match.at).slice(-1)[0] || "")} · <span class="num">${big(w.used || 0)}</span> ${esc(T.answered)}</small></span><button type="button" class="cs-b" data-d="${i}">${esc(T.drop)}</button></div>`).join("") || `<p class="cs-note">—</p>`;
         for (const b of $("l").querySelectorAll("[data-d]")) b.onclick = () => kernel.call("matter.way", { drop: r.items[+b.dataset.d].id }).then(() => paint()).catch(fail);
       }
       $("tp").onclick = () => go("worth"); $("so").onchange = () => { sort = $("so").value; paint().catch(fail); };

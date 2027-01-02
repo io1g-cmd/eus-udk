@@ -239,7 +239,16 @@ LT.registerApp("consense", function (kernel, container, LT, target) {
     const c = await kernel.call("able.card", { path, full: true }).catch(() => null); if (!c) return; const g = c.signed || {}, bar = (x) => `<span class="cs-br"><i style="width:${x.all ? x.mine / x.all * 100 : 0}%"></i></span><small class="num">${x.mine} / ${x.all}</small>`, worse = (c.same || []).some((x) => x.mine > (g.mine || 0));
     sheet(c.name, `<div class="cs-fx"><div class="cs-fh">${tile(c, 64)}<div><b>${esc(c.name)}</b><small>${c.crumbs.map((x) => esc(x.name)).join(" › ")}</small></div></div>${c.by ? `<div class="cs-fr"><small>${esc(TH.by)}</small>${face({ pub: c.by.pub, name: c.by.name }, 32)}<b>${esc(c.by.name)}</b><small>${esc((c.by.tags || []).map((t) => base.tag(t)).join(" · "))}</small></div>` : ""}<div class="cs-fr"><small>${esc(TH.signed)}</small>${g.all ? bar(g) + `<small>${esc(TH.mine)}</small>` + (g.settled ? " ✓" : "") : `<b>${esc(TH.none)}</b>`}</div>${(c.same || []).length ? `<div class="cs-fw${worse ? " bad" : ""}"><b>${esc(TH.same)}</b>${c.same.map((x) => `<div class="cs-fr">${tile(x, 28)}<span class="p">/${esc(x.path.join("/"))}</span>${bar(x)}</div>`).join("")}</div>` : ""}<div class="cs-fr"><small>${esc(TH.path)}</small><span class="p">/${esc(c.path.join("/"))}</span></div></div>`, null, true);
   };
+  /** A place in a list, by its real name. What a thing calls its own levels is kept; only a bare address is replaced, where it
+   *  stands, when the name is known: nothing is drawn again and nothing waits. */
+  const NM = new Map(), ask = new Set(); let askT = 0;
+  const lab = (path, label) => {
+    const p = (Array.isArray(path) ? path : String(path || "").split("/")).filter(Boolean), leaf = p[p.length - 1] || "", say = String(label == null ? "" : label), key = p.join("/"); if (!leaf || key.includes("~") || (say && say !== leaf)) return esc(say);
+    if (!NM.has(key)) { ask.add(key); if (!askT) askT = setTimeout(async () => { askT = 0; const l = [...ask].slice(0, 48); for (const x of l) ask.delete(x); const r = await kernel.call("able.cards", { paths: l.map((x) => x.split("/")) }).catch(() => null); if (!r || !alive) return; l.forEach((x, i) => { if (r[i]) NM.set(x, r[i].name); }); if (NM.size > 3000) NM.clear(); for (const e of root.querySelectorAll("[data-lab]")) { const n = NM.get(e.dataset.lab); if (n && e.textContent !== n) e.textContent = n; } }, 30); }
+    return `<span data-lab="${esc(key)}">${esc(NM.get(key) || say || leaf)}</span>`;
+  };
   const base = {
+    lab,
     thing: (path) => kernel.call("able.card", { path }).catch(() => null), tile, facts, lookText: TH.look,
     meetInto, meet: () => openLink().then(meet).catch(fail), fill, profile: PROFILE, go: show, self: SELF.slice(), state, esc, zh, ic, load, sheet, hold, fail,
     wide: () => root.offsetWidth >= 900, deep: (on) => root.classList.toggle("cs-deep", !!on),
