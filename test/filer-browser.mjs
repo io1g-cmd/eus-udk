@@ -331,8 +331,8 @@ try {
     await page.setViewportSize({ width: w, height: h });
     await q("#fx-new").click();
     await q(".fx-sheet").waitFor({ timeout: 8000 });
-    await q(".fx-sheet [data-folders] button").filter({ hasText: "/notes" }).waitFor({ timeout: 5000 });
-    const folderRow = await q(".fx-sheet [data-folders]").innerText();
+    await q(".fx-sheet [data-folders] button[title='/notes']").waitFor({ timeout: 5000 });
+    const folderRow = await q(".fx-sheet [data-folders]").evaluate((e) => e.innerText + " " + [...e.querySelectorAll("button")].map((b) => b.title).join(" ")); // names are shown, the whole address is under each
     const tplRow = await q(".fx-sheet [data-templates]").innerText();
     ok(/Recent folders/.test(folderRow) && /\/notes/.test(folderRow) && /\/hello/.test(folderRow), "recent folders " + tag);
     ok(/Templates/.test(tplRow) && /Note/.test(tplRow), "template chips " + tag);

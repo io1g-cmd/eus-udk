@@ -588,6 +588,7 @@ async function pubChoices(n) {
   const presence = pubsOf(await kernel.call("net.presence").catch(() => []));
   const dir = await kernel.call("people.directory").catch(() => ({ people: [] }));
   const byPub = new Map(((dir && dir.people) || []).map((p) => [p.pub, p]));
+  const was = await kernel.call("able.usual", { op: n.includes(".") ? n : "ops." + n }).catch(() => null), before = was ? Object.values(was).flat().filter((v) => byPub.has(v)) : [];
   const rows = [];
   const add = (p, hint) => {
     if (!p || rows.some((r) => r.val === p)) return;
@@ -600,6 +601,7 @@ async function pubChoices(n) {
     tagged.forEach((p) => add(p, "tagged"));
     presence.forEach((p) => add(p, "live"));
   } else {
+    before.forEach((p) => add(p, "before"));
     tagged.forEach((p) => add(p, "tagged"));
     presence.forEach((p) => add(p, "live"));
     denied.forEach((p) => add(p, "denied"));
@@ -736,13 +738,23 @@ function saveRec(name) {
   recents = [name].concat(recents.filter((x) => x !== name)).slice(0, REC_MAX);
   kernel.local.set(["recents"], recents).catch(() => {});
 }
-function pathChoices() {
-  return [
-    { kind: "browse", key: "browse", label: "browse", hint: "filer pick" },
-    { kind: "path", key: "profile", label: "profile", hint: "/" + kernel.trust.profileHome().join("/"), val: "/" + kernel.trust.profileHome().join("/") },
-    { kind: "path", key: "contact", label: "contact", hint: "/" + kernel.trust.home().join("/"), val: "/" + kernel.trust.home().join("/") },
-    { kind: "path", key: "hub", label: "hub", hint: "/hub", val: "/hub" },
-  ];
+let lastPaths = [];
+/** Paths for a command that wants one: what it was given before, then what is around there. */
+async function pathChoices(op) {
+  const full = op ? (op.includes(".") ? op : "ops." + op) : "", was = full ? await kernel.call("able.usual", { op: full }).catch(() => null) : null, one = was && Object.values(was).flat().find((v) => (Array.isArray(v) && v.length > 1) || (typeof v === "string" && v.includes("/")));
+  const l = await kernel.call("able.choices", { path: one || kernel.trust.profileHome(), t: "path", op: full, k: "0", limit: 10 }).catch(() => []);
+  const own = [kernel.trust.profileHome(), kernel.trust.home(), ["hub"]].map((p) => ({ v: p, name: p[0] }));
+  const seen = new Set(), out = [{ kind: "browse", key: "browse", label: "browse", hint: "filer pick" }];
+  for (const c of [...l, ...own]) { const val = "/" + c.v.join("/"); if (seen.has(val)) continue; seen.add(val); out.push({ kind: "path", key: val, label: c.name || c.v[c.v.length - 1], hint: val, val }); }
+  return (lastPaths = out);
+}
+/** An address and nothing else: what can be done there, likeliest first, written out as the command that does it. */
+async function doable(path) {
+  const r = await kernel.call("able.at", { path, limit: 20 }).catch(() => null);
+  return ((r && r.acts) || []).map((a) => {
+    const plain = { "db.set": (q) => (q.hash ? "db.endorse " + JSON.stringify([q.path, q.hash, q.meta || ""]) : "db.remove " + JSON.stringify([q.path])) }[a.op], line = "call " + (plain ? plain(a.params) : a.op + " " + JSON.stringify(a.params));
+    return a.op === "db.put" ? null : { kind: "line", key: line, label: a.none ? tr("Remove", "移除", "移除") : a.label || a.op, hint: a.op + (a.why === "done" ? " · ✓" : a.why === "others" ? " · +" : ""), val: line };
+  }).filter(Boolean);
 }
 function rankItems(q, items) {
   return items.map((it) => {
@@ -780,6 +792,7 @@ function onHit(it) {
     }).catch((e) => pushLog("browse", "browse", null, e.message || e));
     return;
   }
+  if (it.kind === "line") { setLine(it.val); return; }
   if (it.kind === "path" || it.kind === "pub" || it.kind === "flag") { applyTarget(it.val, true); return; }
   if (it.kind === "call-cmd") { applyTarget(it.key, true); return; }
   if (it.kind === "cmd") {
@@ -825,13 +838,15 @@ async function renderHitsAsync() {
   const q = !parsed ? String(raw || "").trim() : (!rest && !/\s$/.test(raw) ? parsed.name : "");
   let list = [];
   let crumb = "";
-  if (parsed && parsed.name === "call") {
+  if (/^\/\S+\s*$/.test(raw)) {
+    list = await doable(raw.trim().split("/").filter(Boolean)); if (gen !== hitGen) return; crumb = raw.trim() + " ›";
+  } else if (parsed && parsed.name === "call") {
     const tok = rest.split(/\s+/)[0] || "";
     const areaList = areas();
     const nsHit = areaList.find((a) => a.id === tok || (tok.endsWith(".") && a.id === tok.slice(0, -1)));
     const dotted = tok.includes(".");
     if (callNeedPathOf(parsed)) {
-      list = pathChoices(); crumb = "call › " + tok + " › path";
+      list = await pathChoices(tok); if (gen !== hitGen) return; crumb = "call › " + tok + " › path";
     } else if (callNeedPubOf(parsed)) {
       list = await pubChoices(tok); if (gen !== hitGen) return; crumb = "call › " + tok + " › pub";
     } else if (!tok) {
@@ -852,7 +867,7 @@ async function renderHitsAsync() {
     list = await pubChoices(parsed.name); if (gen !== hitGen) return;
     crumb = (area || "ops") + " › " + parsed.name + " › pub";
   } else if (callNeedPathOf(parsed) || (staged && parsed && pathish(parsed.name) && parsed.name !== "call" && !rest.includes("/") && !String(rest).startsWith("{"))) {
-    list = pathChoices(); crumb = (area || "ops") + " › " + parsed.name + " › path";
+    list = await pathChoices(parsed.name); if (gen !== hitGen) return; crumb = (area || "ops") + " › " + parsed.name + " › path";
   } else if (staged && parsed && parsed.name === "capsRelay" && !rest) {
     list = [
       { kind: "flag", key: "on", label: "on", hint: "offer relay", val: "true" },
@@ -897,7 +912,7 @@ function renderFill(parsed, staged) {
   };
   if (staged && (pathish(parsed.name) || callNeedPathOf(parsed))) {
     const more = parsed.name === "call" ? rest.slice((rest.split(/\s+/)[0] || "").length) : rest;
-    if (!String(more).includes("/")) pathChoices().forEach((p) => add(p.label, p.val));
+    if (!String(more).includes("/")) lastPaths.filter((p) => p.val).slice(0, 4).forEach((p) => add(p.label, p.val));
   }
   if (parsed.name === "capsRelay" && !rest) { add("on", "true"); add("off", "false"); }
   if (parsed.name === "bridge" && !rest) { add("status", "status"); add("connect", "reconnect"); add("off", "off"); }

@@ -224,7 +224,8 @@
       if (!steps.bond) {
         if (!k._svc || !k._svc.has("bond") || !B() || typeof B()._state !== "function") steps.bond = true;
         else {
-          const bs = B()._state(k), oldEdge = bs && bs.edges ? bs.edges.get(oldPub) : null;
+          const bs = B()._state(k); if (bs && bs.ready) await bs.ready; // no bond in sight before they are loaded is not "no bond"
+          const oldEdge = bs && bs.edges ? bs.edges.get(oldPub) : null;
           if (!oldEdge || (oldEdge.moved && bs.edges.has(newPub))) steps.bond = true;
           else if (!edgeHasPendingLocks(oldEdge)) {
             const res = await k.call("bond.know", { old: oldPub, pub: newPub, tid: pin.carry.newTid, yes: true }).catch(() => null);
@@ -271,6 +272,7 @@
     const s = st(k), out = [];
     for (const [oldPub, pin] of s.pins) {
       if (onlyOldPub && oldPub !== lc(onlyOldPub)) continue;
+      if (pin.carry && pin.carry.done && B() && typeof B()._state === "function") { const bs = B()._state(k), e = bs && bs.edges && bs.edges.get(oldPub); if (e && !e.moved && !e.faded && !bs.edges.has(pin.carry.to)) { pin.carry.steps.bond = false; pin.carry.done = false; } } // said to be done, and it is still here
       if (pin.carry && !pin.carry.done) out.push(await carryOutFriend(k, oldPub, pin.carry.to, pin.carry.newTid, pin.carry.basis, pin.carry));
     }
     return out;

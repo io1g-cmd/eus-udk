@@ -30,6 +30,11 @@ async function runAgent(id) {
   const PATH_NS = new Set(["db", "ledger", "ops"]);
   const TOOLS = [
     { type: "function", function: {
+      name: "eus_can",
+      description: "What a path is and what can be done with it, by any program, likeliest first: each act has op, params ready to use, and how (once, each, keep). Ask this before acting on something you do not know; do not guess commands.",
+      parameters: { type: "object", properties: { path: { type: "string", description: "e.g. /hub/house/room1/lamp" }, query: { type: "string", description: "optional words to narrow it" } }, required: ["path"] },
+    } },
+    { type: "function", function: {
       name: "eus_catalog",
       description: "Search the EUS command catalog. Empty query lists the OS areas.",
       parameters: { type: "object", properties: { query: { type: "string", description: "words in a command name or hint" } } },
@@ -113,6 +118,10 @@ async function runAgent(id) {
       try { return { ok: true, result: await catalogTool(a.query) }; }
       catch (e) { return { ok: false, error: String(e.message || e) }; }
     }
+    if (call.name === "eus_can") {
+      try { const r = await kernel.call("able.at", { path: segs(a.path), q: a.query || "", limit: 12 }); return { ok: true, result: { what: r.what, fields: r.fields, acts: r.acts.map(({ op, label, how, hows, params, takes }) => ({ op, label, how, hows, params, takes: takes.map((t) => t.k + ":" + t.t) })), next: r.next.slice(0, 30).map((x) => x.name), events: r.events } }; }
+      catch (e) { return { ok: false, error: String(e.message || e) }; }
+    }
     if (call.name === "eus_call") return callTool(a.ref, a.args_json != null ? a.args_json : a.args, cp);
     return { ok: false, error: "unknown tool: " + call.name };
   }
@@ -134,6 +143,7 @@ async function runAgent(id) {
       "A refused call returns an error — explain it instead of retrying blindly.",
       "",
       "How to act:",
+      "- eus_can(path) tells what something is and what can be done with it. What touches others is not yours to do: propose it. matter.raise({kind, text, acts:[{id:\"yes\", label, does:{op, params, how}}, {id:\"no\", label}]}, {at:[path]}) puts an act from eus_can to people, and it is done when they sign.",
       "- eus_catalog(query) finds commands; eus_call(ref, args_json) runs one. Paths are arrays of segments, e.g. [\"hub\",\"filer\"].",
       "- mi.update({instructions, name, description, routines}) rewrites your own profile. mi.create({name, instructions}) spawns a helper agent with at most your permissions. mi.log() reads your own records. <agent>.ask({text}) messages another agent.",
       "- Routines: mi.update({routines:[{name, prompt, every: <minutes>} or {name, prompt, at: \"HH:MM\"}]}) schedules work you do on your own.",
@@ -653,7 +663,7 @@ container.innerHTML = `
       } else if (m.k === "ai") {
         if (m.text) out.push(`<div class="mi-msg ai">${esc(m.text)}</div>`);
       } else if (m.k === "tool") {
-        out.push(`<details class="mi-tool${m.ok ? "" : " bad"}"><summary>${m.ok ? "✓" : "✗"} ${esc(m.name === "eus_catalog" ? "catalog " + (m.ref || "") : m.ref || m.name)}</summary><pre>${esc(JSON.stringify(m.out, null, 2))}</pre></details>`);
+        out.push(`<details class="mi-tool${m.ok ? "" : " bad"}"><summary>${m.ok ? "✓" : "✗"} ${esc(m.name === "eus_can" ? "can " + (m.ref || "") : m.name === "eus_catalog" ? "catalog " + (m.ref || "") : m.ref || m.name)}</summary><pre>${esc(JSON.stringify(m.out, null, 2))}</pre></details>`);
       } else if (m.k === "note") {
         out.push(`<div class="mi-msg note${m.err ? " err" : ""}">${esc(m.text)}</div>`);
       }

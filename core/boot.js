@@ -38,9 +38,14 @@
   }
 
   // SOURCES from <script> tags = exact runnable cold text (file:// stand-in for fetch).
+  const _once = new Map(); // while starting, one file is read once however many ask
   async function fetchLocal(rel) {
     const packed = window.LT.SOURCES && window.LT.SOURCES[rel];
     if (typeof packed === "string") return packed;
+    if (!_once.has(rel)) { _once.set(rel, readLocal(rel)); const t = setTimeout(() => _once.delete(rel), 15000); if (t && t.unref) t.unref(); }
+    return _once.get(rel);
+  }
+  async function readLocal(rel) {
     const hostFiles = window.__EUS_HOST_FILES;
     if (hostFiles && typeof hostFiles[rel] === "string") return hostFiles[rel];
     if (canFetch()) {

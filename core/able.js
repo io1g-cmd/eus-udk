@@ -57,7 +57,8 @@
     if (!OP.test(op)) return; const [ns, m] = op.split("."); if (QUIET.has(ns) || (k._methodReadOnly && k._methodReadOnly(ns, m))) return;
     const s = st(k), now = Date.now(); if (!other) named(k, s, params, now); if (LOOK.test(m)) return; const into = other ? s.oth : s.ops, o = into.get(op) || { s: 0, t: now, by: new Map(), at: new Map() }; o.s = fade(o, now) + 1; o.t = now; into.set(op, o);
     const list = params == null ? [] : Array.isArray(params) ? (params.length === 1 && params[0] && typeof params[0] === "object" && !Array.isArray(params[0]) ? Object.entries(params[0]) : params.slice(0, 6).map((v, i) => [String(i), v])) : typeof params === "object" ? Object.entries(params) : [["0", params]];
-    for (const [q, v] of list.slice(0, KEYS)) {
+    for (const [q, v] of list.slice(0, KEYS)) if (v && typeof v === "object" && !Array.isArray(v) && v.lat == null) for (const [a, b] of Object.entries(v).slice(0, 8)) if (b == null || typeof b !== "object") list.push([q + "." + a, b]); // parts of a part are kept beside it
+    for (const [q, v] of list.slice(0, KEYS * 2)) {
       if (q[0] === "_" || v === undefined || v === null || typeof v === "function") continue; const type = SECRET.test(q) ? "secret" : typeOf(v, q), f = o.by.get(q) || { type, vals: new Map() }; f.type = type; o.by.set(q, f);
       if (type === "path") bump(o.at, patternOf(v).join("/"), 1, now, 24);
       if (type !== "secret") { const c = canon(v); if (c && c.length <= 160) bump(f.vals, c, 1, now, VALS); }
@@ -159,7 +160,7 @@
       const d = obj((k._docs.get(ns) || {})[m]), owner = G && G.svcOwner ? G.svcOwner(k, ns) : null, home = owner && owner.path ? segsOf(owner.path) : null; let fit = 0;
       if (x) for (const [pt, y] of x.at) fit = Math.max(fit, alike(pat, pt.split("/")) * Math.min(1, 0.5 + fade(y, now) / 4));
       if (home && home.every((g, i) => path[i] === g)) fit = Math.max(fit, 0.9); if (!os(ns) && path.includes(ns)) fit = Math.max(fit, 0.7);
-      const params = {}, takes = []; for (const [key, f] of x ? x.by : []) {
+      const params = {}, takes = []; for (const [key, f] of x ? x.by : []) { if (key.includes(".") && x.by.has(key.split(".")[0])) continue;
         const vs = [...f.vals].sort((a, b) => fade(b[1], now) - fade(a[1], now)).map(([c]) => { try { return JSON.parse(c); } catch { return undefined; } }).filter((v) => v !== undefined); let v;
         if (f.type === "path") { // the thing itself where its like was named; anything else by the same step from here: its box, not that other room's
           const l = vs.find((y) => alike(pat, patternOf(y)) === 1), y = l !== undefined ? l : vs[0], to = l !== undefined ? path : segsOf(y).map((g) => (level.has(g) ? level.get(g) : g)); v = y === undefined ? y : Array.isArray(y) ? to : "/" + to.join("/"); }
@@ -192,10 +193,20 @@
     for (const [pub, x] of rank(P)) { const i = (await k.trust.peerInfo(pub).catch(() => null)) || {}; if (!i.traceid) continue; people.push({ pub, tid: i.traceid, name: await person(k, pub), tags: await circlesOf(pub), score: +x.score.toFixed(3), why: x.why }); }
     return { path, circles: rank(C).map(([tag, x]) => ({ tag, score: +x.score.toFixed(3), why: x.why })), people };
   }
+  /** What I usually give an act, field by field, most often first: any form may start from it instead of from a default of its own. */
+  async function usual(k, p) {
+    const s = st(k); await s.ready; const x = s.ops.get(String(obj(p).op || p || "")), out = {}, now = Date.now(); if (!x) return out;
+    for (const [q, f] of x.by) if (f.type !== "secret") out[q] = [...f.vals].sort((a, b) => fade(b[1], now) - fade(a[1], now)).map(([c]) => { try { return JSON.parse(c); } catch { return null; } }).filter((v) => v != null); return out;
+  }
   /** What could go in one field: what it was before, what is around here, and what is found by a word. Names and pictures, never a bare address. */
   async function choices(k, p) {
     const s = st(k); await s.ready; const o = obj(p), path = segsOf(o.path), t = String(o.t || "path"), q = String(o.q || "").trim(), lq = q.toLowerCase(), now = Date.now(), limit = Math.max(1, Math.min(40, Number(o.limit) || 12)), x = s.ops.get(String(o.op || "")) || s.oth.get(String(o.op || "")), f = x && x.by.get(String(o.k || "")), was = f ? [...f.vals].sort((a, b) => fade(b[1], now) - fade(a[1], now)).map(([c]) => { try { return JSON.parse(c); } catch { return null; } }).filter((v) => v != null) : [];
     if (t === "person") { const w = path.length ? (await who(k, { path, limit: 40 })).people : [], r = k._svc.has("relation") ? await k.call("relation.find", { q, where: {}, limit }).catch(() => null) : null, l = new Map(); for (const y of [...w.filter((y) => !q || (y.name + y.tid).toLowerCase().includes(lq)), ...((r && r.items) || [])]) if (y.pub && !l.has(y.pub)) l.set(y.pub, { v: y.pub, name: y.name || y.tid, tid: y.tid, why: y.why || "" }); return [...l.values()].slice(0, limit); }
+    if (t === "opener") { // a program that opens this: the one that would, those this desk uses for other kinds, those its neighbours chose
+      const l = new Map(), put = async (v) => { const y = segsOf(v); if (y.length < 2 || l.has(y.join("/")) || (k.canRun && !(await k.canRun(y).catch(() => false)))) return; const c = await card(k, { path: y }).catch(() => null); if (c) l.set(y.join("/"), { v: y, name: c.name, icon: c.icon, pic: c.pic }); };
+      if (path.length && k.resolveOpener) await put(await k.resolveOpener(path).catch(() => null)); for (const x2 of path.length > 1 ? (await kids(k, path.slice(0, -1))).slice(0, 30) : []) await put(obj(await k.db.meta([...path.slice(0, -1), x2]).catch(() => null)).opener);
+      for (const v of Object.values(obj(obj(k.desk ? await k.desk().catch(() => null) : null).openwith))) await put(v); await put(["hub", "engine", "editor"]); await put(["hub", "engine", "viewer"]); return [...l.values()].filter((y) => !q || y.name.toLowerCase().includes(lq)).slice(0, limit);
+    }
     if (t !== "path") return was.filter((v) => !q || canon(v).toLowerCase().includes(lq)).slice(0, limit).map((v) => ({ v, name: typeof v === "string" ? word(v) : canon(v) }));
     const l = new Map(), add = (v, why) => { const y = segsOf(v); if (y.length && !l.has(y.join("/"))) l.set(y.join("/"), { v: y, why }); }; for (const v of was) add(v, "done");
     if (path.length) { for (const y of (await kids(k, path)).slice(0, 40)) add([...path, y], "in"); add(path, "here"); for (let i = path.length - 1; i > 0 && l.size < 120; i--) { for (const y of (await kids(k, path.slice(0, i))).slice(0, 40)) add([...path.slice(0, i), y], "near"); } }
@@ -206,13 +217,14 @@
   function mount(k) {
     const s = st(k); s.ready = load(k).catch(() => {}); k._able = { saw: (op, p) => { try { saw(k, op, p); } catch {} }, heard: (e, d) => { try { heard(k, e, d); } catch {} }, told: (acts, pub) => told(k, acts, pub).catch(() => {}) };
     if (k.on) k.on("identity", () => S.delete(k));
-    k.svc("able", { at: (p) => at(k, p), card: (p) => card(k, p), cards: async (p) => { const l = (obj(p).paths || []).slice(0, 48), out = []; for (const x of l) out.push(await card(k, { path: x }).catch(() => null)); return out; }, tell: (p) => tell(k, p), who: (p) => who(k, p), choices: (p) => choices(k, p), forget: async (op) => { if (op) { s.ops.delete(String(op)); s.oth.delete(String(op)); } else { s.ops.clear(); s.oth.clear(); s.who.clear(); s.evs.clear(); } if (k.local) await k.local.set(["able"], pack(s)); return true; } }, {
+    k.svc("able", { at: (p) => at(k, p), card: (p) => card(k, p), cards: async (p) => { const l = (obj(p).paths || []).slice(0, 48), out = []; for (const x of l) out.push(await card(k, { path: x }).catch(() => null)); return out; }, tell: (p) => tell(k, p), who: (p) => who(k, p), choices: (p) => choices(k, p), usual: (p) => usual(k, p), forget: async (op) => { if (op) { s.ops.delete(String(op)); s.oth.delete(String(op)); } else { s.ops.clear(); s.oth.clear(); s.who.clear(); s.evs.clear(); } if (k.local) await k.local.set(["able"], pack(s)); return true; } }, {
       _hint: "what can be done with any path, inferred on this device: what it is, its fields, acts ready to be a matter's `does`, likeliest first",
       at: { hint: "what this is and what can be done {path, q?, limit?} → {what, fields, acts:[{op, label, how, hows, params, takes, score, why}], next, events}", sig: "<json>", readOnly: true },
       card: { hint: "what a person sees instead of a path {path, full?} → {name, icon, app, opener?, crumbs; full: signed{all,mine,settled}, by, same[] (its doubles), tags}", sig: "<json>", readOnly: true },
       cards: { hint: "the same for many {paths}", sig: "<json>", readOnly: true },
       tell: { hint: "a does in words {does} → {text, args, app, how, on, op}", sig: "<json>", readOnly: true },
       who: { hint: "who usually has a say in a place like this {path, limit?} → {circles:[{tag, score, why}], people:[{pub, tid, name, tags, score, why}]}, from what this device saw; never given to other people's programs", sig: "<json>", readOnly: true },
+      usual: { hint: "what I usually give an act {op} → {field: [values, most often first]}; to start a form from", sig: "<json>", readOnly: true },
       choices: { hint: "what could go in a field {path, t: path|person|…, op?, k?, q?} → [{v, name, pic?, icon?, sub?, why}]", sig: "<json>", readOnly: true },
       forget: { hint: "forget what was learned here {op?}", sig: "[op]" },
     });

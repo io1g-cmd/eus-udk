@@ -38,6 +38,10 @@ const SEED_CATS = [["fashion", L("Fashion", "服飾", "服饰")], ["electronics"
   ["beauty", L("Beauty", "美容", "美容")], ["sports", L("Sports", "運動", "运动")], ["toys", L("Toys", "玩具", "玩具")], ["books", L("Books", "書籍", "书籍")],
   ["food", L("Food", "食品", "食品")], ["bikes", L("Bikes", "單車", "单车")], ["parts", L("Parts", "零件", "零件")]];
 const CURS = ["HKD", "USD", "TWD", "CNY", "JPY", "EUR", "GBP"];
+// What I usually put in a listing (able.usual), and before the first one the money of where my language says I am.
+let USUAL = {}; const learn = () => kernel.call("able.usual", { op: "market.post" }).then((u) => { USUAL = u || {}; }).catch(() => {}); learn();
+const homeCur = () => { const r = (String(navigator.language || "").split("-").pop() || "").toUpperCase(); return { HK: "HKD", MO: "HKD", TW: "TWD", CN: "CNY", JP: "JPY", US: "USD", GB: "GBP", DE: "EUR", FR: "EUR", ES: "EUR", IT: "EUR", NL: "EUR" }[r] || "HKD"; };
+const myCurs = (on) => [...new Set([on, ...(USUAL["price.cur"] || []), homeCur(), ...CURS])].filter((c) => typeof c === "string" && /^[A-Z]{3}$/.test(c));
 const STAFF_ROLES = [["staff", L("Staff", "店員", "店员")], ["manager", L("Manager", "經理", "经理")]];
 const VERIFY = ["dealer", "brand", "member"];
 
@@ -819,7 +823,7 @@ async function openStore(author, storeOffer) {
 }
 
 // ---- sell: a quick listing, or the catalog -------------------------------------------------
-function newDraft() { return { key: "", title: "", text: "", price: "", cur: "HKD", cond: "used", cat: "", photos: [], stock: 1, near: false, at: null }; }
+function newDraft() { return { key: "", title: "", text: "", price: "", cur: (USUAL["price.cur"] || [])[0] || homeCur(), cond: (USUAL.cond || [])[0] || "used", cat: (USUAL.cat || [])[0] || "", photos: [], stock: 1, near: false, at: null }; }
 function paintSell() {
   const el = tabEl("sell");
   el.innerHTML = `<div class="mk-top"><div class="mk-hd"><div class="mk-title">${esc(T.sell)}</div></div></div>
@@ -836,7 +840,7 @@ function paintQuick(box) {
     <div class="mk-f"><b>${esc(L("Photos", "相片", "相片"))} · ${d.photos.length}/6</b><div class="mk-photos" id="mk-ph">${d.photos.map((p, i) => `<div class="p"><img alt="" src="${esc(p)}"><button type="button" data-rmph="${i}" aria-label="remove">${ico("x", 12)}</button></div>`).join("")}
       ${d.photos.length < 6 ? `<label>${ico("camera", 22)}${esc(L("Add", "加入", "加入"))}<input type="file" accept="image/*" multiple id="mk-phin" hidden></label>` : ""}</div></div>
     <div class="mk-f"><b>${esc(L("Title", "標題", "标题"))}</b><input class="mk-in" id="mk-dt" maxlength="120" placeholder="${esc(L("e.g. iPhone 13, 128GB, blue", "例如：iPhone 13 128GB 藍色", "例如：iPhone 13 128GB 蓝色"))}" value="${esc(d.title)}"></div>
-    <div class="mk-f"><b>${esc(T.price)}</b><div class="mk-line"><select class="mk-in" id="mk-dc" style="width:auto;flex:none">${CURS.map((c) => `<option${d.cur === c ? " selected" : ""}>${c}</option>`).join("")}</select><input class="mk-in grow" id="mk-dp" type="number" min="0" inputmode="decimal" value="${esc(d.price)}" placeholder="0"></div></div>
+    <div class="mk-f"><b>${esc(T.price)}</b><div class="mk-line"><select class="mk-in" id="mk-dc" style="width:auto;flex:none">${myCurs(d.cur).map((c) => `<option${d.cur === c ? " selected" : ""}>${c}</option>`).join("")}</select><input class="mk-in grow" id="mk-dp" type="number" min="0" inputmode="decimal" value="${esc(d.price)}" placeholder="0"></div></div>
     <div class="mk-f"><b>${esc(T.cond)}</b><div class="mk-chips">${CONDS.map(([k, l]) => `<button type="button" class="mk-chip${d.cond === k ? " on" : ""}" data-cond="${k}">${esc(l)}</button>`).join("")}</div></div>
     <div class="mk-f"><b>${esc(L("Category", "類別", "类别"))}</b><div class="mk-chips" id="mk-dcat"></div></div>
     <div class="mk-f"><b>${esc(L("Description", "描述", "描述"))}</b><textarea class="mk-in" id="mk-dx" rows="4" placeholder="${esc(L("Condition, size, what is included, how to hand over", "狀況、尺寸、包括甚麼、如何交收", "状况、尺寸、包括什么、如何交收"))}">${esc(d.text)}</textarea></div>
@@ -855,7 +859,7 @@ function paintQuick(box) {
     const words = d.title.trim() ? await call("words", d.title).catch(() => []) : [];
     const top = await kernel.call("trend.top", { ns: CAT_NS, n: 10, seed: SEED_CATS }).catch(() => SEED_CATS.map(([token, label]) => ({ token, label })));
     const seen = new Set();
-    const list = [d.cat].concat(top.map((t) => t.token), words.filter((w) => w.length > 2).slice(0, 3)).filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+    const list = [d.cat].concat(USUAL.cat || [], top.map((t) => t.token), words.filter((w) => w.length > 2).slice(0, 3)).filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
     const el = box.querySelector("#mk-dcat");
     if (!el) return;
     el.innerHTML = list.map((t) => `<button type="button" class="mk-chip${d.cat === t ? " on" : ""}" data-cat="${esc(t)}">${esc(catLabel(t))}</button>`).join("")
@@ -905,7 +909,7 @@ function paintQuick(box) {
       cat: d.cat || undefined, photos: d.photos, stock: Math.max(0, Math.floor(Number(d.stock) || 0)), at: d.near ? d.at : undefined, r: d.near ? 15 : undefined, ttl: 30 * 86400000 };
     try {
       const c = d.key ? await call("edit", Object.assign({ key: d.key }, body)) : await call("post", body);
-      forgetClosed(c.key);
+      forgetClosed(c.key); await learn();
       ui.draft = null;
       ui.mine = null;
       toast(d.key ? L("Saved", "已儲存", "已储存") : L("Listed", "已上架", "已上架"));

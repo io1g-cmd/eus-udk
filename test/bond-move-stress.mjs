@@ -114,7 +114,7 @@ async function seedSignedBond(kA, kB, days = 50, netFromA = 0, daysAgo = 5) {
     bs.byEdgeId.set(edge, otherK.id.pubHex);
     bs.ownWord = { ok: true, hash: "0".repeat(64) };
     // Persist the edge into real ledger+blobs so a friend restart loads the exact signed bond!
-    const bPath = ["key", selfK.id.traceid, selfK.id.pubHex, "bond", edge];
+    const bPath = ["key", selfK.id.traceid, selfK.id.pubHex, "bond", "edge", otherK.id.pubHex]; // where a bond is really kept, or a restart finds none
     const h = await selfK.blobs.putJSON(rec);
     await selfK.ledger.claim(selfK.id, bPath, h);
   }

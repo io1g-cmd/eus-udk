@@ -7,7 +7,7 @@
 #
 # This never rewrites linetree history and never touches your working tree. It builds a
 # snapshot commit from HEAD's tree on top of the mirror's tip, drops the PRIVATE list, and
-# pushes. README.md is kept on GitHub: whatever it says there is what is published. If someone else changed anything
+# pushes. README.md and its pictures (site/media/readme/) are kept on GitHub: whatever is there is what is published. If someone else changed anything
 # else there it stops: merge it, then pass --merged=<tip>. Run it whenever you want GitHub to catch up:
 #
 #   scripts/publish-github.sh            # run the test gate, then publish
@@ -87,15 +87,15 @@ SUBJECT="EUS UDK — public snapshot (backup/distribution)"
 git fetch -q "$REMOTE" "$BRANCH"
 TIP="$(git rev-parse FETCH_HEAD)"
 LAST="$(git log --format='%H %s' "$TIP" | awk -v s="$SUBJECT" '!f && substr($0, 42) == s { print $1; f = 1 }')"
-OTHER="$(git diff --name-only "${LAST:-$(git hash-object -t tree /dev/null)}" "$TIP" | grep -vx 'README.md' || true)"
+OTHER="$(git diff --name-only "${LAST:-$(git hash-object -t tree /dev/null)}" "$TIP" | grep -vE '^(README\.md$|site/media/readme/)' || true)"
 if [ -n "$OTHER" ] && [[ -z "$MERGED" || "$TIP" != "$MERGED"* ]]; then
   echo "the mirror has work that did not come from this script:"
   printf '  %s\n' $OTHER
   echo "merge it here first, then run again with --merged=$TIP"
   exit 1
 fi
-README="$(git rev-parse -q --verify "$TIP:README.md" || true)"
-if [ -n "$README" ]; then git update-index --add --cacheinfo "100644,$README,README.md"; fi
+git rm -r --cached -q --ignore-unmatch README.md site/media/readme
+git ls-tree -r "$TIP" -- README.md site/media/readme | git update-index --index-info
 TREE="$(git write-tree)"
 COMMIT="$(git commit-tree "$TREE" -p "$TIP" -m "$SUBJECT")"
 git update-ref refs/publish/"$BRANCH" "$COMMIT"

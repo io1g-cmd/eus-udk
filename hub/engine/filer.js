@@ -1275,7 +1275,7 @@ async function openNew(preset) {
       <div class="pair" data-props>
         <label>MIME<input id="fx-new-mime" spellcheck="false"></label>
         <label>${esc(zh("Short description", "簡短說明", "简短说明"))}<input id="fx-new-desc" maxlength="240"></label>
-        <label>${esc(zh("Preferred opener", "偏好開啟程式", "首选打开程序"))}<select id="fx-new-open"><option value="">${esc(zh("Default", "預設", "默认"))}</option><option value="hub/engine/editor">${esc(zh("Editor", "Editor", "Editor"))}</option><option value="hub/engine/viewer">${esc(zh("Viewer", "Viewer", "Viewer"))}</option></select></label>
+        <label>${esc(zh("Preferred opener", "偏好開啟程式", "首选打开程序"))}<select id="fx-new-open"><option value="">${esc(zh("Default", "預設", "默认"))}</option></select></label>
       </div>
       <div class="fx-seg" data-sign>
         <div class="fx-seg-row" role="radiogroup">
@@ -1294,13 +1294,16 @@ async function openNew(preset) {
   const urlEl = q("#fx-new-url");
   const mimeEl = q("#fx-new-mime");
   const tpls = q("[data-tpls]");
+  /** Programs that open a file of this name, the likeliest first. */
+  let opFor = ""; const openers = async () => { const fin = finalName(), ext = (/\.[^.]+$/.exec(fin) || [""])[0]; if (opFor === "*" + ext) return; opFor = "*" + ext; const l = await kernel.call("able.choices", { path: state.dest.concat(fin), t: "opener", limit: 12 }).catch(() => []), sel = q("#fx-new-open"), was = sel && sel.value; if (!sel || opFor !== "*" + ext) return; sel.innerHTML = `<option value="">${esc(zh("Default", "預設", "默认"))}${l[0] ? " · " + esc(l[0].name) : ""}</option>` + l.map((c) => `<option value="${esc(c.v.join("/"))}">${esc(c.name)}</option>`).join(""); sel.value = was || ""; };
   const paintChips = () => {
     const folders = prefs.folders || [];
     const recentIds = prefs.templates || [];
     const recentTpls = recentIds.map((id) => tplSpec(id)).filter(Boolean);
     const folderRow = q("[data-folders]");
     const tplRow = q("[data-templates]");
-    q("[data-folder-chips]").innerHTML = folders.map((f) => `<button type="button" data-chip="folder" data-v="${esc(f)}">${esc("/" + f)}</button>`).join("");
+    q("[data-folder-chips]").innerHTML = folders.map((f) => `<button type="button" data-chip="folder" data-v="${esc(f)}" title="/${esc(f)}">${esc(f.split("/").pop())}</button>`).join("");
+    if (folders.length) kernel.call("able.cards", { paths: folders.map((f) => f.split("/")) }).then((l) => { [...host.querySelectorAll("[data-chip=folder]")].forEach((b, i) => { const c = l[i]; if (c) b.textContent = (c.pic ? c.pic + " " : "") + c.name; }); }).catch(() => {});
     q("[data-template-chips]").innerHTML = recentTpls.map((t) => `<button type="button" data-chip="tpl" data-v="${esc(t.id)}" class="on">${esc(t.name)}</button>`).join("");
     folderRow.hidden = !folders.length;
     tplRow.hidden = !recentTpls.length;
@@ -1334,7 +1337,7 @@ async function openNew(preset) {
     catch (e) { return zh("JSON is not valid: ", "JSON 不正確：", "JSON 不正确：") + (e.message || e); }
   };
   function sync() {
-    const fin = finalName();
+    const fin = finalName(); openers().catch(() => {});
     const issue = nameIssue(nameEl.value);
     const where = state.sign === "draft" ? draftSegs(fin) : state.dest.concat(fin);
     q("#fx-new-path").textContent = "/" + where.join("/");
@@ -1590,6 +1593,7 @@ async function paintProps() {
     <section><h5>${esc(zh("Path rule", "路徑規則", "路径规则"))}</h5>
       <div class="fx-kv"><span>${esc(zh("In force", "生效", "生效"))}</span><code>${esc(law || zh("none", "無", "无"))}</code>
         ${scope && !lawHere ? `<span>${esc(zh("From", "來自", "来自"))}</span><code>/${esc(String(scope.at || "").split("\n").join("/"))}</code>` : ""}</div>
+      <button type="button" class="fx-btn pri" data-law="pick" style="width:100%;margin-bottom:6px">${esc(zh("Who may see this", "誰可以看到", "谁可以看到"))}…</button>
       <div class="fx-law"><input id="fx-law" placeholder="E:3600:L:O:friend" value="${esc(lawHere ? law.replace(" (cut)", "") : "")}" spellcheck="false"><button type="button" class="fx-btn pri" data-law="set">${esc(zh("Set", "設定", "设置"))}</button></div>
       <div class="fx-acts" style="margin-top:6px"><button type="button" class="fx-btn" data-law="cut">${esc(zh("Cut here", "在此截斷", "在此截断"))}</button>${lawHere ? `<button type="button" class="fx-btn" data-law="clear">${esc(zh("Inherit", "改為沿用", "改为沿用"))}</button>` : ""}</div></section>
     ${r && r.meta && Object.keys(r.meta).length ? `<section><h5>Meta</h5><pre>${esc(JSON.stringify(r.meta, null, 2))}</pre></section>` : ""}
@@ -1599,7 +1603,8 @@ async function paintProps() {
   box.querySelector("[data-x]").onclick = () => { st.props = ""; box.classList.remove("on"); };
   const lawSet = async (how) => {
     try {
-      if (how === "clear") await kernel.trust.clearPathTags(segs);
+      if (how === "pick") await kernel.call("relation.open", { at: [segs] });
+      else if (how === "clear") await kernel.trust.clearPathTags(segs);
       else if (how === "cut") await kernel.trust.setPathTags(segs, []);
       else {
         const tags = $("fx-law").value.split(",").map((x) => x.trim()).filter(Boolean);

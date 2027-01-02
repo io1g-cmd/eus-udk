@@ -1204,7 +1204,9 @@ LT.registerApp("hub", function (kernel, container, LT) {
     const P = st.pub;
     if (!P.ws) P.ws = await scanWorkspace().catch(() => ({ home: [], src: [], img: [], dirs: [] }));
     const have = await installedMap();
-    const mine = [...have.values()].filter((r) => r.path[0] === HUB[0] && key(r.path) !== SHELL_KEY);
+    if (!P.was) { P.was = (await kernel.call("able.usual", { op: "pkg.publish" }).catch(() => null)) || {}; try { const ts = new Map(); for (const p of P.ws.src) ts.set(key(p), Math.max(0, ...(await kernel.ledger.at(p).catch(() => [])).map((c) => c.ts || 0))); P.ws.src.sort((a, b) => ts.get(key(b)) - ts.get(key(a))); } catch {} }
+    const before = (P.was.path || []).map((p) => key([].concat(p))), at = (r) => { const i = before.indexOf(key(r.path)); return i < 0 ? 999 : i; };
+    const mine = [...have.values()].filter((r) => r.path[0] === HUB[0] && key(r.path) !== SHELL_KEY).sort((a, b) => at(a) - at(b)), twice = new Set(mine.map((r) => r.name).filter((n, i, l) => l.indexOf(n) !== i));
     const rel = (p) => "/" + p.join("/");
     const short2 = (p) => rel(p.slice(P.ws.home.length)) || "/";
     const pick = (list, on, attr) => list.length
@@ -1215,9 +1217,11 @@ LT.registerApp("hub", function (kernel, container, LT) {
         <div class="hb-card" style="margin:12px 16px"><b>${esc(P.done.name)} ${esc(verLabel(P.done.version, P.done.hash))}</b><br><code>${esc(rel(P.done.path))}</code></div>
         <div class="hb-form"><div class="seg">
           <button type="button" class="hb-btn pri" data-pd-updates>${esc(zh("See it in Updates", "在「更新」查看", "在「更新」查看"))}</button>
+          <button type="button" class="hb-btn" data-pd-table>${esc(zh("Ask others to use it", "請大家決定用這版", "请大家决定用这版"))}</button>
           <button type="button" class="hb-btn" data-pd-dist>${esc(zh("Distribute via", "發佈途徑", "发布途径"))}</button>
           <button type="button" class="hb-btn" data-pd-again>${esc(zh("Publish another", "再發佈一個", "再发布一个"))}</button></div></div>`;
       bd.querySelector("[data-pd-updates]").onclick = () => { st.ufresh = true; setTab("updates"); };
+      bd.querySelector("[data-pd-table]").onclick = () => kernel.call("shell.open", [["hub", "consense"], { cmd: "table", arg: { path: P.done.path, title: P.done.name + " " + P.done.version + "?" } }]).catch((e) => LT.ui.alert(String(e.message || e)));
       bd.querySelector("[data-pd-again]").onclick = () => { st.pub = null; paint(); };
       bd.querySelector("[data-pd-dist]").onclick = async () => {
         const opts = [{ id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") }, { id: "ipfs", label: "IPFS" }, { id: "both", label: zh("Both", "兩者", "两者") }];
@@ -1245,7 +1249,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
         <div class="seg"><button type="button" class="hb-btn${P.mode === "new" ? " pri" : ""}" data-mode="new">${esc(zh("New app", "新程式", "新程序"))}</button><button type="button" class="hb-btn${P.mode === "version" ? " pri" : ""}" data-mode="version">${esc(zh("New version of an app", "現有程式的新版本", "现有程序的新版本"))}</button></div>
         ${P.mode === "new"
           ? `<label>${esc(zh("Path", "路徑", "路径"))}<input data-f="slug" value="${esc(P.slug)}" placeholder="poc/my-app" autocapitalize="off" spellcheck="false"><span class="hint">/hub/${esc(splitRel(P.slug).join("/") || "…")}</span></label>`
-          : `<label>${esc(zh("App", "程式", "程序"))}<select data-f="target"><option value="">${esc(zh("Choose…", "選擇…", "选择…"))}</option>${mine.map((r) => `<option value="${esc(key(r.path))}"${key(r.path) === P.target ? " selected" : ""}>${esc(r.name)} — ${esc(rel(r.path))}</option>`).join("")}</select></label>`}
+          : `<label>${esc(zh("App", "程式", "程序"))}<select data-f="target"><option value="">${esc(zh("Choose…", "選擇…", "选择…"))}</option>${mine.map((r) => `<option value="${esc(key(r.path))}"${key(r.path) === P.target ? " selected" : ""}>${esc(r.name)}${twice.has(r.name) ? " — " + esc(rel(r.path)) : ""}</option>`).join("")}</select></label>`}
         <div class="hint" data-exists></div>
       </div>
       <div class="hb-h" style="margin:16px 16px 8px">${esc(zh("3 · Details", "3 · 資料", "3 · 资料"))}</div>
@@ -1253,7 +1257,7 @@ LT.registerApp("hub", function (kernel, container, LT) {
         <div class="two"><label>${esc(zh("Name", "名稱", "名称"))}<input data-f="name" value="${esc(P.name)}"></label><label>${esc(zh("Version", "版本", "版本"))}<input data-f="version" value="${esc(P.version)}" autocapitalize="off" spellcheck="false"></label></div>
         <label>${esc(zh("Description", "說明", "说明"))}<input data-f="desc" value="${esc(P.desc)}"></label>
         <label>${esc(zh("What changed", "這版改了什麼", "这版改了什么"))}<textarea data-f="notes" style="font-family:inherit;font-size:16px;min-height:64px">${esc(P.notes)}</textarea></label>
-        <label>${esc(zh("Start folder (optional)", "Start 資料夾（可選）", "Start 文件夹（可选）"))}<input data-f="shelf" value="${esc(P.shelf)}" placeholder="Games › Puzzles"></label>
+        <label>${esc(zh("Start folder (optional)", "Start 資料夾（可選）", "Start 文件夹（可选）"))}<input data-f="shelf" value="${esc(P.shelf)}" placeholder="Games › Puzzles" list="hb-shelves"><datalist id="hb-shelves">${[...new Set([...(P.was.shelf || []).map((x) => [].concat(x).join(" › ")), ...mine.map((r) => [].concat(r.shelf || (r.meta && r.meta.shelf) || []).join(" › "))])].filter(Boolean).slice(0, 20).map((x) => `<option value="${esc(x)}">`).join("")}</datalist></label>
         <label>${esc(zh("Icon (optional)", "圖示（可選）", "图标（可选）"))}</label>${P.ws.img.length ? pick(P.ws.img, P.icon, "img") : `<div class="hint">${esc(zh("Put a png, jpeg, webp or svg in your workspace to use it.", "把 png、jpeg、webp 或 svg 放進工作區即可使用。", "把 png、jpeg、webp 或 svg 放进工作区即可使用。"))}</div>`}
         <label>${esc(zh("Payload folder (optional)", "附帶資料夾（可選）", "附带文件夹（可选）"))}</label>${P.ws.dirs.length ? pick(P.ws.dirs, P.payload, "dir") : `<div class="hint">—</div>`}
         <div class="err" data-msg>${esc(P.msg)}</div>
@@ -1290,8 +1294,10 @@ LT.registerApp("hub", function (kernel, container, LT) {
       read();
       const p = P.ws.src[+b.dataset.src];
       P.from = key(p);
-      if (P.mode === "new" && !P.slug) P.slug = slugify(p[p.length - 1].replace(/\.m?js$/i, ""));
-      if (!P.name) P.name = p[p.length - 1].replace(/\.m?js$/i, "");
+      // The same name is already a program here: most likely this is its next version.
+      const leaf = slugify(p[p.length - 1].replace(/\.m?js$/i, "")), twin = !P.slug && !P.target && mine.find((r) => r.path[r.path.length - 1] === leaf); if (twin) { P.mode = "version"; P.target = key(twin.path); }
+      if (P.mode === "new" && !P.slug) P.slug = leaf;
+      if (!P.name && !twin) P.name = p[p.length - 1].replace(/\.m?js$/i, "");
       paint();
     };
     for (const b of bd.querySelectorAll("[data-img]")) b.onclick = () => { read(); const k2 = key(P.ws.img[+b.dataset.img]); P.icon = P.icon === k2 ? "" : k2; paint(); };

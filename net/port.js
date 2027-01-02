@@ -1212,14 +1212,14 @@
     setLimits(o = {}) {
       if (o.downCapBps != null) {
         const v = Math.max(0, Math.floor(Number(o.downCapBps) || 0));
-        this._bw.downCap = v;
-        this._bw.downTokens = 0;
+        this._bwRefill("down", U.now()); this._bw.downCap = v; // what was already taken over the limit stays owed
+        this._bw.downTokens = v ? Math.min(0, this._bw.downTokens || 0) : 0;
         this._bw.downAt = U.now();
       }
       if (o.upCapBps != null) {
         const v = Math.max(0, Math.floor(Number(o.upCapBps) || 0));
-        this._bw.upCap = v;
-        this._bw.upTokens = 0;
+        this._bwRefill("up", U.now()); this._bw.upCap = v;
+        this._bw.upTokens = v ? Math.min(0, this._bw.upTokens || 0) : 0;
         this._bw.upAt = U.now();
       }
       if (o.peerOff != null) this._bw.peerOff = !!o.peerOff;
@@ -2561,7 +2561,7 @@
 
     async _wheel(visitWorker) {
       while (this.running) {
-        await this._seedTaggedPresence();
+        await this._seedTaggedPresence().catch(() => {}); // rules on their way to a new device: this turn sends nobody anything, the next one asks again
         if (!this.running) return;
         // Fan need across needParallel holders（多源並開）
         if (visitWorker === 0 && this._needHashes.size) {

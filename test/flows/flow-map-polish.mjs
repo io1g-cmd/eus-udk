@@ -67,20 +67,15 @@ try {
   await A.page.waitForTimeout(1000);
   await mA.locator("[data-q]").fill("Tokyo");
   await A.page.waitForTimeout(350);
-  await rig.press(mA.locator("[data-res] button").first());
-  await A.page.waitForTimeout(800);
-  await mA.locator("[data-suggest-form] input[name=nm]").fill("Edo Harbor");
-  await rig.press(mA.locator("[data-suggest-form] button[type=submit]"));
-  await rig.clearMasks(A.page, mA, "sign-edo");
-  await rig.waitUntil(async () => /Saved|已簽署|Edo Harbor/i.test(await mA.locator("[data-sh-msg]").innerText().catch(() => "")), 10000, 200);
+  await rig.press(mA.locator("[data-hi]").first());
+  await mA.locator("[data-sheet] .ab").waitFor({ timeout: 10000 });
 
-  // Press Discuss -> ConSense opens directly on `about` for that exact place path!
-  await rig.press(mA.locator("[data-discuss]"));
-  const csAbout = await rig.waitAppFrame(A.page, ".ab", 15000);
+  // the same part ConSense uses stands on the map itself: there is no second page to open
+  const csAbout = mA;
   await A.page.waitForTimeout(700);
-  const aboutText = await csAbout.locator("body").innerText().catch(() => "");
+  const aboutText = await csAbout.locator("[data-sheet]").innerText().catch(() => "");
   ok(!!csAbout && /People I reach|我連繫到的人|Everyone|所有人|Discussion|討論/i.test(aboutText),
-    "Discuss button opens ConSense's exact `about` page for that place name");
+    "a place carries ConSense's own rating and talk");
   await rig.shot(A.page, "03-discuss-opens-consense-about");
 
   // =========================================================================================
@@ -92,7 +87,7 @@ try {
     await window.kernel.call("lang.set", "zh-TW");
   });
   await A.page.waitForTimeout(600);
-  await rig.press(A.page.locator(".sh-tab").filter({ hasText: /Map|地圖/i }).first());
+  await A.page.evaluate(() => window.kernel.call("shell.open", [["hub", "map"], {}]));
   const mZh = await rig.waitAppFrame(A.page, ".mp-gl canvas", 25000);
   await A.page.waitForTimeout(1000);
   // Center on East Asia (Guangzhou / Taipei / Tokyo visible!)
@@ -108,7 +103,7 @@ try {
     const lbs = [...document.querySelectorAll(".mp-lb")].filter((el) => el.style.display !== "none");
     const texts = lbs.map((el) => el.innerText.trim());
     const hasCjk = texts.some((x) => /[\u4e00-\u9fff]/.test(x));
-    const chrome = [".mp-srch", "[data-layer-btn]", ".mp-ctl"].map((s) => document.querySelector(s)?.getBoundingClientRect()).filter(Boolean);
+    const chrome = ["[data-q]", "[data-lens]"].map((s) => document.querySelector(s)?.getBoundingClientRect()).filter(Boolean);
     let overlapsChrome = 0;
     for (const lb of lbs) {
       const r = lb.getBoundingClientRect();
@@ -134,13 +129,13 @@ try {
   await A.page.waitForTimeout(500);
   await mZh.locator("[data-q]").fill("開羅");
   await A.page.waitForTimeout(350);
-  const cairoBtn = mZh.locator("[data-res] button").first();
+  const cairoBtn = mZh.locator("[data-hi]").first();
   await cairoBtn.waitFor({ state: "visible", timeout: 8000 });
   await rig.press(cairoBtn);
   await A.page.waitForTimeout(1600);
   await mZh.evaluate(() => window.__eusMap.refreshLabels(true));
   await A.page.waitForTimeout(400);
-  const africaTxt = await mZh.locator("[data-sheet]").innerText().catch(() => "");
+  const africaTxt = await mZh.locator("[data-sheet]").evaluate((e) => [...e.querySelectorAll("input")].map((x) => x.value).join(" ") + " " + e.innerText).catch(() => "");
   ok(/開羅/.test(africaTxt), `Flew to African city '開羅' (Cairo) in zh-TW (${africaTxt.split("\n")[0]})`);
   await rig.shot(A.page, "06-zh-tw-africa-cairo-desk");
 

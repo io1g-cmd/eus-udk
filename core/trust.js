@@ -1311,27 +1311,28 @@
         }
       });
       const getJ = async (h) => { if (!h) return null; if (!memo.has(h)) memo.set(h, (await this.blobs.getJSON(h).catch(() => null)) || null); return memo.get(h); };
-      let base = {};
+      const known = this._known; let base = {}, late = false;
       if (baseC && baseC.hash) {
-        const d = await getJ(baseC.hash);
-        if (d == null || typeof d !== "object" || Array.isArray(d)) throw new Error("bad policy doc");
-        base = d;
+        const d = await getJ(baseC.hash), bad = d == null || typeof d !== "object" || Array.isArray(d);
+        // Another of my devices said there are new rules and the words are still on their way: the ones I know stay in force.
+        if (bad && !known) throw new Error("bad policy doc"); late = bad; base = bad ? Object.assign({}, known.base) : d;
       }
       const pMap = new Map(), xMap = new Map();
       for (const e of pLat.values()) {
-        const j = await getJ(e.hash); if (!j || typeof j !== "object") continue;
-        let pk; try { pk = decodeURIComponent(e.enc); } catch { continue; }
+        const j = await getJ(e.hash); let pk; try { pk = decodeURIComponent(e.enc); } catch { continue; }
+        // A rule whose words have not arrived is not "no rule": what was known stands, and where nothing was, it is closed.
+        if (!j || typeof j !== "object") { if (e.hash) late = true; if (e.hash) pMap.set(pk, known && known.pMap.has(pk) ? known.pMap.get(pk) : known && known.base[pk] ? known.base[pk].slice() : []); continue; }
         if (j.d) pMap.set(pk, null);
         else if (Array.isArray(j.t)) pMap.set(pk, j.t.slice());
       }
       for (const e of xLat.values()) {
-        const j = await getJ(e.hash); if (!j || typeof j.m !== "string") continue;
-        let pk; try { pk = decodeURIComponent(e.enc); } catch { continue; }
-        const t = parsePathTag(j.m + ":" + threadTag(e.pub)); if (!t) continue;
+        const j = await getJ(e.hash); let pk; try { pk = decodeURIComponent(e.enc); } catch { continue; }
+        const held = !j && e.hash && known && known.xMap.get(pk) && known.xMap.get(pk).get(e.pub); if (!held && (!j || typeof j.m !== "string")) continue;
+        const t = held || parsePathTag(j.m + ":" + threadTag(e.pub)); if (!t) continue;
         let pm = xMap.get(pk); if (!pm) { pm = new Map(); xMap.set(pk, pm); }
         pm.set(e.pub, t);
       }
-      return { base, pMap, xMap };
+      return { base, pMap, xMap, late };
     }
     async _ownPolicyClaim(path, hash, ts) {
       const key = joinPath(path), w = this._writing || (this._writing = new Set()); w.add(key);
@@ -1351,7 +1352,8 @@
     }
     async _ensurePolicyLayers() {
       if (!this._policyDirty && this._layers) return this._layers;
-      const { base, pMap, xMap } = await this._readPolicyLayers();
+      if (this._layers && this._staleTill > U.now()) return this._layers;
+      const { base, pMap, xMap, late } = await this._readPolicyLayers();
       // One-time migration: any legacy private one-person law found in published base moves to tag/x!
       const moved = [];
       for (const [pk, raw] of Object.entries(base)) {
@@ -1389,8 +1391,8 @@
       }
       this._exIndex = xMap;
       this._policyIdx = indexPathEntries(entries);
-      this._layers = { base, pMap, xMap, doc };
-      this._policyDirty = false;
+      this._layers = this._known = { base, pMap, xMap, doc }; if (!late && this._staleTill) this.bumpStance();
+      this._staleTill = late ? U.now() + 400 : 0; this._policyDirty = late;
       return this._layers;
     }
     async setPersonLaw(path, pubHex, specOrNull, opts = null) {
@@ -1423,13 +1425,15 @@
       else { const s = new Set(next), kept = (Array.isArray(base[pk]) ? base[pk] : []).filter((x) => s.has(x)); if (kept.length === (base[pk] || []).length) return; base[pk] = kept; }
       await this._ownPolicyClaim(this.policyPath(), await this.blobs.putJSON(base), opts && opts.claimTs != null ? opts.claimTs : U.now());
     }
+    /** Rules that could not be read are not "no rules": until they are read again nothing is written over them. */
     async readPolicyDoc() {
-      const { doc, xMap } = await this._ensurePolicyLayers(), out = {};
+      this._rulesUnread = true; const { doc, xMap } = await this._ensurePolicyLayers(), out = {}; this._rulesUnread = false;
       for (const [k, v] of Object.entries(doc)) out[k] = Array.isArray(v) ? v.slice() : v;
       for (const [pk, pm] of xMap) { const cur = Array.isArray(out[pk]) ? out[pk].slice() : []; for (const t of pm.values()) if (!cur.includes(t.raw)) cur.push(t.raw); out[pk] = cur; }
-      return out;
+      this._rulesUnread = !!this._staleTill; return out;
     }
     async writePolicyDoc(doc, opts = null) {
+      if (this._rulesUnread) throw new Error("rules not read: nothing written");
       const layers = await this._ensurePolicyLayers(), base = {}, nextEx = new Map(), prevP = layers.pMap, prevEx = layers.xMap, jobs = [];
       for (const [pk, raw] of Object.entries(doc || {})) {
         const list = Array.isArray(raw) ? raw : [];

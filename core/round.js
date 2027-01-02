@@ -648,6 +648,12 @@
     const now = Date.now(), here = [...(s.turns.get(rid) || new Map())].filter(([, t]) => now - t < WAIT_MS).map(([d]) => d);
     return !here.some((d) => d < me);
   }
+  /** Another device of mine exists and cannot be heard: it may have done this already. */
+  const WEIGHTY = /^(bond|outer|wallet|key|lock|chain)\./;
+  async function unsure(k, does) {
+    if (does.by === "device" || !WEIGHTY.test(does.op) || !k._svc.has("mine")) return false;
+    const l = await k.call("mine.devices").catch(() => []); return (l || []).some((d) => d && !d.here && !d.online && d.kind !== "thing");
+  }
   async function deed(k, entry, ir, does, mat, rid, o) {
     const s = st(k); if (s.done.has(rid) || s.running.has(rid)) return null;
     s.running.add(rid);
@@ -655,7 +661,8 @@
       if (!L().Matter || typeof L().Matter.execDoes !== "function") return null;
       if (!(await myTurn(k, rid, does))) { const t = setTimeout(() => { if (!s.done.has(rid)) deed(k, entry, ir, does, mat, rid, o).catch(() => {}); }, WAIT_MS); if (t && t.unref) t.unref(); return null; }
       // Whoever signed this very answer has seen what it does and is not asked twice.
-      await L().Matter.execDoes(k, does, mat, Object.assign({ once: rid, sure: !!(mat.mine && mat.mine.act === ir.tally.passed) }, o));
+      const x = Object.assign({ once: rid, sure: !!(mat.mine && mat.mine.act === ir.tally.passed) }, o); if (await unsure(k, does)) { x.sure = false; x.apart = true; }
+      await L().Matter.execDoes(k, does, mat, x);
       const rec = { caseId: ir.caseId, pactId: entry.doc.pactId, roundPath: entry.path.slice(), matterPath: ir.path.slice(), out: ir.tally.passed, op: does.op, dev: devOf(k), basis: ir.lines.slice(), ts: Date.now() };
       s.done.set(rid, rec);
       if (k.local) await k.local.set(["round", "done", rid], rec).catch(() => {});

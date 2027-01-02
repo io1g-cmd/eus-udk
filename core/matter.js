@@ -1426,9 +1426,9 @@
   }
 
   // ---- OS consent for closed `does` operations ----------------------------------------------
-  async function confirmDoes(k, does, matter) {
+  async function confirmDoes(k, does, matter, apart) {
     if (typeof k._matterConfirmDoes === "function") {
-      const ok = await k._matterConfirmDoes({ does, matter });
+      const ok = await k._matterConfirmDoes({ does, matter, apart: !!apart });
       if (!ok) throw new Error("cancelled");
       return;
     }
@@ -1437,7 +1437,7 @@
       const G = L().Lang, text = G && G.pick ? G.pick(matter.text) : typeof matter.text === "string" ? matter.text : Object.values(obj(matter.text))[0] || matter.kind;
       // In the system's own words, made from what will really run, never from what the asker wrote.
       const w = k._svc && k._svc.has("able") ? await k.call("able.tell", { does, at: matter.at }).catch(() => null) : null, say = w ? [(w.app && w.app.pic) || "", (w.app && w.app.name) || w.service, "·", w.text].filter(Boolean).join(" ") + (w.args.length ? "\n" + w.args.map((x) => [x.k, x.v].filter(Boolean).join(" ")).join(" · ") : "") : does.op + "  " + JSON.stringify(does.params == null ? "" : does.params).slice(0, 400);
-      const ok = await ui.confirm(String(text) + "\n\n" + say);
+      const ok = await ui.confirm(String(text) + "\n\n" + say + (apart ? "\n\n" + (G && G.t ? G.t : (x) => x)("Another device of yours cannot be reached and may have done this already.", "你另一部裝置聯絡不上，可能已經做過這件事。", "你另一部设备联系不上，可能已经做过这件事。") : ""));
       if (!ok) throw new Error("cancelled");
       return;
     }
@@ -1447,7 +1447,7 @@
   async function execDoes(k, does, matter, o) {
     const op = does && does.op, x = obj(o);
     if (!OP_RE.test(String(op || ""))) throw new Error("does op not allowed: " + op);
-    if (!x.sure) await confirmDoes(k, does, matter);
+    if (!x.sure) await confirmDoes(k, does, matter, x.apart);
     const fill = (v) => (typeof v === "string" && /^\$\w+$/.test(v) && x.ev ? obj(x.ev)[v.slice(1)] : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, fill(b)])) : v);
     let p = fill(does.params);
     if (x.once && p && typeof p === "object" && !Array.isArray(p) && !/^(db|people|key|bond)\./.test(op)) p = Object.assign({}, p, { _once: x.once }); // a thing that must never act twice can check it too

@@ -1,0 +1,18 @@
+// node test/rules-late.mjs — what arrives in pieces: two words in one millisecond, and rules whose body comes after their name.
+import { readFileSync } from "fs"; import { fileURLToPath } from "url"; import { dirname, join } from "path";
+const root = join(dirname(fileURLToPath(import.meta.url)), ".."); globalThis.window = globalThis;
+globalThis.localStorage = { _d: new Map(), getItem(k) { return this._d.has(k) ? this._d.get(k) : null; }, setItem(k, v) { this._d.set(k, String(v)); }, removeItem(k) { this._d.delete(k); } };
+const list = [...readFileSync(join(root, "index.html"), "utf8").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]).filter((f) => /^(sys|core|net)\/|^(linetree|kernel)\.js$|^vendor\/(qrcodegen|noble)/.test(f)); for (const f of list) (0, eval)(readFileSync(join(root, f), "utf8"));
+const { LT } = globalThis, { U } = LT; let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; if (!c) console.log("FAIL: " + n); };
+const boot = async (n, id) => { id = id || await LT.deriveIdentity([n + "1", n + "2", n + "3"], n + "@x"); const k = await LT.Kernel.boot(id); k.port.stop(); try { k.p2p.signal.close(); } catch {} clearInterval(k._gcTimer); return k; };
+const A = await boot("rla"), B = await boot("rlb"), A2 = await boot("rla2", A.id);
+const at = ["hub", "twice"], real = Date.now, t0 = real(), heard = []; Date.now = () => t0; for (let i = 0; i < 5; i++) { await A.db.writeText(at, "v" + i); const c = (await A.ledger.at(at))[0]; heard.push(await B.ledger.merge(Object.assign({}, c, { path: at.join("\n") }))); } Date.now = real;
+ok(heard.every(Boolean) && (await B.ledger.at(at))[0].hash === (await A.ledger.at(at))[0].hash, "five words in one millisecond, and the last one is the one that stands everywhere: " + heard);
+// the other device of the same person: claims first, bodies later
+const P = A.trust.policyPath(), give = async (claims, body) => { for (const c of claims) { if (body) await A2.blobs.put(await A.blobs.get(c.hash)); else if (c.hash) await A2.blobs.del(c.hash).catch(() => {}); await A2.ledger.merge(Object.assign({}, c)); } A2.trust.invalidatePolicy(); }, mine = async () => { const l = []; await A.ledger.each(P, (c) => { if (c.pub === A.id.pubHex) l.push(c); }); return l; };
+await A.trust.setPathTags(["hub", "open"], ["E:3600:D:O:friend"]); await give(await mine(), true); const d1 = await A2.trust.readPolicyDoc(); ok(JSON.stringify(d1["hub\nopen"]) === JSON.stringify(["E:3600:D:O:friend"]), "rules travel");
+const was = new Set((await mine()).map((c) => c.path + c.ts + c.hash)); await A.trust.setPathTags(["hub", "open"], []); await A.trust.setPathTags(["hub", "open", "secret"], ["R:7777:L:R:family"]); const late = (await mine()).filter((c) => !was.has(c.path + c.ts + c.hash)); await give(late, false);
+const d2 = await A2.trust.readPolicyDoc().catch((e) => e.message); ok(typeof d2 === "object" && Array.isArray(d2["hub\nopen\nsecret"]) && !d2["hub\nopen\nsecret"].length, "a rule that is named but not read is closed, not absent");
+const base = late.find((c) => c.path === P.join("\n")); let refused = !base; if (base) refused = await A2.trust.writePolicyDoc({}).then(() => false, () => true); ok(refused, "and nothing is written over rules that were not read");
+await give(late, true); await U.sleep(450); const d3 = await A2.trust.readPolicyDoc(); ok(Array.isArray(d3["hub\nopen"]) && !d3["hub\nopen"].length && await A2.trust.writePolicyDoc(d3).then(() => true, () => false), "when the words arrive they are in force, and it can be written again");
+console.log(pass + " passed, " + fail + " failed"); console.log(JSON.stringify({ ok: !fail, passed: pass, failed: fail })); process.exit(fail ? 1 : 0);

@@ -178,10 +178,13 @@
     // sign & record own claim. hash "" = delete marker.
     async claim(identity, path, hash, meta = "", ts = U.now()) {
       const key = Ledger.pathKey(path);
-      const pub = identity.pubHex;
+      const pub = identity.pubHex, sk = key + SEP + MARK + pub, own = this._ownTs || (this._ownTs = new Map()), last = own.get(sk);
+      // Two words in one millisecond are still first and second: with one time for both, whoever heard the first would
+      // never take the second.
+      if (last && last.hash !== hash && ts <= last.ts && last.ts - ts < 1000) ts = last.ts + 1;
+      own.delete(sk); own.set(sk, { ts, hash }); if (own.size > 4000) own.delete(own.keys().next().value);
       const sig = U.hex(await identity.sign(claimBody(key, hash, meta, ts, pub)));
       const rec = { hash, meta, ts, sig };
-      const sk = key + SEP + MARK + pub;
       await this.tree.set(sk, rec);
       this._noteWrite(sk, key, sig);
       this.onChange && this.onChange(key, pub, rec);
