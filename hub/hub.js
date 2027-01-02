@@ -911,22 +911,21 @@ LT.registerApp("hub", function (kernel, container, LT) {
       const dist = q("[data-dist]");
       if (dist) dist.onclick = async () => {
         const pub = !!(it.path && (it.path[0] === "hub" || it.path[0] === "topic"));
-        const suggest = LT.Carry.suggestVia({
+        const sources = LT.Carry && LT.Carry.listSources ? LT.Carry.listSources(kernel.config.carry) : [{ id: "peers", label: "Peers" }, { id: "ipfs", label: "IPFS" }];
+        const defList = LT.Carry && LT.Carry.sourcesForPath ? LT.Carry.sourcesForPath(it.path, {
           size: p.total || 0, public: pub,
-          route: kernel.config.carry && kernel.config.carry.route,
+          route: kernel.config.carry && kernel.config.carry.route, cfg: kernel.config.carry,
           cellular: !!(navigator.connection && /cellular|none/i.test(String(navigator.connection.type || ""))) || !!(navigator.connection && navigator.connection.saveData),
           lowBattery: !!LT._lowBattery,
-        });
-        const opts = [
-          { id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") },
-          { id: "ipfs", label: zh("IPFS", "IPFS", "IPFS") },
-          { id: "both", label: zh("Both", "兩者", "两者") },
-        ];
-        if (suggest === "ipfs") opts.unshift(opts.splice(1, 1)[0]);
+        }) : ["peers"];
+        const opts = sources.map((s) => ({ id: s.id, label: s.id === "peers" ? zh("Peers", "同伴", "同伴") : s.label }));
+        if (sources.length > 1) opts.push({ id: sources.map((s) => s.id).join(","), label: zh("All sources", "全部來源", "全部来源") });
+        const idx = opts.findIndex((o) => o.id === defList[0]);
+        if (idx > 0) opts.unshift(opts.splice(idx, 1)[0]);
         const pick = await LT.ui.choice(zh("Distribute via", "發佈途徑", "发布途径"), opts);
-        const via = typeof pick === "number" ? (opts[pick] && opts[pick].id) : (pick === "peers" || pick === "ipfs" || pick === "both" ? pick : "");
-        if (!via) return;
-        const chosen = via;
+        const raw = typeof pick === "number" ? (opts[pick] && opts[pick].id) : (typeof pick === "string" ? pick : "");
+        if (!raw) return;
+        const chosen = LT.Carry && LT.Carry.normalizeVia ? LT.Carry.normalizeVia(raw, kernel.config.carry) : raw;
         try {
           const out = await kernel.call("carry.publish", { path: it.path, via: chosen });
           const links = (out && out.links) || [];
@@ -1077,8 +1076,14 @@ LT.registerApp("hub", function (kernel, container, LT) {
   async function settings() {
     const v = await kernel.call("pkg.settings", {}).catch(() => null); if (!v) return; const MB = 1048576, src = v.sources || {}, hrs = Array.isArray(v.allowedHours) ? v.allowedHours : v.allowedHours && v.allowedHours.from != null ? [v.allowedHours.from, v.allowedHours.to] : null;
     const num = (n, l, x, ph) => `<label>${esc(l)}<input type="number" min="0" step="any" name="${n}" value="${x || ""}" placeholder="${esc(ph)}"></label>`, none = zh("No limit", "不限", "不限");
+    const dynSrc = [["peer", zh("From other people", "由其他人直傳", "由其他人直传")], ["http", zh("From websites", "由網站", "由网站")], ["ipfs", "IPFS"]];
+    if (LT.Carry && LT.Carry.listSources) {
+      for (const cs of LT.Carry.listSources(kernel.config && kernel.config.carry)) {
+        if (cs.id !== "peers" && cs.id !== "http" && cs.id !== "ipfs" && cs.id !== "s3ipfs" && cs.canFetch) dynSrc.push([cs.id, cs.label]);
+      }
+    }
     const s = side(zh("Settings", "設定", "设置"), `<form class="hb-in2">${num("downCapBps", zh("Download, MB a second", "下載上限（MB/秒）", "下载上限（MB/秒）"), v.downCapBps / MB, none)}${num("upCapBps", zh("Upload to others, MB a second", "上傳給別人上限（MB/秒）", "上传给别人上限（MB/秒）"), v.upCapBps / MB, none)}${num("maxConcurrent", zh("At the same time", "同時下載幾個", "同时下载几个"), v.maxConcurrent, "3")}${num("diskBudgetBytes", zh("Room on this device, GB", "最多佔用空間（GB）", "最多占用空间（GB）"), v.diskBudgetBytes / MB / 1024, none)}${num("keepOld", zh("Old versions to keep", "保留幾個舊版", "保留几个旧版"), v.keepOld, "0")}${num("wifiMinBytes", zh("Wi-Fi only above, MB", "超過多少 MB 只用 Wi-Fi", "超过多少 MB 只用 Wi-Fi"), v.wifiMinBytes / MB, none)}
-      <div>${[["peer", zh("From other people", "由其他人直傳", "由其他人直传")], ["http", zh("From websites", "由網站", "由网站")], ["ipfs", "IPFS"]].map(([k, l]) => `<label class="ck"><input type="checkbox" data-src="${k}" ${src[k] !== false ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
+      <div>${dynSrc.map(([k, l]) => `<label class="ck"><input type="checkbox" data-src="${esc(k)}" ${src[k] !== false ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
       <button type="button" class="hb-btn" data-gh style="justify-self:start">${esc(zh("Install from GitHub", "從 GitHub 安裝", "从 GitHub 安装"))}…</button></form>`);
     const mul = { downCapBps: MB, upCapBps: MB, diskBudgetBytes: MB * 1024, wifiMinBytes: MB, maxConcurrent: 1, keepOld: 1 }, save = (o) => kernel.call("pkg.settings", o).catch(tell);
     s.at.querySelector("form").onsubmit = (e) => e.preventDefault();
@@ -1224,10 +1229,13 @@ LT.registerApp("hub", function (kernel, container, LT) {
       bd.querySelector("[data-pd-table]").onclick = () => kernel.call("shell.open", [["hub", "consense"], { cmd: "table", arg: { path: P.done.path, title: P.done.name + " " + P.done.version + "?" } }]).catch((e) => LT.ui.alert(String(e.message || e)));
       bd.querySelector("[data-pd-again]").onclick = () => { st.pub = null; paint(); };
       bd.querySelector("[data-pd-dist]").onclick = async () => {
-        const opts = [{ id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") }, { id: "ipfs", label: "IPFS" }, { id: "both", label: zh("Both", "兩者", "两者") }];
+        const sources = LT.Carry && LT.Carry.listSources ? LT.Carry.listSources(kernel.config.carry) : [{ id: "peers", label: "Peers" }, { id: "ipfs", label: "IPFS" }];
+        const opts = sources.map((s) => ({ id: s.id, label: s.id === "peers" ? zh("Peers", "同伴", "同伴") : s.label }));
+        if (sources.length > 1) opts.push({ id: sources.map((s) => s.id).join(","), label: zh("All sources", "全部來源", "全部来源") });
         const pickd = await LT.ui.choice(zh("Distribute via", "發佈途徑", "发布途径"), opts);
-        const via = typeof pickd === "number" ? (opts[pickd] && opts[pickd].id) : pickd;
-        if (!via) return;
+        const raw = typeof pickd === "number" ? (opts[pickd] && opts[pickd].id) : pickd;
+        if (!raw) return;
+        const via = LT.Carry && LT.Carry.normalizeVia ? LT.Carry.normalizeVia(raw, kernel.config.carry) : raw;
         try {
           const out = await kernel.call("carry.publish", { path: P.done.path, via });
           await LT.ui.alert(((out && out.links) || []).join("\n") || zh("Shared with peers.", "已與同伴分享。", "已与同伴分享。"));

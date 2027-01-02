@@ -845,11 +845,66 @@
     }
   }
 
+  function listSources(cfg) {
+    const out = [{ id: "peers", label: "Peers", canPush: true, canFetch: true, builtIn: true }];
+    const seen = new Set(["peers", "rtc", "station"]);
+    const lanes = (cfg && Array.isArray(cfg.lanes)) ? cfg.lanes : (_registry && Array.isArray(_registry.lanes) ? _registry.lanes : []);
+    for (const k of kinds()) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const a = get(k);
+      const hasLane = lanes.some((l) => l && l.kind === k && l.on !== false);
+      const canPush = !!(a && a.push) && (hasLane || k === "ipfs" || k === "http" || k === "s3ipfs" || !a.builtIn);
+      const canFetch = !!(a && a.fetch);
+      out.push({ id: k, label: (a && a.what) ? k.toUpperCase() : k, hint: (a && a.what) || "", canPush, canFetch, builtIn: !!(k === "http" || k === "ipfs" || k === "s3ipfs") });
+    }
+    return out;
+  }
+
+  function normalizeVia(via, cfg) {
+    if (Array.isArray(via)) {
+      const list = via.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+      return [...new Set(list.length ? list : ["peers"])];
+    }
+    const raw = String(via || "").trim().toLowerCase();
+    if (!raw || raw === "peers" || raw === "peer") return ["peers"];
+    if (raw === "both") {
+      const all = listSources(cfg).filter((s) => s.id !== "peers" && s.canPush).map((s) => s.id);
+      return ["peers", ...(all.length ? all : ["ipfs"])];
+    }
+    if (raw.includes(",")) {
+      const list = raw.split(",").map((x) => x.trim()).filter(Boolean);
+      return [...new Set(list.length ? list : ["peers"])];
+    }
+    return [raw];
+  }
+
+  function sourcesForPath(path, opts) {
+    const o = opts || {};
+    const route = o.route || {};
+    const byPath = route.byPath && typeof route.byPath === "object" ? route.byPath : null;
+    if (byPath) {
+      const key = (Array.isArray(path) ? path : String(path || "").split("/")).map((x) => String(x || "").trim()).filter(Boolean).join("/");
+      let best = null, bestLen = -1;
+      for (const [prefix, val] of Object.entries(byPath)) {
+        const p = String(prefix || "").replace(/^\/+|\/+$/g, "");
+        if (!p) { if (0 > bestLen) { bestLen = 0; best = val; } continue; }
+        if (key === p || key.startsWith(p + "/")) {
+          if (p.length > bestLen) { bestLen = p.length; best = val; }
+        }
+      }
+      if (best != null) return normalizeVia(best, o.cfg);
+    }
+    return normalizeVia(suggestVia(o), o.cfg);
+  }
+
   function suggestVia(opts) {
     const o = opts || {};
     const route = o.route || {};
     const prefer = String(route.prefer || o.prefer || "auto");
+    if (Array.isArray(route.prefer)) return normalizeVia(route.prefer, o.cfg);
     if (prefer === "peer" || prefer === "peers") return "peers";
+    if (prefer !== "auto" && get(prefer)) return prefer;
     if (prefer === "ipfs") return "ipfs";
     if (o.cellular || o.lowBattery) return "ipfs";
     const largeN = (Number.isFinite(Number(route.largeBytes)) && Number(route.largeBytes) > 0) ? Math.floor(Number(route.largeBytes)) : RAW_BLOCK;
@@ -904,14 +959,16 @@
     }
 
     async pushAll(hash, bytes, opts) {
-      const via = opts && opts.via;
+      const rawVia = opts && opts.via;
+      const want = rawVia != null ? new Set(normalizeVia(rawVia, { lanes: this.lanes })) : null;
       const pushLanes = this.lanes.filter((l) => {
         const a = get(l.kind);
         if (!(l.on && l.push && a && a.push && !laneIsDown(l))) return false;
-        if (via === "s3ipfs") return l.kind === "s3ipfs";
-        if (via === "ipfs") return l.kind === "ipfs" || l.kind === "s3ipfs";
-        if (via === "peers") return false;
-        return true;
+        if (!want) return true;
+        if (want.size === 1 && want.has("peers")) return false;
+        if (want.has(l.kind)) return true;
+        if (want.has("ipfs") && l.kind === "s3ipfs") return true;
+        return false;
       });
       if (!pushLanes.length) return [];
       const out = [];
@@ -1242,7 +1299,7 @@
     Carry: {
       MAX_ENTRIES, MAX_PUSH_CONCURRENT,
       LANE_BACKOFF_BASE_MS, LANE_BACKOFF_CAP_MS,
-      RAW_BLOCK, cidOf, suggestVia, s3ipfsRequest, s3ipfsEnsureBucket,
+      RAW_BLOCK, cidOf, suggestVia, listSources, normalizeVia, sourcesForPath, s3ipfsRequest, s3ipfsEnsureBucket,
       define, get, kinds, reset, locate, entryId, laneKey, stripAtSecrets, fromUri, normForeign, attachHost,
       blockedHost, mayFetchUrl, httpsOrigin, entryLaneHostMatch,
       carryGate, isCarryExcludedPath,

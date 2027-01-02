@@ -336,7 +336,7 @@ try {
     const tplRow = await q(".fx-sheet [data-templates]").innerText();
     ok(/Recent folders/.test(folderRow) && /\/notes/.test(folderRow) && /\/hello/.test(folderRow), "recent folders " + tag);
     ok(/Templates/.test(tplRow) && /Note/.test(tplRow), "template chips " + tag);
-    ok((await q("#fx-new-via").inputValue()) === "ipfs", "last distribution stays in the field " + tag);
+    ok(await q('#fx-new-via input[data-via-k="ipfs"]').isChecked(), "last distribution stays in the field " + tag);
     await page.screenshot({ path: shot + "/new-chips-" + tag + ".png" });
     for (const [id] of types) {
       await q(`.fx-sheet [data-type="${id}"]`).click();
@@ -385,14 +385,15 @@ try {
   await q("#fx-new-name").fill("hello");
   await q("#fx-new-desc").fill("A note");
   await q('.fx-sheet [data-sign-v="now"]').click();
-  await q("#fx-new-via").selectOption("peers");
+  if (!(await q('#fx-new-via input[data-via-k="peers"]').isChecked())) await q('#fx-new-via input[data-via-k="peers"]').check();
+  if (await q('#fx-new-via input[data-via-k="ipfs"]').isChecked()) await q('#fx-new-via input[data-via-k="ipfs"]').uncheck();
   await q("#fx-new-go").click();
   await page.waitForFunction(() => window.__store.writes.some((w) => w.kind === "text" && w.segs.join("/") === "empty/hello.txt" && w.meta && w.meta.mime === "text/plain" && w.meta.description === "A note"));
-  await page.waitForFunction(() => window.__store.calls.some((c) => c[0] === "carry.publish" && c[1] && c[1].via === "peers" && c[1].path && c[1].path.join("/") === "empty/hello.txt"));
+  await page.waitForFunction(() => window.__store.calls.some((c) => c[0] === "carry.publish" && c[1] && (Array.isArray(c[1].via) ? c[1].via.includes("peers") : c[1].via === "peers") && c[1].path && c[1].path.join("/") === "empty/hello.txt"));
   ok(true, "sign now writes the file and distributes it");
   await q(".fx-imp button").filter({ hasText: "Close" }).click();
   const prefs = await page.evaluate(() => window.__store.local[JSON.stringify(["filer", "new"])]);
-  ok(prefs && prefs.type === "text" && prefs.via === "peers" && prefs.folders && prefs.folders[0] === "empty", "recent type, folder and distribution are remembered");
+  ok(prefs && prefs.type === "text" && (Array.isArray(prefs.via) ? prefs.via.includes("peers") : prefs.via === "peers") && prefs.folders && prefs.folders[0] === "empty", "recent type, folder and distribution are remembered");
 
   await q("#fx-new").click();
   await q(".fx-sheet [data-type=link]").click();

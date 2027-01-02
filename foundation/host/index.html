@@ -41,6 +41,18 @@
   document.replaceChild(parsed.documentElement, document.documentElement);
   window.EUSNative = native;
   window.__EUS_HOST_FILES = hostFiles || {};
+  // Safe on-demand disk reader for bundled files (e.g. hub/map.js, hub/map/pkg/**, packs/**) under file:// in NW.js.
+  window.__EUS_HOST_READ = function (rel) {
+    try {
+      const clean = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!clean || clean.includes("..")) return null;
+      const full = path.resolve(root, clean);
+      if (!full.startsWith(root + path.sep) && full !== root) return null;
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return null;
+      const buf = fs.readFileSync(full);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } catch (_) { return null; }
+  };
   if (!window.__EUS_HOST_FILES["foundation/euss-protocol.js"]) {
     try {
       window.__EUS_HOST_FILES["foundation/euss-protocol.js"] = fs.readFileSync(path.join(root, "foundation", "euss-protocol.js"), "utf8");

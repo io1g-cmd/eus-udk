@@ -945,25 +945,27 @@ async function askVia(rows) {
     if (tag && LT.isEveryone && LT.isEveryone(tag)) pub = true;
   }
   const cellular = !!(typeof navigator !== "undefined" && navigator.connection && (/cellular|none/i.test(String(navigator.connection.type || "")) || navigator.connection.saveData));
-  const prefer = LT.Carry.suggestVia({
+  const sources = LT.Carry && LT.Carry.listSources ? LT.Carry.listSources(kernel.config.carry) : [{ id: "peers", label: "Peers" }, { id: "ipfs", label: "IPFS" }];
+  const path0 = rows[0] && rows[0].segs ? rows[0].segs : st.cwd;
+  const defList = LT.Carry && LT.Carry.sourcesForPath ? LT.Carry.sourcesForPath(path0, {
     size: big ? (50 * 1024 * 1024 + 1) : 1, public: pub,
-    route: kernel.config.carry && kernel.config.carry.route,
+    route: kernel.config.carry && kernel.config.carry.route, cfg: kernel.config.carry,
     cellular, lowBattery: !!LT._lowBattery,
-  });
-  const opts = [
-    { id: "peers", label: zh("Peers only", "僅同伴", "仅同伴") },
-    { id: "ipfs", label: zh("IPFS", "IPFS", "IPFS") },
-    { id: "both", label: zh("Both", "兩者", "两者") },
-  ];
-  if (prefer === "ipfs") opts.unshift(opts.splice(1, 1)[0]);
+  }) : ["peers"];
+  const labelOf = (s) => s.id === "peers" ? zh("Peers", "同伴", "同伴") : s.label;
+  const opts = sources.map((s) => ({ id: s.id, label: labelOf(s) }));
+  if (sources.length > 1) opts.push({ id: sources.map((s) => s.id).join(","), label: zh("All sources", "全部來源", "全部来源") });
+  const pref0 = defList[0];
+  const idx = opts.findIndex((o) => o.id === pref0);
+  if (idx > 0) opts.unshift(opts.splice(idx, 1)[0]);
   const pick = await LT.ui.choice(zh("Distribute via", "發佈途徑", "发布途径"), opts);
   if (pick == null || pick === false) return "";
-  if (typeof pick === "number") return (opts[pick] && opts[pick].id) || "";
-  return String(pick);
+  const chosen = typeof pick === "number" ? ((opts[pick] && opts[pick].id) || "") : String(pick);
+  return chosen ? (LT.Carry && LT.Carry.normalizeVia ? LT.Carry.normalizeVia(chosen, kernel.config.carry) : chosen) : "";
 }
 async function publishRows(rows, via) {
   const how = via || await askVia(rows);
-  if (!how) return;
+  if (!how || (Array.isArray(how) && !how.length)) return;
   const links = [];
   for (const r of rows.filter((x) => x.data)) {
     try {
@@ -971,7 +973,8 @@ async function publishRows(rows, via) {
       for (const u of (out && out.links) || []) links.push(u);
     } catch (e) { await fail(r.name + ": " + ((e && e.message) || e)); }
   }
-  if (how === "peers" && !links.length) {
+  const onlyPeers = Array.isArray(how) ? (how.length === 1 && how[0] === "peers") : how === "peers";
+  if (onlyPeers && !links.length) {
     await LT.ui.alert(zh("Shared with peers.", "已與同伴分享。", "已与同伴分享。"));
     return;
   }
@@ -1247,15 +1250,19 @@ async function openNew(preset) {
   for (const old of container.querySelectorAll(".fx-sheet")) old.remove();
   const prefs = await loadNewPrefs();
   const initType = (preset && preset.type) || prefs.type || "text";
+  const carrySources = LT.Carry && LT.Carry.listSources ? LT.Carry.listSources(kernel.config.carry) : [{ id: "peers", label: "Peers" }, { id: "ipfs", label: "IPFS" }];
+  const initVia = prefs.via
+    ? (LT.Carry && LT.Carry.normalizeVia ? LT.Carry.normalizeVia(prefs.via, kernel.config.carry) : [String(prefs.via)])
+    : (LT.Carry && LT.Carry.sourcesForPath ? LT.Carry.sourcesForPath(st.cwd, {
+        size: 1, public: st.cwd[0] === "hub" || st.cwd[0] === "topic",
+        route: kernel.config.carry && kernel.config.carry.route, cfg: kernel.config.carry,
+      }) : ["peers"]);
   const state = {
     type: typeSpec(initType).id,
     tpl: (preset && preset.template) || (prefs.templates && prefs.templates[0]) || "note",
     dest: st.cwd.slice(),
     sign: prefs.sign === "draft" ? "draft" : "now",
-    via: prefs.via || (LT.Carry && LT.Carry.suggestVia ? LT.Carry.suggestVia({
-      size: 1, public: st.cwd[0] === "hub" || st.cwd[0] === "topic",
-      route: kernel.config.carry && kernel.config.carry.route,
-    }) : "peers"),
+    via: new Set(initVia),
     mimeTouched: false,
     taken: new Set(),
   };
@@ -1284,7 +1291,7 @@ async function openNew(preset) {
         </div>
         <p class="fx-hint">${esc(zh("Drafts stay private under Activity until signed.", "草稿在簽署前只留在 Activity，不公開。", "草稿在签署前只留在 Activity，不公开。"))}</p>
       </div>
-      <label data-via>${esc(zh("Distribute via", "發佈途徑", "发布途径"))}<select id="fx-new-via"><option value="peers">${esc(zh("Peers only", "僅同伴", "仅同伴"))}</option><option value="ipfs">IPFS</option><option value="both">${esc(zh("Both", "兩者", "两者"))}</option></select></label>
+      <div data-via><span style="font-size:12px;color:var(--lt-muted);display:block;margin-bottom:4px">${esc(zh("Distribute via (multi-select)", "發佈來源（可多選）", "发布来源（可多选）"))}</span><div class="fx-chips" id="fx-new-via">${carrySources.map((s) => `<label class="fx-btn" style="display:inline-flex;align-items:center;gap:5px"><input type="checkbox" data-via-k="${esc(s.id)}" ${state.via.has(s.id) ? "checked" : ""}>${esc(s.id === "peers" ? zh("Peers", "同伴", "同伴") : s.label)}</label>`).join("")}</div></div>
     </div>
     <div class="ft"><button type="button" class="fx-btn" data-x>${esc(zh("Cancel", "取消", "取消"))}</button><button type="button" class="fx-btn pri" id="fx-new-go">${esc(zh("Create", "建立", "创建"))}</button></div>`;
   ($("fx-main") || container).appendChild(host);
@@ -1366,7 +1373,7 @@ async function openNew(preset) {
     q("[data-tpls]").hidden = state.type !== "template";
     if (!state.mimeTouched && state.type !== "template") mimeEl.value = typeSpec(state.type).mime || mimeEl.value;
     for (const b of host.querySelectorAll("[data-sign-v]")) b.classList.toggle("on", b.dataset.signV === state.sign);
-    q("#fx-new-via").value = state.via || "peers";
+    for (const cb of host.querySelectorAll("[data-via-k]")) cb.checked = state.via.has(cb.dataset.viaK);
     nameEl.placeholder = defaultStem(state.type, state.tpl) + (extOfType(state.type, state.tpl) ? "" : "");
     const go = q("#fx-new-go");
     if (state.type === "upload") go.textContent = zh("Choose files…", "選擇檔案…", "选择文件…");
@@ -1390,7 +1397,11 @@ async function openNew(preset) {
     sync();
   };
   for (const b of host.querySelectorAll("[data-sign-v]")) b.onclick = () => { state.sign = b.dataset.signV; sync(); };
-  q("#fx-new-via").onchange = (e) => { state.via = e.target.value; };
+  for (const cb of host.querySelectorAll("[data-via-k]")) cb.onchange = () => {
+    if (cb.checked) state.via.add(cb.dataset.viaK);
+    else if (state.via.size > 1) state.via.delete(cb.dataset.viaK);
+    else cb.checked = true;
+  };
   nameEl.oninput = sync;
   urlEl.oninput = sync;
   bodyEl.oninput = sync;
@@ -1411,20 +1422,21 @@ async function openNew(preset) {
     const fileMeta = Object.keys(meta).length ? meta : null;
     q("#fx-new-go").disabled = true;
     try {
+      const chosenVia = [...state.via];
       if (state.type === "dir") {
         await kernel.db.mkdir(segs);
         if (state.sign === "now" && kernel.endorseTree) await kernel.endorseTree(segs);
       } else if (state.type === "link") {
         const got = await kernel.call("carry.import", { url: urlEl.value.trim(), path: segs });
         const at = (got && got.path) || segs;
-        if (state.sign === "now") await publishRows([{ data: true, segs: at, name: fin, size: (got && got.size) || 0 }], state.via);
+        if (state.sign === "now") await publishRows([{ data: true, segs: at, name: fin, size: (got && got.size) || 0 }], chosenVia);
       } else {
         const claim = await kernel.db.writeText(segs, bodyEl.value, fileMeta);
         if (state.sign === "now" && claim && claim.hash && kernel.db.endorse) await kernel.db.endorse(segs, claim.hash, "");
-        if (state.sign === "now") await publishRows([{ data: true, segs, name: fin, size: bodyEl.value.length }], state.via);
+        if (state.sign === "now") await publishRows([{ data: true, segs, name: fin, size: bodyEl.value.length }], chosenVia);
       }
       await saveNewPrefs({
-        type: state.type, via: state.via, sign: state.sign,
+        type: state.type, via: chosenVia, sign: state.sign,
         folder: state.dest.join("/"),
         template: state.type === "template" ? state.tpl : undefined,
       });
@@ -1680,7 +1692,7 @@ function openImport(fileList) {
       lowBattery: !!LT._lowBattery,
     });
     host.innerHTML = `<div class="hd"><button type="button" class="fx-btn" data-a="x">${esc(zh("Cancel", "取消", "取消"))}</button><b>${esc(zh("Import into ", "匯入到 ", "导入到 "))}/${esc(st.cwd.join("/"))}</b>
-      <label class="fx-btn">${esc(zh("Distribute via", "發佈途徑", "发布途径"))} <select data-via><option value="peers"${viaDef === "peers" ? " selected" : ""}>${esc(zh("Peers only", "僅同伴", "仅同伴"))}</option><option value="ipfs"${viaDef === "ipfs" ? " selected" : ""}>${esc(zh("IPFS", "IPFS", "IPFS"))}</option><option value="both">${esc(zh("Both", "兩者", "两者"))}</option></select></label>
+      <span class="fx-btn" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">${esc(zh("Distribute via", "發佈途徑", "发布途径"))} ${(LT.Carry && LT.Carry.listSources ? LT.Carry.listSources(kernel.config.carry) : [{ id: "peers", label: "Peers" }, { id: "ipfs", label: "IPFS" }]).map((s) => `<label style="display:inline-flex;align-items:center;gap:3px"><input type="checkbox" data-via-k="${esc(s.id)}"${(Array.isArray(viaDef) ? viaDef.includes(s.id) : viaDef === s.id) ? " checked" : ""}>${esc(s.id === "peers" ? zh("Peers", "同伴", "同伴") : s.label)}</label>`).join("")}</span>
       <button type="button" class="fx-btn pri" data-a="go"${total ? "" : " disabled"}>${esc(zh("Import ", "匯入 ", "导入 "))}${total}</button></div>
       <div class="list">${pkgs.map((p, i) => `<div class="it${on.has(p.id) ? " on" : ""}" data-i="${i}">${icoHtml({ name: p.title, dir: p.kind === "dir", data: false, app: p.kind === "app" })}<div><b>${esc(p.title)}</b><small>${esc(p.kind)} · ${esc(p.sub)}</small></div></div>`).join("")}</div>`;
     host.querySelector("[data-a=x]").onclick = () => host.remove();
@@ -1690,7 +1702,8 @@ function openImport(fileList) {
       let n = 0;
       const errs = [];
       const files = pkgs.filter((p) => on.has(p.id)).flatMap((p) => p.files);
-      const via = (host.querySelector("[data-via]") || {}).value || "peers";
+      const via = [...host.querySelectorAll("[data-via-k]:checked")].map((x) => x.dataset.viaK);
+      if (!via.length) via.push("peers");
       const published = [];
       for (const f of files) {
         e.target.textContent = `${n}/${files.length}`;

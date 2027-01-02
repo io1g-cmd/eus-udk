@@ -982,7 +982,18 @@ function paintGateways() {
   const route = $("p-route");
   if (route) {
     const prefer = (kernel.config.carry.route && kernel.config.carry.route.prefer) || "auto";
-    route.value = prefer === "ipfs" || prefer === "peer" ? prefer : "auto";
+    if (LT.Carry && LT.Carry.listSources) {
+      for (const s of LT.Carry.listSources(kernel.config.carry)) {
+        const val = s.id === "peers" ? "peer" : s.id;
+        if (!route.querySelector(`option[value="${val}"]`)) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = s.label;
+          route.appendChild(opt);
+        }
+      }
+    }
+    route.value = route.querySelector(`option[value="${prefer}"]`) ? prefer : "auto";
     route.onchange = () => kernel.setConfig({ carry: { route: Object.assign({}, kernel.config.carry.route, { prefer: route.value }) } });
   }
   const share = $("p-share");

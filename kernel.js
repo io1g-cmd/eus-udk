@@ -597,21 +597,26 @@
         publish: async (...a) => {
           const spec = a[0] && typeof a[0] === "object" && !Array.isArray(a[0]) ? a[0] : null;
           const segs = pathOf(a);
-          const via = spec && spec.via ? String(spec.via) : "";
+          const rawVia = spec && spec.via != null ? spec.via : "";
+          const viaList = C.normalizeVia ? C.normalizeVia(rawVia, k.config && k.config.carry) : [String(rawVia || "peers")];
           const cur = await k.db.claimOf(segs, k.id.pubHex);
           const bytes = cur && cur.hash ? await k.blobs.get(cur.hash) : null;
           if (!bytes) throw new Error("publish needs your own copy at this path");
-          if (via === "peers") return { path: segs, hash: cur.hash, links: [], via: "peers" };
+          const extList = viaList.filter((x) => x !== "peers");
+          if (!extList.length) return { path: segs, hash: cur.hash, links: [], via: viaList };
           const reg = C.registry;
-          const pushed = reg ? await reg.pushAll(cur.hash, bytes, via ? { via: via === "both" ? "" : via } : undefined) : [];
-          if (!pushed.length) throw new Error(via === "ipfs"
-            ? "no pinning service: add an IPFS pinning endpoint and token in Port"
-            : "no lane publishes: turn on push for a lane in Port");
+          const pushed = reg ? await reg.pushAll(cur.hash, bytes, rawVia ? { via: extList } : undefined) : [];
+          if (!pushed.length) {
+            if (viaList.includes("peers") && Array.isArray(rawVia)) return { path: segs, hash: cur.hash, links: [], via: ["peers"] };
+            throw new Error(extList.length === 1 && extList[0] === "ipfs"
+              ? "no pinning service: add an IPFS pinning endpoint and token in Port"
+              : "no lane publishes: turn on push for a lane in Port");
+          }
           const meta = Object.assign({}, cur.meta ? await k.blobs.getJSON(cur.meta) : {});
           delete meta.size;
           meta.carry = (meta.carry || []).concat(pushed.map((e) => clean({ kind: e.kind, ref: e.ref, exp: e.exp }))).slice(-C.MAX_ENTRIES);
           await k.db.write(segs, bytes, meta);
-          return { path: segs, hash: cur.hash, links: pushed.map((e) => k._entryLink(e)).filter(Boolean) };
+          return { path: segs, hash: cur.hash, links: pushed.map((e) => k._entryLink(e)).filter(Boolean), via: viaList };
         },
         addSource: async (o) => {
           const segs = toSegs(obj(o).path);

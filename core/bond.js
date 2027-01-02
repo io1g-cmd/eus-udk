@@ -2540,7 +2540,12 @@
     if (q.n >= PROBE_PEER_MAX) return false;
     q.n++; s.probeQuota.set(pub, q); return true;
   }
-  const quotePayload = (id, to, amt, h) => U().utf8(QUOTE_DOMAIN + U().canon({ id, to, amt, h }));
+  const HOP_DOMAIN = "eus-bond-hop/2\n";
+  const quotePayload = (id, to, amt, h, prev) => U().utf8(QUOTE_DOMAIN + U().canon({ id, to, amt, h, prev: lc(prev || "") }));
+  const hopStepPayload = (id, h, step, outAmt, fee, prev, next, nextSig) => U().utf8(HOP_DOMAIN + U().canon({
+    id, h, step: step | 0, outAmt: Number(outAmt) || 0, fee: Number(fee) || 0,
+    prev: lc(prev || ""), next: lc(next || ""), nextSig: lc(nextSig || ""),
+  }));
   const probeToTag = async (id, pub) => U().hex(await U().sha256(U().utf8(TO_TAG_DOMAIN + id + "\n" + lc(pub))));
 
   async function onProbe(k, peer, msg) {
@@ -2566,9 +2571,9 @@
     // Check if I am the receiver via salted toTag (relays never see plaintext receiver pubkey).
     if ((await probeToTag(id, k.id.pubHex)) === toTag) {
       const pre = randHex(32), h = U().hex(await U().sha256(U().unhex(pre)));
-      const destSig = U().hex(await k.id.sign(quotePayload(id, k.id.pubHex, amt, h)));
+      const destSig = U().hex(await k.id.sign(quotePayload(id, k.id.pubHex, amt, h, fromPub)));
       s.invoices.set(h, { h, pre, amt, fromPub, exp: now + 60000, locked: false });
-      try { peer.send({ t: "bond.probe.ok", id, h, amt, destSig, hops: [{ fee: 0 }] }); } catch {}
+      try { peer.send({ t: "bond.probe.ok", id, h, amt, destSig, hops: [{ step: 0, fee: 0, sig: destSig }] }); } catch {}
       return;
     }
     if (ttl <= 1) { try { peer.send({ t: "bond.probe.no", id }); } catch {} return; }
@@ -2658,17 +2663,31 @@
     if (!HASH_RE.test(h) || !SIG_RE.test(destSig) || !nonNegInt(outAmtNum) || outAmtNum <= 0 || !hops || !hops.length || hops.length > PROBE_TTL_MAX + 1) return;
     const now = nowMs(), orig = s.originProbes.get(id);
     if (orig) {
-      if (!(await verifyFast(orig.to, quotePayload(id, orig.to, orig.amt, h), destSig))) return;
-      let feeSum = 0n;
-      const cleanHops = [];
-      for (let i = 0; i < hops.length; i++) {
-        const f = Number(obj(hops[i]).fee);
-        if (!nonNegInt(f)) return;
+      const n = hops.length, tail = obj(hops[n - 1]);
+      if ((Number(tail.fee) || 0) !== 0 || (tail.step | 0) !== 0 || lc(tail.sig) !== destSig) return;
+      const lastRelay = n >= 2 ? lc(obj(hops[n - 2]).pub) : k.id.pubHex;
+      if (!PUB_RE.test(lastRelay)) return;
+      if (!(await verifyFast(orig.to, quotePayload(id, orig.to, orig.amt, h, lastRelay), destSig))) return;
+      const seenPubs = new Set([k.id.pubHex, orig.to]);
+      let runningAmt = BigInt(orig.amt), feeSum = 0n;
+      const verifiedRelays = new Array(n);
+      verifiedRelays[n - 1] = { step: 0, fee: 0, signed: true };
+      for (let i = n - 2; i >= 0; i--) {
+        const stHop = obj(hops[i]), pub = lc(stHop.pub), sig = lc(stHop.sig), f = Number(stHop.fee), stepNum = n - 1 - i;
+        if (!PUB_RE.test(pub) || seenPubs.has(pub) || !SIG_RE.test(sig) || !nonNegInt(f) || (stHop.step | 0) !== stepNum) return;
+        if (i === 0 && pub !== fromPub) return;
+        const prevPub = i === 0 ? k.id.pubHex : lc(obj(hops[i - 1]).pub);
+        const nextPub = i === n - 2 ? "" : lc(obj(hops[i + 1]).pub);
+        const nextSig = i === n - 2 ? destSig : lc(obj(hops[i + 1]).sig);
+        if (!PUB_RE.test(prevPub) || (nextPub && !PUB_RE.test(nextPub)) || !SIG_RE.test(nextSig)) return;
+        if (!(await verifyFast(pub, hopStepPayload(id, h, stepNum, Number(runningAmt), f, prevPub, nextPub, nextSig), sig))) return;
+        seenPubs.add(pub);
+        runningAmt += BigInt(f);
         feeSum += BigInt(f);
-        // Honest: intermediate step fees are "said" (unproved, signed:false); only total fee & destSig are verified.
-        cleanHops.push(i === 0 ? { pub: fromPub, fee: f, signed: false } : { fee: f, signed: false });
+        verifiedRelays[i] = i === 0 ? { pub, step: stepNum, fee: f, signed: true } : { step: stepNum, fee: f, signed: true };
       }
-      if (BigInt(orig.amt) + feeSum !== BigInt(outAmtNum)) return;
+      if (runningAmt !== BigInt(outAmtNum)) return;
+      const cleanHops = verifiedRelays;
       const feePct = orig.amt > 0 ? (Number(feeSum) * 100) / orig.amt : 0;
       if (cleanHops.length > orig.maxHops || feePct > orig.maxFeePct || (orig.maxFee != null && feeSum > BigInt(orig.maxFee))) {
         orig.refusedLimit = true;
@@ -2688,6 +2707,12 @@
     }
     const pt = s.probeTable.get(id);
     if (!pt || pt.forwarded) return;
+    const head = obj(hops[0]), tail = obj(hops[hops.length - 1]);
+    if ((Number(tail.fee) || 0) !== 0 || (tail.step | 0) !== 0 || lc(tail.sig) !== destSig) return;
+    const nextSig = lc(head.sig);
+    const nextPub = hops.length === 1 ? "" : lc(head.pub);
+    if (!SIG_RE.test(nextSig)) return;
+    if (hops.length > 1 && nextPub !== fromPub) return;
     let sumFees = 0n;
     for (let i = 0; i < hops.length; i++) {
       const f = Number(obj(hops[i]).fee);
@@ -2702,10 +2727,12 @@
     const inC = computeEdge(inEdge, k.id.pubHex, now);
     const myFee = boundedHopFee(BigInt(pt.origAmt), outAmt, inC, outC), inAmt = outAmt + myFee;
     if (minBig(inC.roomIn, inC.inPace) < inAmt) return;
+    const myStep = hops.length;
+    const mySig = U().hex(await k.id.sign(hopStepPayload(id, h, myStep, Number(outAmt), Number(myFee), pt.prevPub, nextPub, nextSig)));
     pt.forwarded = true;
     s.relayRoutes.set(h, { prevPub: pt.prevPub, nextPub: fromPub, nextPeer: peer, inAmt, outAmt, fee: myFee, exp: now + 60000 });
     unref(setTimeout(() => s.relayRoutes.delete(h), 60000));
-    const nextHops = [{ fee: Number(myFee) }, ...hops.map((x) => ({ fee: Number(obj(x).fee) || 0 }))];
+    const nextHops = [{ pub: k.id.pubHex, step: myStep, fee: Number(myFee), sig: mySig }, ...hops];
     sendToPeer(k, pt.prevPub, { t: "bond.probe.ok", id, h, amt: Number(inAmt), destSig, hops: nextHops }, pt.prevPeer);
   }
 

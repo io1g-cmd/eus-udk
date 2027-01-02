@@ -78,13 +78,22 @@ async function claimListed(path, spec) {
   const at = await kernel.ledger.at(path).catch(() => []);
   if (at.some((c) => c.hash === spec.sha256)) return false;
   const derived = LT.Carry && LT.Carry.cidOf ? LT.Carry.cidOf(spec.sha256) : "";
-  const ref = String(spec.source || spec.cid || derived || "").replace(/^ipfs:\/\//, "");
-  if (!ref) return false;
-  const r = await kernel.call("carry.addSource", {
-    path, hash: spec.sha256, uri: "ipfs://" + ref,
-    size: Number(spec.size) || 0, kind: "data", mime: "application/json",
-  }).catch(() => null);
-  return !!(r && r.hash === spec.sha256);
+  const rawList = Array.isArray(spec.sources) && spec.sources.length
+    ? spec.sources.slice()
+    : [spec.source || spec.cid || derived].filter(Boolean);
+  if (derived && !rawList.some((u) => String(u).includes(derived))) rawList.push("ipfs://" + derived);
+  let okAny = false;
+  for (const item of rawList) {
+    const s = String(item || "").trim();
+    if (!s) continue;
+    const uri = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : "ipfs://" + s.replace(/^ipfs:\/\//i, "");
+    const r = await kernel.call("carry.addSource", {
+      path, hash: spec.sha256, uri,
+      size: Number(spec.size) || 0, kind: "data", mime: "application/json",
+    }).catch(() => null);
+    if (r && r.hash === spec.sha256) okAny = true;
+  }
+  return okAny;
 }
 async function getJSON(path, ms = 8000) {
   const now = await kernel.db.resolveJSON(path).catch(() => undefined);

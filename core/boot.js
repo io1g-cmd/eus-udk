@@ -48,6 +48,12 @@
   async function readLocal(rel) {
     const hostFiles = window.__EUS_HOST_FILES;
     if (hostFiles && typeof hostFiles[rel] === "string") return hostFiles[rel];
+    if (typeof window.__EUS_HOST_READ === "function") {
+      try {
+        const bytes = window.__EUS_HOST_READ(rel);
+        if (bytes) return new TextDecoder().decode(bytes);
+      } catch { /* fall through */ }
+    }
     if (canFetch()) {
       try {
         const r = await fetch(rel);
@@ -62,6 +68,12 @@
     if (typeof packed === "string") return window.LT.U.utf8(packed);
     const hostFiles = window.__EUS_HOST_FILES;
     if (hostFiles && typeof hostFiles[rel] === "string") return window.LT.U.utf8(hostFiles[rel]);
+    if (typeof window.__EUS_HOST_READ === "function") {
+      try {
+        const bytes = window.__EUS_HOST_READ(rel);
+        if (bytes) return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      } catch { /* fall through */ }
+    }
     if (canFetch()) {
       try {
         const r = await fetch(rel);
