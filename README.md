@@ -14,6 +14,8 @@ It is recommended to use an Agent or manually deploy a local version with full c
 Your identity is made from what you remember and lives only on your devices. Every program,
 book and rule is **signed text at a path**, and the same body runs in a browser, a native
 shell, Node, and later on small boards. No centre has to approve anything.
+<img width="1600" height="888" alt="image" src="https://github.com/user-attachments/assets/cf4b72dd-ffad-464b-8fa1-3d7daeb3b04f" />
+
 
 ## How trust works here
 
