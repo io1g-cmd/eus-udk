@@ -22,6 +22,9 @@ const long = (s, LT) => { const m = Math.max(1, Math.round(s / 60)), f = (n, u) 
 const coord = (p) => `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
 const zoomFor = (h) => (h.box ? Math.max(600, metres({ lat: h.box.south, lng: h.box.west }, { lat: h.box.north, lng: h.box.east }) * 1.3) : h.rank != null && h.rank <= 0 ? 4e6 : h.rank === 1 ? 2e5 : h.rank === 2 ? 6e4 : /country|continent|state/.test(h.kind || '') ? 2e6 : /city|town/.test(h.kind || '') ? 4e4 : 1800);
 
+/** Whose work the Earth is made of (resampled). Their licences ask for this line: keep it wherever the data goes. */
+export const CREDITS = ["NOAA ETOPO 2022 (public domain)","Natural Earth (public domain)","CHELSA v2.1, Karger et al. (CC0)","SoilGrids 2.0, ISRIC (CC BY 4.0)","HYDE 3.3 via Pastclim, doi.org/10.5281/zenodo.23208896 (CC BY 4.0)","RESOLVE Ecoregions 2017, Dinerstein et al. (CC BY 4.0)"];
+
 export const CHROME_CSS = `
   .mp{--b:var(--lt-surface,#fff);--t:var(--lt-text,#1c1f24);--m:var(--lt-muted,#6b7280);--l:var(--lt-border,rgba(0,0,0,.12));--h:var(--lt-surface-2,#f4f5f7);--a:var(--lt-accent,#1a73e8);--s:0 1px 3px rgba(0,0,0,.22),0 4px 14px rgba(0,0,0,.14)}
   .mp button,.mp input,.mp select{font:inherit;color:inherit}
@@ -237,7 +240,7 @@ export function createChrome({ kernel, root, LT, THREE, rig, globe, service, nam
         <h4>${esc(W('shown'))}</h4>${sw(S.names, W('names'), '', 'data-sw="names"')}${sw(S.grid, W('grid'), '', 'data-sw="grid"')}${sw(S.sun, W('sun'), '', 'data-sw="sun"')}
         ${com.length > 1 ? `<h4>${esc(W('community'))}</h4>${com.map((c) => row(`<i>${c === view.layer() ? '●' : '○'}</i>`, c === 'today' ? t('today', LT) : c, '', '', `data-ly="${esc(c)}"`)).join('')}` : ''}
         <h4>${esc(W('mine'))}</h4>${sw(S.star, W('saved'), String(S.saved.length), 'data-sw="star"')}${S.files.map((f, i) => `<div style="display:flex;align-items:center;padding-inline-end:8px">${sw(f.on, f.name, '', `data-file="${i}"`)}<button type="button" class="mi" data-rm="${i}" aria-label="${esc(W('remove'))}">${svg(I.x, 16)}</button></div>`).join('')}${row(svg('<path d="M12 5v14M5 12h14"/>'), W('add'), W('addSub'), '', 'data-add')}
-        <h4>${esc(W('sources'))}</h4>${(srcs || []).map((s, i) => sw(S.online.includes(s.key), s.i.name, W('sees') + W('seesWhat'), `data-src="${i}"`)).join('') || `<div class="mc-note">${esc(W('noSource'))}</div>`}<input type="file" accept=".geojson,.json,.gpx,.kml" data-in hidden>`);
+        <h4>${esc(W('sources'))}</h4>${(srcs || []).map((s, i) => sw(S.online.includes(s.key), s.i.name, W('sees') + W('seesWhat'), `data-src="${i}"`)).join('') || `<div class="mc-note">${esc(W('noSource'))}</div>`}<div class="mc-note" data-credits>${esc(CREDITS.join(" · "))}</div><input type="file" accept=".geojson,.json,.gpx,.kml" data-in hidden>`);
       const each = (a, f) => { for (const b of sheet.querySelectorAll(`[data-${a}]`)) b.onclick = () => f(b.dataset[a], b); }, again = () => { const y = sheet.scrollTop; body(); sheet.scrollTop = y; };
       each('base', async (v) => { await base(v); again(); }); each('ly', (v) => { onLayer(v); again(); }); each('src', async (v) => { const s = srcs[+v]; await online(s.key, !S.online.includes(s.key)); again(); });
       each('sw', (k) => { S[k] = !S[k]; keep(); if (k === 'names') labels(S.names, null); if (k === 'sun') sun(true); paint(); frame(true); again(); });
